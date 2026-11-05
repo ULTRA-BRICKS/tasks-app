@@ -62,6 +62,8 @@ test('keyboard list navigation, opening and return do not capture editor input',
   await page.locator('.issue-detail-toolbar').click({ position: { x: 190, y: 18 } });
   await page.keyboard.press('Escape');
   await expect(page).toHaveURL(/\/tasks$/);
+  // The list is back, so the route's effects have run and cannot reset the g chord.
+  await expect(page.locator('.issue-list .issue-open').first()).toBeVisible();
   await page.keyboard.press('g');
   await page.keyboard.press('p');
   await expect(page).toHaveURL(/\/projects$/);

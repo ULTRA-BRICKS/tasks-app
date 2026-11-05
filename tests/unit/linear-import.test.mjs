@@ -348,8 +348,7 @@ test('offline restore may keep an original above the HTTP upload ceiling, the de
   const f = await fixture(),
     source = sourceFixture();
   try {
-    source.data.issues[0].description +=
-      '\n![big](https://uploads.linear.app/fixture/big.png)';
+    source.data.issues[0].description += '\n![big](https://uploads.linear.app/fixture/big.png)';
     const run = await stage(f, source);
     const plan = (await f.request('POST', `/api/v1/imports/linear/${run}/plan`)).data;
     const bytes = Buffer.alloc(MAX_UPLOAD + 1, 1);
@@ -374,12 +373,32 @@ test('offline restore may keep an original above the HTTP upload ceiling, the de
         return { bytes: this.store.get(key) };
       },
     };
-    await expect(
-      uploadImportFile(f.db, storage, actor, run, plan.files[0].id, bytes, metadata),
-    ).rejects.toMatchObject({ code: 'INVALID_IMPORTED_BYTES' });
-    const saved = await uploadImportFile(f.db, storage, actor, run, plan.files[0].id, bytes, metadata, {
-      maxBytes: MAX_UPLOAD + 1,
-    });
+    // Await the promise itself (the typed `.rejects` matcher is not thenable): a success is a null failure.
+    const rejection = await uploadImportFile(
+      f.db,
+      storage,
+      actor,
+      run,
+      plan.files[0].id,
+      bytes,
+      metadata,
+    ).then(
+      () => null,
+      (error) => error,
+    );
+    expect(rejection).toMatchObject({ code: 'INVALID_IMPORTED_BYTES' });
+    const saved = await uploadImportFile(
+      f.db,
+      storage,
+      actor,
+      run,
+      plan.files[0].id,
+      bytes,
+      metadata,
+      {
+        maxBytes: MAX_UPLOAD + 1,
+      },
+    );
     expect(saved.status).toBe('ready');
   } finally {
     await f.close();

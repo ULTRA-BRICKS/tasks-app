@@ -193,7 +193,9 @@ for (const record of data.issueHistory)
 exclusions.fetchedUnlistedUsers = [];
 exclusions.unavailableUsers = [];
 for (const id of wanted) {
-  const fetched = (await gql(`query($id:String!){user(id:$id){${selections.users}}}`, { id }).catch(() => null))?.user;
+  const fetched = (
+    await gql(`query($id:String!){user(id:$id){${selections.users}}}`, { id }).catch(() => null)
+  )?.user;
   if (fetched?.id === id) {
     data.users.push(fetched);
     exclusions.fetchedUnlistedUsers.push(id);
@@ -209,7 +211,10 @@ for (const name of ['workflowStates', 'issueLabels', 'teamMembers']) {
   const gone = new Set(orphaned.map((row) => row.id));
   if (name === 'workflowStates' && data.issues.some((issue) => gone.has(issue.state?.id)))
     throw new Error('An issue uses a workflow state of an unlisted team');
-  if (name === 'issueLabels' && data.issues.some((issue) => issue.labelIds?.some((id) => gone.has(id))))
+  if (
+    name === 'issueLabels' &&
+    data.issues.some((issue) => issue.labelIds?.some((id) => gone.has(id)))
+  )
     throw new Error('An issue uses a label of an unlisted team');
   data[name] = data[name].filter((row) => !gone.has(row.id));
 }

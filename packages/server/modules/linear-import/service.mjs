@@ -173,8 +173,7 @@ async function projection(tx, actor, run) {
   // duplicates stay ambiguous and need an explicit disambiguation map.
   assert(
     [...labelGroups.values()].every(
-      (group) =>
-        new Set(group.map((label) => label.team?.id ?? null)).size === group.length,
+      (group) => new Set(group.map((label) => label.team?.id ?? null)).size === group.length,
     ),
     422,
     'AMBIGUOUS_SOURCE_LABELS',
@@ -186,8 +185,8 @@ async function projection(tx, actor, run) {
     ]);
     const labelTargets = {};
     for (const group of labelGroups.values()) {
-      const [first] = [...group].sort(
-        (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1),
+      const [first] = [...group].sort((a, b) =>
+        a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1,
       );
       const own = targetId(actor.workspace_id, run.source_workspace_id, 'issueLabels', first.id);
       const existing = labels.find((x) => x.name === first.name && x.id !== own);

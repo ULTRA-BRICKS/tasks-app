@@ -90,9 +90,9 @@ try {
         file.id,
         bytes,
         {
-        sha256: saved.sha256,
-        mime: saved.content_type,
-        filename: 'linear-' + file.source_hash.slice(0, 12),
+          sha256: saved.sha256,
+          mime: saved.content_type,
+          filename: 'linear-' + file.source_hash.slice(0, 12),
         },
         { maxBytes: 100 * 1024 * 1024 },
       );
