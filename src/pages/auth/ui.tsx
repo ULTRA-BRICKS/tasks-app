@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthShell } from './shell';
+import { rememberCliApproval } from './cli-request';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { Button, Input, ErrorState } from '@/shared/ui';
 import { api, errorMessage } from '@/shared/api/client';
@@ -146,6 +147,7 @@ export function LoginPage() {
         <a
           className="button button-secondary auth-submit"
           href="/api/auth/slack/start"
+          onClick={() => rememberCliApproval(location.pathname, location.search, sessionStorage)}
           data-testid="slack-signin"
         >
           Continue with Slack

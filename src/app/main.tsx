@@ -5,7 +5,7 @@ import { WorkspaceKeyboard } from '@/features/keyboard';
 import { NewIssuePage } from '@/pages/issue-new';
 import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useMe, useCatalog } from '@/entities/workspace';
 import { usePreferences } from '@/features/preferences';
@@ -17,7 +17,15 @@ import { PreCanonicalCodePage } from '@/pages/task-code-history';
 import { PlanningPage } from '@/pages/planning';
 import { InboxPage } from '@/pages/inbox';
 import { SettingsPage } from '@/pages/settings';
-import { LoginPage, InvitePage, ForgotPasswordPage, ResetPasswordPage } from '@/pages/auth';
+import {
+  LoginPage,
+  InvitePage,
+  ForgotPasswordPage,
+  ResetPasswordPage,
+  CliApprovalPage,
+  takeCliApproval,
+  forgetCliApproval,
+} from '@/pages/auth';
 import { ErrorState, Loading } from '@/shared/ui';
 import { ApiError, errorMessage } from '@/shared/api/client';
 import './styles.css';
@@ -61,9 +69,21 @@ function Workspace() {
   const me = useMe(),
     prefs = usePreferences(),
     navigate = useNavigate(),
+    { pathname, search } = useLocation(),
     [createOpen, setCreateOpen] = useState(false),
     [searchOpen, setSearchOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Sign-in with Slack returns to "/": continue the terminal's approval page if one was pending.
+    if (pathname !== '/') return;
+    // A Slack error redirect carries slack_signin: show it, do not resume a stale approval.
+    if (new URLSearchParams(search).has('slack_signin')) {
+      forgetCliApproval(sessionStorage);
+      return;
+    }
+    const back = takeCliApproval(sessionStorage);
+    if (back) void navigate(back, { replace: true });
+  }, [pathname, search, navigate]);
   useEffect(() => {
     document.documentElement.dataset.theme = prefs.theme;
     document.documentElement.dataset.density = prefs.density ?? 'auto';
@@ -81,6 +101,7 @@ function Workspace() {
         <ErrorState message={errorMessage(me.error)} retry={() => void me.refetch()} />
       </div>
     );
+  if (['/cli/authorize', '/cli/device'].includes(pathname)) return <CliApprovalPage />;
   return (
     <ImportedFilesProvider files={catalog?.imported_files ?? []}>
       <div className="app-shell">

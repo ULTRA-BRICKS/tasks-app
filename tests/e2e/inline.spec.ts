@@ -43,8 +43,13 @@ test('keyboard list navigation, opening and return do not capture editor input',
   page,
 }) => {
   await login(page);
-  await page.keyboard.press('j');
-  await expect(page.locator('.issue-list .issue-open').first()).toBeFocused();
+  const first = page.locator('.issue-list .issue-open').first();
+  // The shortcut listener attaches after the first paint: press j until the first row has focus.
+  await expect(async () => {
+    if (!(await first.evaluate((el) => el === document.activeElement)))
+      await page.keyboard.press('j');
+    await expect(first).toBeFocused({ timeout: 500 });
+  }).toPass();
   await page.keyboard.press('j');
   await expect(page.locator('.issue-list .issue-open').nth(1)).toBeFocused();
   await page.keyboard.press('k');

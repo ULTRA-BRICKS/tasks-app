@@ -39,6 +39,7 @@ import {
 import { inspectReadiness } from './readiness.mjs';
 import { createIdempotently } from './core/idempotency.mjs';
 import * as workspacePolicy from './modules/identity/policy.mjs';
+import { cliAuthRoutes } from './modules/identity/cli-auth-routes.mjs';
 import { applicationOrigin, isAllowedOrigin } from '../config/development.mjs';
 import { AppError, assert, missing, conflict, requirePermission } from './core/errors.mjs';
 import { id, now, secret, sha256, constantEqual } from './core/crypto.mjs';
@@ -57,6 +58,9 @@ import {
 } from './modules/integrations/slack-profiles.mjs';
 import { readFile } from 'node:fs/promises';
 
+// Only trust the provider's source-IP header on Vercel. Never trust arbitrary X-Forwarded-For locally.
+const clientSource = (request, env) =>
+  env.VERCEL ? (request.headers.get('x-vercel-forwarded-for') ?? 'unknown') : 'local';
 const json = (value, status = 200, headers = {}) =>
   new Response(JSON.stringify(value), {
     status,
@@ -134,6 +138,7 @@ export function createApp({
   );
   const signingKey = env.AUTH_SECRET || secret();
   const origin = applicationOrigin(env);
+  const cliRoutes = cliAuthRoutes({ db, body, json, signingKey, origin });
   const store = () => (storage ??= files.createStorage(env));
   const dispatchMail = () => {
     if (defer)
@@ -186,6 +191,7 @@ export function createApp({
           },
           { readOnly: read },
         );
+      const cliRoute = cliRoutes.get(method + ' ' + path);
       if (method === 'OPTIONS')
         response =
           browserOrigin === origin
@@ -257,39 +263,21 @@ export function createApp({
       } else if (path === '/api/auth/forgot-password' && method === 'POST') {
         const input = await body(request, schemas.ForgotPassword);
         response = json(
-          await requestPasswordReset(
-            db,
-            env,
-            input,
-            env.VERCEL ? (request.headers.get('x-vercel-forwarded-for') ?? 'unknown') : 'local',
-          ),
+          await requestPasswordReset(db, env, input, clientSource(request, env)),
           202,
         );
         dispatchMail();
       } else if (path === '/api/auth/reset-password' && method === 'POST') {
         const input = await body(request, schemas.ResetPassword);
-        response = json(
-          await resetPassword(
-            db,
-            env,
-            input,
-            env.VERCEL ? (request.headers.get('x-vercel-forwarded-for') ?? 'unknown') : 'local',
-          ),
-          200,
-          {
-            'set-cookie':
-              'tickets_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' +
-              (production ? '; Secure' : ''),
-          },
-        );
+        response = json(await resetPassword(db, env, input, clientSource(request, env)), 200, {
+          'set-cookie':
+            'tickets_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' +
+            (production ? '; Secure' : ''),
+        });
         dispatchMail();
       } else if (path === '/api/auth/login' && method === 'POST') {
         const input = await body(request, schemas.Login);
-        // Only trust the provider's source-IP header on Vercel. Never trust arbitrary X-Forwarded-For locally.
-        const source = env.VERCEL
-          ? (request.headers.get('x-vercel-forwarded-for') ?? 'unknown')
-          : 'local';
-        const result = await identity.login(db, input, source);
+        const result = await identity.login(db, input, clientSource(request, env));
         response = json({ user: result.user }, 200, {
           'set-cookie': `tickets_session=${result.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${production ? '; Secure' : ''}`,
         });
@@ -310,6 +298,8 @@ export function createApp({
             'tickets_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' +
             (production ? '; Secure' : ''),
         });
+      } else if (cliRoute) {
+        response = await cliRoute(request, { run, credentials });
       } else if (path === '/api/v1/me' && method === 'GET')
         response = json(
           await run(true, async (tx, actor) => {

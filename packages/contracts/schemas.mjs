@@ -256,6 +256,28 @@ export const schemas = {
     },
     ['email', 'password'],
   ),
+  CliAuthorize: object(
+    {
+      redirect_uri: text(100, 1),
+      state: { ...text(256, 16), pattern: '^[A-Za-z0-9._~-]{16,256}$' },
+      code_challenge: { ...text(43, 43), pattern: '^[A-Za-z0-9_-]{43}$' },
+      code_challenge_method: enumeration('S256'),
+      name: { ...text(64, 1), pattern: '^[A-Za-z0-9 ._@:-]{1,64}$' },
+      approved: { type: 'boolean' },
+    },
+    ['redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'approved'],
+  ),
+  CliDeviceApprove: object({ user_code: text(16, 10) }, ['user_code']),
+  CliToken: object(
+    {
+      grant_type: enumeration('authorization_code', 'device_code'),
+      code: { ...text(128, 1), pattern: '^[A-Za-z0-9_-]+$' },
+      code_verifier: { ...text(128, 43), pattern: '^[A-Za-z0-9._~-]{43,128}$' },
+      redirect_uri: text(100, 1),
+      device_code: text(512, 1),
+    },
+    ['grant_type'],
+  ),
   ForgotPassword: object({ email: { ...text(254, 3), format: 'email' } }, ['email']),
   ResetPassword: object(
     { token: { ...text(43, 43), pattern: '^[A-Za-z0-9_-]{43}$' }, password: text(256, 12) },

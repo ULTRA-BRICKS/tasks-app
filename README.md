@@ -110,11 +110,15 @@ The internal REST contract is [docs/openapi.json](docs/openapi.json). It exposes
 
 ```sh
 bun packages/cli/tickets.mjs --help
-bun packages/cli/tickets.mjs auth login --url https://your-installation.example < token.txt
+bun packages/cli/tickets.mjs auth login --url https://your-installation.example
 bun packages/cli/tickets.mjs issues list --all --json
 bun packages/cli/tickets.mjs issues get TKT-1 --json
 bun packages/cli/tickets.mjs issues update TKT-1 --version 1 --priority 2
 ```
+
+`auth login` signs in through your browser: the CLI listens on `127.0.0.1` (random port), opens `/cli/authorize` with a random `state` and an S256 PKCE challenge, you approve while signed in to the web app, and the CLI exchanges the one-time code for a 90-day read/write personal token (never admin; viewers get read only) and stores it in `~/.config/tickets-app/config.json` (mode 0600). Without a usable browser, or with `--device`, it prints a URL and a code that you type on that page on any device instead; that token lives 30 days, not 90, and the code is single use. The device flow is open to social engineering (RFC 8628 section 5.4: anyone can start a code and ask a member to type it), so the page asks you to approve only a sign-in you started yourself. The approval is also bound to the browser session that gave it, so logging out or resetting the password voids it. `--login-timeout SECONDS` bounds the wait (default 300). Piping a token from Settings → API & CLI remains available as `auth login --with-token < token.txt`.
+
+The credential is bound to the origin you typed: the callback issuer and the token response must name exactly that origin, `--url` must be `https://` (plain `http://` only for localhost) and carry no path, and a stored token is refused when `--url` names a different origin. The server side lives in `packages/server/modules/identity/cli-auth.mjs` (routes in `cli-auth-routes.mjs`) and needs no schema change (one-time proofs share the `mcp_oauth_codes` table under HMAC-keyed row hashes); the server negative cases (expired or replayed code, non-loopback redirect, session-less approval, forged device codes, typos in the code) are in `tests/unit/cli-auth.test.mjs`, and the CLI ones (wrong state, foreign origin or issuer, timeout, hostile requests to the loopback port) in `tests/unit/cli-browser-login.test.mjs`.
 
 Alternatively use `TICKETS_URL` and `TICKETS_TOKEN`. Credentials are not passed in command-line arguments. SDK/CLI writes are not blindly retried.
 

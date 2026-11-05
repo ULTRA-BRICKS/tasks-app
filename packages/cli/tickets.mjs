@@ -6,9 +6,11 @@ import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { TicketsClient } from '../sdk/index.mjs';
+import { assertStoredOrigin, authLogin } from './auth-login.mjs';
 const usage = `${PRODUCT_NAME} CLI ${PRODUCT_VERSION}
 
-  tasks-app auth login --url https://tickets.example.com < token.txt
+  tasks-app auth login --url https://tickets.example.com [--device] [--login-timeout SECONDS]
+  tasks-app auth login --url https://tickets.example.com --with-token < token.txt
   tasks-app auth logout
   tasks-app issues list [--q TEXT] [--assignee me] [--status UUID] [--json] [--all]
   tasks-app issues get TKT-1
@@ -23,7 +25,7 @@ const usage = `${PRODUCT_NAME} CLI ${PRODUCT_VERSION}
   tasks-app api GET /api/v1/issues [--data JSON]
 
 Global: --url URL --json --help --timeout-ms 1..60000 (default15000). Environment: TICKETS_URL, TICKETS_TOKEN.
-Token login reads stdin, never a command-line argument. No automatic write retries.
+auth login opens your browser (loopback, state + PKCE) and stores the token it receives; without a browser it prints a URL and a code (--device forces this). --with-token reads a token from stdin, never from an argument. A stored token is refused for any other --url origin. No automatic write retries.
 Exit codes: 0 success, 1 error, 2 validation/usage, 3 authentication, 4 conflict.
 `;
 const types = {
@@ -49,6 +51,9 @@ const types = {
   data: 'string',
   'idempotency-key': 'string',
   'timeout-ms': 'string',
+  'login-timeout': 'string',
+  device: 'boolean',
+  'with-token': 'boolean',
 };
 const dir = process.env.TICKETS_CONFIG_DIR || join(homedir(), '.config', 'tickets-app'),
   configPath = join(dir, 'config.json');
@@ -88,6 +93,11 @@ function print(v, json) {
     if (v.next_cursor) console.error('More results available; pass --all.');
   } else console.log(JSON.stringify(v, null, 2));
 }
+async function save(content) {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(configPath, JSON.stringify(content), { mode: 0o600 });
+  await chmod(configPath, 0o600);
+}
 async function main() {
   const { values: o, positionals: p } = parseArgs({
     allowPositionals: true,
@@ -106,29 +116,14 @@ async function main() {
   const config = await load(),
     url =
       o.url || process.env.TICKETS_URL || config.url || resolveDevelopment(process.env).apiTarget;
-  if (p[0] === 'auth' && p[1] === 'login') {
-    if (process.stdin.isTTY)
-      throw new Error('Pipe a personal API token from Settings → API tokens into this command.');
-    let token = '';
-    for await (const chunk of process.stdin) {
-      token += chunk;
-      if (token.length > 4096) throw new Error('Token input is too long');
-    }
-    token = required(token.trim(), 'token');
-    await new TicketsClient({ url, token, timeout }).request('/api/v1/me');
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(configPath, JSON.stringify({ url, token }), { mode: 0o600 });
-    await chmod(configPath, 0o600);
-    console.log('Authenticated. Credential stored in local 0600 file.');
-    return;
-  }
+  if (p[0] === 'auth' && p[1] === 'login')
+    return authLogin({ o, url, config, timeout, required, terminal, save });
   if (p[0] === 'auth' && p[1] === 'logout') {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(configPath, '{}', { mode: 0o600 });
-    await chmod(configPath, 0o600);
+    await save({});
     console.log('Local credential removed. Revoke the server token in Settings if needed.');
     return;
   }
+  assertStoredOrigin(url, config);
   const token = required(process.env.TICKETS_TOKEN || config.token, 'TICKETS_TOKEN or auth login'),
     client = new TicketsClient({ url, token, timeout });
   let result, cached;
