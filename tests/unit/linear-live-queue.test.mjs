@@ -16,8 +16,8 @@ import {
   receiveSourceWebhook,
 } from '../../packages/server/modules/linear-live/webhook.mjs';
 import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
-export async function configured(source = sourceFixture()) {
-  const f = await fixture();
+export async function configured(source = sourceFixture(), fixtureEnv = {}) {
+  const f = await fixture(fixtureEnv);
   const run = (await f.request('POST', '/api/v1/imports/linear', { manifest: source.manifest }))
     .data.id;
   for (const [collection, records] of Object.entries(source.data))

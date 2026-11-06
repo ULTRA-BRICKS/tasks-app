@@ -4,6 +4,12 @@ import { startReconciliation } from './scans.mjs';
 import { processLinearMessage } from './dispatch.mjs';
 import { linearQueueDriver } from './runtime.mjs';
 
+const INACTIVE_REASONS = [
+  'SYNC_NOT_CONFIGURED',
+  'SYNC_DISABLED',
+  'SYNC_DEPLOYMENT_CHANGED',
+  'SYNC_ACTOR_REVOKED',
+];
 // Scheduling changes, not reconciliation: the same durable rows, leases, permission
 // checks, retry deadlines and per-field merge remain authoritative on every host.
 export async function runPostgresLinearTick(db, env, options = {}) {
@@ -24,19 +30,17 @@ export async function runPostgresLinearTick(db, env, options = {}) {
   try {
     state = await db.transaction(
       async (tx) => {
-        const config = await readSyncConfig(tx, env, { optional: true });
-        return config
-          ? { config, jobs: await pendingSyncJobs(tx, config.workspaceId, limit) }
-          : null;
+        const config = await readSyncConfig(tx, env);
+        return { config, jobs: await pendingSyncJobs(tx, config.workspaceId, limit) };
       },
       { readOnly: true },
     );
   } catch (error) {
-    if (['SYNC_DEPLOYMENT_CHANGED', 'SYNC_ACTOR_REVOKED'].includes(error.code))
-      return { status: 'inactive', processed: 0, retrying: 0 };
+    // Each code is a distinct, stable reason the writer is off; the worker logs it.
+    if (INACTIVE_REASONS.includes(error.code))
+      return { status: 'inactive', reason: error.code, processed: 0, retrying: 0 };
     throw error;
   }
-  if (!state) return { status: 'inactive', processed: 0, retrying: 0 };
   const result = { status: 'active', processed: 0, retrying: 0, failed: 0 };
   const deadline = options.deadline ?? Date.now() + 45000;
   for (const row of state.jobs) {

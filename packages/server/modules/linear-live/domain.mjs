@@ -17,12 +17,38 @@ import {
   updateCycle,
 } from '../planning/service.mjs';
 import { createKnowledge, updateKnowledge } from '../knowledge/service.mjs';
+import { captureSlackNotification } from '../integrations/slack-notifications.mjs';
 import { appendLinearRecords } from '../linear-import/append.mjs';
 import { TABLES } from './model.mjs';
 import { loadNative, registerSource } from './context.mjs';
+// Imported history is published nowhere; a live Linear creation is announced once, here, because
+// appendLinearRecords writes rows directly instead of going through recordActivity. The Linear
+// author, not the synchronization administrator, is named.
+async function announceSourceCreate(tx, actor, collection, record, native) {
+  const commented = collection === 'comments';
+  const person = await tx.one('SELECT name FROM source_people WHERE workspace_id=? AND id=?', [
+    actor.workspace_id,
+    commented ? native.author_source_id : native.creator_source_id,
+  ]);
+  const issue = commented
+    ? await tx.one('SELECT * FROM issues WHERE workspace_id=? AND id=?', [
+        actor.workspace_id,
+        native.issue_id,
+      ])
+    : native;
+  await captureSlackNotification(
+    tx,
+    { ...actor, sourceOccurredAt: record.createdAt },
+    issue,
+    commented ? 'commented' : 'created',
+    commented ? { comment_id: native.id } : {},
+    now(),
+    { name: person?.name ?? 'Linear' },
+  );
+}
 export async function applyNativePatch(tx, config, collection, row, patch, sourceIdentity) {
   if (!Object.keys(patch).length) return row;
-  const actor = config.actor;
+  const actor = { ...config.actor, sourceOccurredAt: sourceIdentity?.updatedAt };
   if (collection === 'issues') {
     if (patch.team_id && patch.team_id !== row.team_id) {
       assert(
@@ -161,7 +187,9 @@ export async function createNativeSource(tx, config, collection, record, fields)
       (r) => r.source_id === record.id,
     );
     assert(created, 409, 'SYNC_APPEND_NOT_APPLIED', 'Source append has no target receipt');
-    return loadNative(tx, config, collection, created.id);
+    const native = await loadNative(tx, config, collection, created.id);
+    await announceSourceCreate(tx, actor, collection, record, native);
+    return native;
   }
   if (collection === 'projects') {
     const { archived: _archived, ...input } = fields;

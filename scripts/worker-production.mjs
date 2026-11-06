@@ -8,11 +8,13 @@ import {
 import { runWorker } from '../packages/server/modules/integrations/service.mjs';
 import { deliverAccountEmails } from '../packages/server/modules/email/service.mjs';
 import { inspectReadiness } from '../packages/server/readiness.mjs';
+import { inactiveWriterReporter } from '../packages/server/modules/linear-live/inactive-report.mjs';
 
 const env = productionEnvironment(process.env);
 const db = await createDatabase({ url: env.DATABASE_URL, production: true });
 const abort = new AbortController();
 let stopping = false;
+const reportInactiveWriter = inactiveWriterReporter({ log: console.log });
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.on(signal, () => {
     stopping = true;
@@ -42,6 +44,11 @@ try {
       if (!stopping) await stage(() => deliverAccountEmails(db, env, { limit: 5 }));
       if (linear?.processed || linear?.failed)
         console.log(JSON.stringify({ event: 'linear-worker-tick', ...linear }));
+      reportInactiveWriter(
+        env.LINEAR_SYNC_WORKSPACE_ID
+          ? linear
+          : { status: 'inactive', reason: 'SYNC_NOT_CONFIGURED' },
+      );
     } else if (ready) console.error(JSON.stringify({ code: 'DATABASE_NOT_READY' }));
     if (!stopping) await sleep(2000, undefined, { signal: abort.signal }).catch(() => {});
   }
