@@ -504,8 +504,12 @@ function IntegrationCard({
   );
   const mutation = useMutation({
     mutationFn: () =>
-      api('/v1/integrations/' + provider, { method: 'PATCH', json: JSON.parse(text) }),
-    onSuccess: () => {
+      api<{ config: Record<string, unknown> }>('/v1/integrations/' + provider, {
+        method: 'PATCH',
+        json: JSON.parse(text),
+      }),
+    onSuccess: ({ config }) => {
+      setText(JSON.stringify(config, null, 2));
       void client.invalidateQueries({ queryKey: ['integrations'] });
     },
   });
@@ -535,7 +539,21 @@ function IntegrationCard({
             mutation.mutate();
           }}
         >
+          <p id={provider + '-configuration-help'} className="muted">
+            Omitted fields keep their current values.{' '}
+            {provider === 'slack' ? (
+              <>
+                Set a map field to <code>{'{}'}</code> to clear it. Set <code>notify</code> to{' '}
+                <code>false</code> to disable channel updates.
+              </>
+            ) : (
+              <>
+                Set a status field to <code>null</code> to clear its mapping.
+              </>
+            )}
+          </p>
           <Textarea
+            aria-describedby={provider + '-configuration-help'}
             aria-label={`${provider} configuration JSON`}
             className="code-input"
             rows={8}

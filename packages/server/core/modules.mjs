@@ -1,3 +1,4 @@
+import { deliveryLock } from '../modules/integrations/slack-state.mjs';
 import { assert, requirePermission } from './errors.mjs';
 export const MODULES = Object.freeze([
   {
@@ -78,6 +79,7 @@ export async function assertModule(tx, workspace, module) {
 }
 export async function setModule(tx, actor, module, enabled) {
   requirePermission(actor, 'admin');
+  if (module === 'slack') await tx.lock(deliveryLock(actor.workspace_id));
   const descriptor = MODULES.find((m) => m.id === module);
   assert(descriptor, 404, 'NOT_FOUND', 'Unknown module');
   assert(
