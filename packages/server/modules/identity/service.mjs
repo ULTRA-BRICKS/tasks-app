@@ -197,7 +197,7 @@ export async function authenticate(tx, { bearer, cookie }) {
   if (!token) return null;
   const isPat = Boolean(bearer);
   const row = await tx.one(
-    `SELECT t.*,u.id AS user_id,u.name,u.email,m.role FROM ${isPat ? 'api_tokens' : 'sessions'} t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.workspace_id=t.workspace_id WHERE t.hash=? AND t.expires_at>?`,
+    `SELECT t.*,u.id AS user_id,u.name,u.email,m.role FROM ${isPat ? 'api_tokens' : 'sessions'} t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.workspace_id=t.workspace_id WHERE t.hash=? AND ${isPat ? '(t.never_expires=1 OR t.expires_at>?)' : 't.expires_at>?'}`,
     [sha256(token), now()],
   );
   if (!row) return null;
@@ -211,6 +211,13 @@ export async function authenticate(tx, { bearer, cookie }) {
     scopes: isPat ? JSON.parse(row.scopes).filter((s) => allowed.includes(s)) : allowed,
     auth_type: isPat ? 'token' : 'session',
     token_hash: sha256(token),
+    ...(isPat
+      ? {
+          token_id: row.id,
+          token_expires_at: row.never_expires === 1 ? null : row.expires_at,
+          delivery_pending: row.cli_delivery === 1,
+        }
+      : {}),
   };
 }
 export async function invite(tx, actor, input) {
@@ -307,15 +314,31 @@ export async function issueToken(tx, actor, input) {
     'READ_SCOPE_REQUIRED',
     'Tokens require read permission; add write/admin only when necessary',
   );
+  assert(
+    !(input.never_expires === true && input.days !== undefined),
+    422,
+    'INVALID_TOKEN_LIFETIME',
+    'Choose either days or never_expires, not both',
+  );
+  // A bearer token must not outlive itself by minting a permanent one: only a person in the browser,
+  // or a workspace owner, may ask for a token without expiry.
+  assert(
+    input.never_expires !== true || actor.auth_type === 'session' || actor.role === 'owner',
+    403,
+    'NEVER_EXPIRES_FORBIDDEN',
+    'Only a browser session or a workspace owner can create a token without expiry',
+  );
+  const untilRevoked = input.never_expires === true;
+  const fallbackExpiry = days(input.days ?? 90);
   const token = 'tkt_' + secret(),
     result = {
       id: id(),
       name: input.name,
       scopes: input.scopes,
-      expires_at: days(input.days ?? 90),
+      expires_at: untilRevoked ? null : fallbackExpiry,
     };
   await tx.exec(
-    'INSERT INTO api_tokens(id,hash,name,user_id,workspace_id,scopes,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)',
+    'INSERT INTO api_tokens(id,hash,name,user_id,workspace_id,scopes,expires_at,created_at,never_expires,cli_delivery) VALUES(?,?,?,?,?,?,?,?,?,?)',
     [
       result.id,
       sha256(token),
@@ -323,8 +346,10 @@ export async function issueToken(tx, actor, input) {
       actor.id,
       actor.workspace_id,
       JSON.stringify(result.scopes),
-      result.expires_at,
+      fallbackExpiry,
       now(),
+      untilRevoked ? 1 : 0,
+      input.cli_pending === true ? 1 : 0,
     ],
   );
   return { ...result, token };

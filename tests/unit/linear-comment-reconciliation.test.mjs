@@ -2,7 +2,7 @@
 import { test, expect } from 'bun:test';
 import assert from 'node:assert/strict';
 import { configured } from './linear-live-queue.test.mjs';
-import { migrate } from '../../packages/db/index.mjs';
+import { CURRENT_SCHEMA_VERSION, migrate } from '../../packages/db/index.mjs';
 import { targetId } from '../../packages/imports/linear-source.mjs';
 import { reconcileLinearComments } from '../../packages/server/modules/linear-import/reconcile-comments.mjs';
 
@@ -925,7 +925,7 @@ for (const table of ['activity', 'outbox']) {
   test(`streaming ${table}: migration provides workspace keyset index amid foreign history`, async () => {
     const { f, actor, input, legacy } = await duplicated();
     try {
-      expect(await migrate(f.db)).toEqual({ applied: false, version: 9 });
+      expect(await migrate(f.db)).toEqual({ applied: false, version: CURRENT_SCHEMA_VERSION });
       await f.db.transaction(async (tx) => {
         await tx.exec(
           "INSERT INTO workspaces(id,name,slug,created_at) VALUES('foreign-history','foreign','foreign','x')",
@@ -1035,8 +1035,8 @@ test('streaming migration upgrades existing version eight history without changi
       await tx.exec('DROP INDEX comments_workspace_canonical_id');
       await tx.exec('DELETE FROM schema_migrations WHERE version=9');
     });
-    expect(await migrate(f.db)).toEqual({ applied: true, version: 9 });
-    expect(await migrate(f.db)).toEqual({ applied: false, version: 9 });
+    expect(await migrate(f.db)).toEqual({ applied: true, version: CURRENT_SCHEMA_VERSION });
+    expect(await migrate(f.db)).toEqual({ applied: false, version: CURRENT_SCHEMA_VERSION });
     expect(await snapshot()).toEqual(before);
     await f.db.transaction(async (tx) => {
       for (const table of ['activity', 'outbox']) {

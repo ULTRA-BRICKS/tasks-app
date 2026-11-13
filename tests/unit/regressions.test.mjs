@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture } from './helpers.mjs';
 import { id, now, hmac } from '../../packages/server/core/crypto.mjs';
 import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
-import { migrate } from '../../packages/db/index.mjs';
+import { CURRENT_SCHEMA_VERSION, migrate } from '../../packages/db/index.mjs';
 test('token issuance rejects write-only tokens that cannot pass the read boundary', async () => {
   const f = await fixture();
   try {
@@ -18,7 +18,7 @@ test('numbered migrations include avatar metadata and reject an unknown newer sc
   const f = await fixture();
   try {
     const current = await migrate(f.db);
-    assert.equal(current.version, 9);
+    assert.equal(current.version, CURRENT_SCHEMA_VERSION);
     assert.equal(current.applied, false);
     await f.db.transaction((tx) =>
       tx.all('SELECT hash,user_id,expires_at,used_at FROM password_reset_tokens'),

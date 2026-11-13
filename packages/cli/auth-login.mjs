@@ -1,8 +1,9 @@
 // `tasks-app auth login`, and the rule that a stored credential never leaves its origin. They live
-// here, not in tickets.mjs, because that file's `main` already carries every other command.
+// here, not in tickets.mjs, because that file already carries every other command.
 import { fstatSync } from 'node:fs';
 import { TicketsClient } from '../sdk/index.mjs';
 import { browserLogin } from './browser-login.mjs';
+import { completeStoredCredentialOrWarn } from './credential-completion.mjs';
 
 const usageError = (message, code) => Object.assign(new Error(message), { status: 422, code });
 
@@ -53,12 +54,21 @@ async function browserFlow({ o, target, timeout, required, terminal }) {
     device: o.device,
   });
   console.error(`Signed in as ${terminal(login.user?.email)} (${terminal(login.workspace?.name)})`);
-  return { token: login.token, stored: { url: login.origin, expires_at: login.expires_at } };
+  return {
+    token: login.token,
+    stored: {
+      url: login.origin,
+      id: login.id,
+      expires_at: login.expires_at,
+      ...(login.delivery_pending === true ? { pending_completion: true } : {}),
+    },
+  };
 }
 
-export async function authLogin({ o, url, config, timeout, required, terminal, save }) {
+export async function authLogin({ o, url, config, timeout, required, terminal, save, load, lock }) {
   const { token, stored } = o['with-token']
-    ? { token: await readPipedToken(required), stored: { url } }
+    ? // As before browser sign-in existed: any URL is accepted and the credential binds to its origin.
+      { token: await readPipedToken(required), stored: { url: new URL(url).origin } }
     : await browserFlow({
         o,
         target: o.url || process.env.TICKETS_URL || config.url,
@@ -66,8 +76,23 @@ export async function authLogin({ o, url, config, timeout, required, terminal, s
         required,
         terminal,
       });
-  await new TicketsClient({ url: stored.url, token, timeout }).request('/api/v1/me');
-  await save({ ...stored, token });
+  const client = new TicketsClient({ url: stored.url, token, timeout });
+  if (o['with-token']) {
+    const profile = await client.request('/api/v1/me');
+    if (profile.token_id) stored.id = profile.token_id;
+    if (Object.hasOwn(profile, 'token_expires_at')) stored.expires_at = profile.token_expires_at;
+    if (profile.delivery_pending === true) stored.pending_completion = true;
+  }
+  const credential = { ...stored, token };
+  try {
+    await lock(() => save(credential));
+  } catch (error) {
+    // Only our newly delivered grant is eligible for cleanup, never an existing pasted token.
+    if (!o['with-token'] && stored.pending_completion && stored.id)
+      await client.request('/api/v1/tokens/' + stored.id, { method: 'DELETE' }).catch(() => {});
+    throw error;
+  }
+  await completeStoredCredentialOrWarn({ config: credential, save, load, lock, client }, terminal);
   console.log('Authenticated. Credential stored in local 0600 file.');
 }
 

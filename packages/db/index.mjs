@@ -133,6 +133,7 @@ const migrations = [
   { version: 7, path: './migrations/0007_imported_files.sql' },
   { version: 8, path: './migrations/0008_mcp_oauth.sql' },
   { version: 9, path: './migrations/0009_history_workspace_id.sql' },
+  { version: 10, path: './migrations/0010_durable_cli_credentials.sql' },
 ];
 export const CURRENT_SCHEMA_VERSION = migrations.at(-1).version;
 export async function migrate(db) {

@@ -2,7 +2,9 @@
 import { PRODUCT_NAME, PRODUCT_VERSION } from '../config/product.mjs';
 import { resolveDevelopment } from '../config/development.mjs';
 import { parseArgs } from 'node:util';
-import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { saveCredential, withCredentialLock } from './credential-store.mjs';
+import { completeStoredCredentialOrWarn } from './credential-completion.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { TicketsClient } from '../sdk/index.mjs';
@@ -94,10 +96,176 @@ function print(v, json) {
   } else console.log(JSON.stringify(v, null, 2));
 }
 async function save(content) {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(configPath, JSON.stringify(content), { mode: 0o600 });
-  await chmod(configPath, 0o600);
+  await saveCredential(configPath, content);
 }
+/** Every local credential change runs inside this one lock (see credential-store.mjs). */
+function lock(action) {
+  return withCredentialLock(configPath, action);
+}
+function timeoutMs(o) {
+  const timeout = o['timeout-ms'] === undefined ? 15000 : Number(o['timeout-ms']);
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
+    throw Object.assign(new Error('--timeout-ms must be an integer from1 to60000'), {
+      status: 422,
+    });
+  return timeout;
+}
+async function logout() {
+  await lock(() => save({}));
+  console.log('Local credential removed. Revoke the server token in Settings if needed.');
+}
+/** The client for every command except auth; a pending stored sign-in is completed first. */
+async function signedInClient({ url, config, timeout }) {
+  assertStoredOrigin(url, config);
+  const token = required(process.env.TICKETS_TOKEN || config.token, 'TICKETS_TOKEN or auth login'),
+    client = new TicketsClient({ url, token, timeout });
+  if (!process.env.TICKETS_TOKEN)
+    await completeStoredCredentialOrWarn({ config, save, load, lock, client }, terminal);
+  return client;
+}
+/** Per-run state shared by the command handlers; the catalog is fetched at most once. */
+function commandContext(client, o) {
+  let cached;
+  const catalog = () => (cached ??= client.catalog());
+  return {
+    client,
+    o,
+    catalog,
+    async team(v) {
+      required(v, '--team');
+      return required(
+        (await catalog()).teams.find((t) => t.id === v || t.key === v)?.id,
+        'valid team',
+      );
+    },
+    async person(v) {
+      if (v === 'none') return null;
+      return required(
+        (await catalog()).people.find((u) => u.id === v || u.email === v)?.id,
+        'valid assignee',
+      );
+    },
+  };
+}
+
+async function listIssues({ client, o, team }) {
+  const filter = {
+    q: o.q,
+    assignee_id: o.assignee,
+    status_id: o.status,
+    team_id: o.team ? await team(o.team) : undefined,
+  };
+  if (!o.all) return client.listIssues(filter);
+  const issues = [];
+  for await (const issue of client.issues(filter)) issues.push(issue);
+  return issues;
+}
+async function createIssue({ client, o, team, person }) {
+  return client.createIssue(
+    {
+      team_id: await team(o.team),
+      title: required(o.title, '--title'),
+      description: await body(o),
+      ...(o.assignee ? { assignee_id: await person(o.assignee) } : {}),
+      ...(o.status ? { status_id: o.status } : {}),
+      ...(o.priority ? { priority: Number(o.priority) } : {}),
+    },
+    { idempotencyKey: o['idempotency-key'] },
+  );
+}
+async function updateFields(patch, { o, person }) {
+  if (o.title) patch.title = o.title;
+  if (o.status) patch.status_id = o.status;
+  if (o.priority !== undefined) patch.priority = Number(o.priority);
+  if (o.due) patch.due_date = o.due === 'none' ? null : o.due;
+  if (o.assignee) patch.assignee_id = await person(o.assignee);
+  if (o.body !== undefined || o['body-file']) patch.description = await body(o);
+}
+/** update, archive and restore are one versioned PATCH with different fields. */
+async function patchIssue(context, key, action) {
+  const patch = { version: Number(required(context.o.version, '--version')) };
+  if (action === 'archive') patch.archived = true;
+  else if (action === 'restore') {
+    patch.archived = false;
+    patch.deleted = false;
+  } else await updateFields(patch, context);
+  return context.client.updateIssue(required(key, 'issue key'), patch);
+}
+async function commentOnIssue({ client, o }, key) {
+  return client.comment(
+    required(key, 'issue key'),
+    required(await body(o), '--body or --body-file'),
+  );
+}
+async function linkIssue({ client, o }, key) {
+  const target = await client.issue(required(o.target, '--target'));
+  return client.request(
+    `/api/v1/issues/${encodeURIComponent(required(key, 'issue key'))}/relations`,
+    {
+      method: 'POST',
+      body: { target_id: target.id, type: required(o.type, '--type') },
+    },
+  );
+}
+// Maps, not object literals: a subcommand such as "constructor" must be unknown, not inherited.
+const issueCommands = new Map([
+  ['list', listIssues],
+  ['get', ({ client }, key) => client.issue(required(key, 'issue key'))],
+  ['create', createIssue],
+  ['update', patchIssue],
+  ['archive', patchIssue],
+  ['restore', patchIssue],
+  ['comment', commentOnIssue],
+  ['link', linkIssue],
+]);
+async function runIssueCommand(context, [, action, key]) {
+  const command = issueCommands.get(action);
+  if (!command) throw new Error('Unknown issues command');
+  return command(context, key, action);
+}
+
+async function collectionBody(name, { o, team }) {
+  if (name === 'projects')
+    return {
+      name: required(o.name, '--name'),
+      description: await body(o),
+      team_ids: [await team(o.team)],
+    };
+  return {
+    name: required(o.name, '--name'),
+    team_id: await team(o.team),
+    start_date: required(o.start, '--start'),
+    end_date: required(o.end, '--end'),
+  };
+}
+/** projects and cycles share list and create. */
+async function runCollectionCommand(context, [name, action]) {
+  if (action === 'list') return context.client.request('/api/v1/' + name);
+  if (action !== 'create') throw new Error('Unknown command');
+  const payload = await collectionBody(name, context);
+  return context.client.request('/api/v1/' + name, { method: 'POST', body: payload });
+}
+
+const commands = new Map([
+  ['catalog', ({ catalog }) => catalog()],
+  [
+    'api',
+    async ({ client, o }, [, method, path]) =>
+      client.request(required(path, 'path'), {
+        method: required(method, 'method').toUpperCase(),
+        body: o.data ? JSON.parse(o.data) : undefined,
+      }),
+  ],
+  ['issues', runIssueCommand],
+  ['projects', runCollectionCommand],
+  ['cycles', runCollectionCommand],
+]);
+async function runCommand(context, positionals) {
+  const command = commands.get(positionals[0]);
+  if (!command) throw new Error('Unknown command. Run tickets --help.');
+  return command(context, positionals);
+}
+
 async function main() {
   const { values: o, positionals: p } = parseArgs({
     allowPositionals: true,
@@ -108,120 +276,15 @@ async function main() {
     console.log(usage);
     return;
   }
-  const timeout = o['timeout-ms'] === undefined ? 15000 : Number(o['timeout-ms']);
-  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
-    throw Object.assign(new Error('--timeout-ms must be an integer from1 to60000'), {
-      status: 422,
-    });
+  const timeout = timeoutMs(o);
   const config = await load(),
     url =
       o.url || process.env.TICKETS_URL || config.url || resolveDevelopment(process.env).apiTarget;
   if (p[0] === 'auth' && p[1] === 'login')
-    return authLogin({ o, url, config, timeout, required, terminal, save });
-  if (p[0] === 'auth' && p[1] === 'logout') {
-    await save({});
-    console.log('Local credential removed. Revoke the server token in Settings if needed.');
-    return;
-  }
-  assertStoredOrigin(url, config);
-  const token = required(process.env.TICKETS_TOKEN || config.token, 'TICKETS_TOKEN or auth login'),
-    client = new TicketsClient({ url, token, timeout });
-  let result, cached;
-  const catalog = () => (cached ??= client.catalog());
-  async function team(v) {
-    required(v, '--team');
-    return required(
-      (await catalog()).teams.find((t) => t.id === v || t.key === v)?.id,
-      'valid team',
-    );
-  }
-  async function person(v) {
-    if (v === 'none') return null;
-    return required(
-      (await catalog()).people.find((u) => u.id === v || u.email === v)?.id,
-      'valid assignee',
-    );
-  }
-  if (p[0] === 'catalog') result = await catalog();
-  else if (p[0] === 'api')
-    result = await client.request(required(p[2], 'path'), {
-      method: required(p[1], 'method').toUpperCase(),
-      body: o.data ? JSON.parse(o.data) : undefined,
-    });
-  else if (p[0] === 'issues') {
-    const key = p[2];
-    if (p[1] === 'list') {
-      const f = {
-        q: o.q,
-        assignee_id: o.assignee,
-        status_id: o.status,
-        team_id: o.team ? await team(o.team) : undefined,
-      };
-      if (o.all) {
-        result = [];
-        for await (const i of client.issues(f)) result.push(i);
-      } else result = await client.listIssues(f);
-    } else if (p[1] === 'get') result = await client.issue(required(key, 'issue key'));
-    else if (p[1] === 'create')
-      result = await client.createIssue(
-        {
-          team_id: await team(o.team),
-          title: required(o.title, '--title'),
-          description: await body(o),
-          ...(o.assignee ? { assignee_id: await person(o.assignee) } : {}),
-          ...(o.status ? { status_id: o.status } : {}),
-          ...(o.priority ? { priority: Number(o.priority) } : {}),
-        },
-        { idempotencyKey: o['idempotency-key'] },
-      );
-    else if (['update', 'archive', 'restore'].includes(p[1])) {
-      const patch = { version: Number(required(o.version, '--version')) };
-      if (p[1] === 'archive') patch.archived = true;
-      else if (p[1] === 'restore') {
-        patch.archived = false;
-        patch.deleted = false;
-      } else {
-        if (o.title) patch.title = o.title;
-        if (o.status) patch.status_id = o.status;
-        if (o.priority !== undefined) patch.priority = Number(o.priority);
-        if (o.due) patch.due_date = o.due === 'none' ? null : o.due;
-        if (o.assignee) patch.assignee_id = await person(o.assignee);
-        if (o.body !== undefined || o['body-file']) patch.description = await body(o);
-      }
-      result = await client.updateIssue(required(key, 'issue key'), patch);
-    } else if (p[1] === 'comment')
-      result = await client.comment(
-        required(key, 'issue key'),
-        required(await body(o), '--body or --body-file'),
-      );
-    else if (p[1] === 'link') {
-      const target = await client.issue(required(o.target, '--target'));
-      result = await client.request(
-        `/api/v1/issues/${encodeURIComponent(required(key, 'issue key'))}/relations`,
-        { method: 'POST', body: { target_id: target.id, type: required(o.type, '--type') } },
-      );
-    } else throw new Error('Unknown issues command');
-  } else if (['projects', 'cycles'].includes(p[0])) {
-    if (p[1] === 'list') result = await client.request('/api/v1/' + p[0]);
-    else if (p[1] === 'create')
-      result = await client.request('/api/v1/' + p[0], {
-        method: 'POST',
-        body:
-          p[0] === 'projects'
-            ? {
-                name: required(o.name, '--name'),
-                description: await body(o),
-                team_ids: [await team(o.team)],
-              }
-            : {
-                name: required(o.name, '--name'),
-                team_id: await team(o.team),
-                start_date: required(o.start, '--start'),
-                end_date: required(o.end, '--end'),
-              },
-      });
-    else throw new Error('Unknown command');
-  } else throw new Error('Unknown command. Run tickets --help.');
+    return authLogin({ o, url, config, timeout, required, terminal, save, load, lock });
+  if (p[0] === 'auth' && p[1] === 'logout') return logout();
+  const client = await signedInClient({ url, config, timeout });
+  const result = await runCommand(commandContext(client, o), p);
   print(result, o.json || !process.stdout.isTTY);
 }
 main().catch((e) => {

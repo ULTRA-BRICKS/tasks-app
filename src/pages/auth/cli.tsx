@@ -60,9 +60,10 @@ function LoopbackApproval({ request }: { request: Extract<CliApproval, { kind: '
         terminal printed.
       </p>
       <p>
-        It will receive a token valid for 90 days with your own read and write access (viewers: read
-        only), never admin. It can be used to change tasks as you. You can revoke it under Settings
-        → API &amp; CLI.
+        Your CLI will receive your own read and write access (viewers: read only), never admin.
+        After it confirms the credential was saved, access remains valid until you revoke it. Until
+        that confirmation, the credential expires after 90 days. You can revoke it under Settings →
+        API &amp; CLI.
       </p>
       <p>
         Approve only if you just ran <code>tasks-app auth login</code>.
@@ -99,9 +100,10 @@ function DeviceApproval() {
     return (
       <>
         <p>
-          Code <strong>{code.trim()}</strong> will give the program that showed it a token valid for
-          30 days with your own read and write access (viewers: read only), never admin, as{' '}
-          <strong>{me.data?.email}</strong>.
+          Code <strong>{code.trim()}</strong> will give the program that showed it your own read and
+          write access (viewers: read only), never admin, as <strong>{me.data?.email}</strong>.
+          After the CLI confirms the credential was saved, access remains valid until revoked. Until
+          that confirmation, the credential expires after 30 days.
         </p>
         <p>
           Approve only if you started this sign-in yourself by running{' '}

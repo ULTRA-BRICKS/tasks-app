@@ -102,7 +102,7 @@ function openBrowser(url, options) {
 }
 
 async function post(fetcher, origin, path, body, timeout) {
-  let response;
+  let response, text;
   try {
     response = await fetcher(new URL(path, origin), {
       method: 'POST',
@@ -112,10 +112,11 @@ async function post(fetcher, origin, path, body, timeout) {
       redirect: 'error',
       signal: AbortSignal.timeout(timeout),
     });
+    // A reset or timeout while the body streams loses the response just like one before the headers.
+    text = await response.text();
   } catch (cause) {
     throw fail(`Cannot reach ${origin}: ${cause.message}`, 'NETWORK');
   }
-  const text = await response.text();
   let data;
   try {
     data = text ? JSON.parse(text) : null;
@@ -139,10 +140,27 @@ function accepted(origin, data) {
       'Refusing the credential: the server sent a token in an unexpected format',
       'BAD_RESPONSE',
     );
+  if (
+    data.delivery_pending === true &&
+    (typeof data.id !== 'string' ||
+      !/^[0-9a-f-]{36}$/i.test(data.id) ||
+      !Number.isFinite(Date.parse(data.expires_at)))
+  )
+    throw fail('Refusing an incomplete credential delivery response', 'BAD_RESPONSE');
   return data;
 }
 
-async function loopbackLogin({ origin, fetcher, timeout, waitMs, say, env, platform, opener }) {
+async function loopbackLogin({
+  origin,
+  fetcher,
+  timeout,
+  waitMs,
+  say,
+  env,
+  platform,
+  opener,
+  delay,
+}) {
   const { verifier, challenge } = pkcePair();
   const state = randomBytes(24).toString('base64url');
   const server = createServer();
@@ -238,20 +256,18 @@ async function loopbackLogin({ origin, fetcher, timeout, waitMs, say, env, platf
         );
       }),
     ]).finally(() => clearTimeout(timer));
-    const exchanged = await post(
-      fetcher,
+    return await exchangeCode({
       origin,
-      '/api/auth/cli/token',
-      {
+      fetcher,
+      timeout,
+      delay,
+      body: {
         grant_type: 'authorization_code',
         code,
         code_verifier: verifier,
         redirect_uri: redirectUri,
       },
-      timeout,
-    );
-    if (!exchanged.ok) throw serverError(exchanged);
-    return accepted(origin, exchanged.data);
+    });
   } finally {
     server.close();
     server.closeIdleConnections?.();
@@ -285,11 +301,45 @@ function checkedDevice(device, origin) {
   return verification;
 }
 
-/** A lost connection or a 5xx may pass before the user finishes approving; anything else is final. */
-const retryable = (error) =>
-  error.code === 'NETWORK' || (error.code === 'BAD_RESPONSE' && error.status >= 500);
+/** A lost connection or a 5xx may be transient; anything else is final. */
+const retryable = (error) => error.code === 'NETWORK' || error.status >= 500;
 
-/** One poll: the token, or `retry` when the server says wait or failed in a way that may pass. */
+// The server replays a committed exchange to the identical proof for sixty seconds
+// (cli-credential-delivery.mjs); the window starts no earlier than our first request.
+const RECOVERY_MS = 60_000;
+const RETRY_MS = 1000;
+// One hung request must not use up the recovery window: at least one retry has to fit after it.
+const EXCHANGE_TIMEOUT_MS = 20_000;
+const exchangeTimeout = (timeout) => Math.min(timeout, EXCHANGE_TIMEOUT_MS);
+
+/** Repeats the identical exchange after a lost response or a 5xx, so it recovers the same grant. */
+async function exchangeCode({ origin, fetcher, timeout, delay, body }) {
+  const until = Date.now() + RECOVERY_MS;
+  while (true) {
+    let exchanged;
+    try {
+      exchanged = await post(
+        fetcher,
+        origin,
+        '/api/auth/cli/token',
+        body,
+        exchangeTimeout(timeout),
+      );
+    } catch (error) {
+      if (!retryable(error) || Date.now() + RETRY_MS > until) throw error;
+      await delay(RETRY_MS);
+      continue;
+    }
+    if (exchanged.ok) return accepted(origin, exchanged.data);
+    const error = serverError(exchanged);
+    if (!retryable(error) || Date.now() + RETRY_MS > until) throw error;
+    await delay(RETRY_MS);
+  }
+}
+
+const timedOut = () => fail('Timed out waiting for the code to be approved', 'LOGIN_TIMEOUT');
+
+/** One poll: the token, or `retry` when the server says wait; `lost` when a grant may be unseen. */
 async function pollOnce({ origin, fetcher, timeout, device }) {
   let polled;
   try {
@@ -298,15 +348,17 @@ async function pollOnce({ origin, fetcher, timeout, device }) {
       origin,
       '/api/auth/cli/token',
       { grant_type: 'device_code', device_code: device.device_code },
-      timeout,
+      exchangeTimeout(timeout),
     );
   } catch (error) {
-    if (retryable(error)) return { retry: true };
+    if (retryable(error)) return { retry: true, lost: true };
     throw error;
   }
   if (polled.ok) return { token: accepted(origin, polled.data) };
-  if (polled.data?.error?.code === 'authorization_pending' || polled.status >= 500)
-    return { retry: true };
+  if (polled.status >= 500) return { retry: true, lost: true };
+  if (polled.data?.error?.code === 'authorization_pending') return { retry: true };
+  // The code's expiry and the login deadline are the same moment; either way the wait ran out.
+  if (polled.data?.error?.code === 'expired_token') throw timedOut();
   throw serverError(polled);
 }
 
@@ -315,14 +367,27 @@ async function pollDevice({ origin, fetcher, timeout, delay, device, deadline })
   while (true) {
     const result = await pollOnce({ origin, fetcher, timeout, device });
     if (result.token) return result.token;
-    if (Date.now() + interval > deadline)
-      throw fail('Timed out waiting for the code to be approved', 'LOGIN_TIMEOUT');
+    if (Date.now() + interval > deadline) {
+      if (!result.lost) throw timedOut();
+      // That poll may have committed a grant whose response never arrived; the server still
+      // replays it to this device code, so ask once more instead of orphaning it. An expired code
+      // is still a timeout; any other refusal (for example a code already used) is the real error.
+      const last = await pollOnce({ origin, fetcher, timeout, device });
+      if (last.token) return last.token;
+      throw timedOut();
+    }
     await delay(interval);
   }
 }
 
 async function deviceLogin({ origin, fetcher, timeout, waitMs, say, delay }) {
-  const started = await post(fetcher, origin, '/api/auth/cli/device', undefined, timeout);
+  const started = await post(
+    fetcher,
+    origin,
+    '/api/auth/cli/device',
+    { expires_in: Math.min(600, Math.max(1, Math.floor(waitMs / 1000))) },
+    timeout,
+  );
   if (!started.ok) throw serverError(started);
   const device = started.data,
     verification = checkedDevice(device, origin);
@@ -360,6 +425,7 @@ export async function browserLogin({
       env,
       platform,
       opener,
+      delay,
     });
     if (result) return result;
     say('No browser could be opened here; using the device code instead.');

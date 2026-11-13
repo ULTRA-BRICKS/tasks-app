@@ -102,7 +102,10 @@ async function rawBody(request, max = 1024 * 1024) {
   }
   return Buffer.concat(parts);
 }
-async function body(request, schema) {
+async function body(request, schema, { allowEmpty = false } = {}) {
+  // HTTP adapters can wrap an empty POST in a stream; inspect its bounded bytes.
+  const bytes = allowEmpty ? await rawBody(request) : undefined;
+  if (bytes?.length === 0) return validate({}, schema);
   assert(
     request.headers.get('content-type')?.startsWith('application/json'),
     415,
@@ -111,7 +114,7 @@ async function body(request, schema) {
   );
   let value;
   try {
-    value = JSON.parse((await rawBody(request)).toString());
+    value = JSON.parse((bytes ?? (await rawBody(request))).toString());
   } catch (e) {
     if (e instanceof AppError) throw e;
     throw new AppError(400, 'INVALID_JSON', 'Malformed JSON body');
@@ -718,7 +721,7 @@ export function createApp({
         response = json(
           await run(true, (tx, a) =>
             tx.all(
-              'SELECT id,name,scopes,expires_at,created_at FROM api_tokens WHERE workspace_id=? AND user_id=? ORDER BY created_at DESC',
+              'SELECT id,name,scopes,CASE WHEN never_expires=1 THEN NULL ELSE expires_at END AS expires_at,created_at FROM api_tokens WHERE workspace_id=? AND user_id=? ORDER BY created_at DESC',
               [a.workspace_id, a.id],
             ),
           ),

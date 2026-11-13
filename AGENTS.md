@@ -23,7 +23,7 @@ Use React, shadcn-style owned components on Base UI, and Feature-Sliced Design: 
 
 ## Security and operations
 
-Use parameterized SQL, workspace-scoped lookups, server-side access controls, expiring hashed API tokens and sessions, signature-verified webhooks, transactional inbox/outbox, and private object storage. Never seed demo credentials into production. Production database migrations are explicit and tested separately. Report deployment and integration configuration blockers precisely; never describe a configuration file as a completed deployment.
+Use parameterized SQL, workspace-scoped lookups, server-side access controls, hashed API tokens (finite by default; valid until revoked only when explicitly requested or after a CLI confirms it saved the credential) and expiring sessions, signature-verified webhooks, transactional inbox/outbox, and private object storage. Never seed demo credentials into production. Production database migrations are explicit and tested separately. Report deployment and integration configuration blockers precisely; never describe a configuration file as a completed deployment.
 
 Agent skills and generated design context belong under `.agents/`, not a separate `agents/` directory.
 

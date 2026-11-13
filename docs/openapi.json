@@ -2136,9 +2136,68 @@
         "parameters": []
       }
     },
+    "/auth/cli/complete": {
+      "post": {
+        "summary": "The authenticated CLI token acknowledges durable local storage and becomes valid until revoked; idempotent for the same completed CLI token",
+        "operationId": "post_auth_cli_complete",
+        "x-required-scope": "read",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202."
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted for background processing; not a delivery receipt"
+          },
+          "400": {
+            "description": "Malformed request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Insufficient scope, role, or CSRF protection"
+          },
+          "404": {
+            "description": "Resource not found in this workspace"
+          },
+          "409": {
+            "description": "Version conflict (error.details.current), dependency conflict, or duplicate"
+          },
+          "410": {
+            "description": "Expired or already-used account link"
+          },
+          "422": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limit"
+          },
+          "503": {
+            "description": "Provider or production configuration missing"
+          }
+        },
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CliComplete"
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/cli/device": {
       "post": {
-        "summary": "Start a CLI device-code sign-in; returns a signed device code and a user code, writes nothing",
+        "summary": "Start a CLI device-code sign-in and register its bounded approval window; returns a signed device code and a user code",
         "operationId": "post_auth_cli_device",
         "x-required-scope": "public",
         "tags": [
@@ -2183,7 +2242,17 @@
           }
         },
         "security": [],
-        "parameters": []
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CliDeviceStart"
+              }
+            }
+          }
+        }
       }
     },
     "/auth/cli/authorize": {
@@ -2306,7 +2375,7 @@
     },
     "/auth/cli/token": {
       "post": {
-        "summary": "Exchange a one-time code (PKCE) or an approved device code for a token bound to this origin (90 days; 30 days for a device code) with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
+        "summary": "Exchange a one-time code (PKCE) or an approved device code for a finite pending CLI token bound to this origin; exact response recovery lasts sixty seconds and authenticated completion after durable storage makes it valid until revoked with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
         "operationId": "post_auth_cli_token",
         "x-required-scope": "public",
         "tags": [
@@ -3102,7 +3171,7 @@
         "parameters": []
       },
       "post": {
-        "summary": "Create an expiring scoped token; secret returned once",
+        "summary": "Create a scoped token, finite by default; never_expires only from a browser session or a workspace owner (otherwise 403 NEVER_EXPIRES_FORBIDDEN); secret returned once",
         "operationId": "post_v1_tokens",
         "x-required-scope": "read",
         "tags": [
@@ -6730,6 +6799,31 @@
         ],
         "additionalProperties": false
       },
+      "CliComplete": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "CliDeviceStart": {
+        "type": "object",
+        "properties": {
+          "expires_in": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "CliDeviceApprove": {
         "type": "object",
         "properties": {
@@ -6934,6 +7028,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 365
+          },
+          "never_expires": {
+            "type": "boolean"
           }
         },
         "required": [

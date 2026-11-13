@@ -78,7 +78,7 @@ export function SettingsPage() {
         {
           id: string;
           name: string;
-          expires_at: string;
+          expires_at: string | null;
           scopes: string;
         }[]
       >('/v1/tokens'),
@@ -381,7 +381,9 @@ export function SettingsPage() {
                 <div className="token-row" key={t.id}>
                   <KeyRound size={15} />
                   <strong>{t.name}</strong>
-                  <span>Expires {formatDate(t.expires_at)}</span>
+                  <span>
+                    {t.expires_at ? `Expires ${formatDate(t.expires_at)}` : 'Valid until revoked'}
+                  </span>
                   <Button
                     variant="danger"
                     size="sm"

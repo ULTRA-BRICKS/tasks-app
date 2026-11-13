@@ -119,6 +119,7 @@ test('the device page approves the code a terminal displays, and the terminal th
   const started = await page.request.post('/api/auth/cli/device', {
     headers: { 'x-tickets-csrf': '1' },
   });
+  expect(started.status()).toBe(200);
   const device = await started.json();
   await page.goto(`/cli/device?user_code=${device.user_code}`);
   // The link never pre-fills the code: the user has to type what their terminal shows.
@@ -132,7 +133,7 @@ test('the device page approves the code a terminal displays, and the terminal th
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByText('Approve only if you started this sign-in yourself')).toBeVisible();
   await expect(page.getByText('auth login --device')).toHaveCount(0); // fallback users ran plain `auth login`
-  await expect(page.getByText('30 days')).toBeVisible();
+  await expect(page.getByText('valid until')).toBeVisible();
   await page.getByRole('button', { name: 'Approve' }).click();
   await expect(page.getByText('Approved. Return to your terminal')).toBeVisible();
   const done = await exchange(page, { grant_type: 'device_code', device_code: device.device_code });

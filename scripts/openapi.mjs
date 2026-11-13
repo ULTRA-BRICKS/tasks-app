@@ -196,10 +196,17 @@ const operations = [
   ['/auth/login', 'post', 'Login', 'Create an HttpOnly session', 'public'],
   ['/auth/logout', 'post', null, 'Revoke current session', 'read'],
   [
+    '/auth/cli/complete',
+    'post',
+    'CliComplete',
+    'The authenticated CLI token acknowledges durable local storage and becomes valid until revoked; idempotent for the same completed CLI token',
+    'read',
+  ],
+  [
     '/auth/cli/device',
     'post',
-    null,
-    'Start a CLI device-code sign-in; returns a signed device code and a user code, writes nothing',
+    'CliDeviceStart',
+    'Start a CLI device-code sign-in and register its bounded approval window; returns a signed device code and a user code',
     'public',
   ],
   [
@@ -220,7 +227,7 @@ const operations = [
     '/auth/cli/token',
     'post',
     'CliToken',
-    "Exchange a one-time code (PKCE) or an approved device code for a token bound to this origin (90 days; 30 days for a device code) with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
+    "Exchange a one-time code (PKCE) or an approved device code for a finite pending CLI token bound to this origin; exact response recovery lasts sixty seconds and authenticated completion after durable storage makes it valid until revoked with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
     'public',
   ],
   ['/auth/accept-invite', 'post', 'AcceptInvite', 'Accept a single-use invitation', 'public'],
@@ -255,7 +262,13 @@ const operations = [
     'admin',
   ],
   ['/v1/tokens', 'get', null, 'List own personal API tokens without secrets', 'read'],
-  ['/v1/tokens', 'post', 'Token', 'Create an expiring scoped token; secret returned once', 'read'],
+  [
+    '/v1/tokens',
+    'post',
+    'Token',
+    'Create a scoped token, finite by default; never_expires only from a browser session or a workspace owner (otherwise 403 NEVER_EXPIRES_FORBIDDEN); secret returned once',
+    'read',
+  ],
   ['/v1/tokens/{id}', 'delete', null, 'Revoke own API token', 'read'],
   ['/v1/issues', 'get', null, 'List issues with filters and signed keyset pagination', 'read'],
   [
@@ -561,7 +574,7 @@ export function generateOpenAPI() {
             ? 'application/x-www-form-urlencoded'
             : 'application/json';
       operation.requestBody = {
-        required: true,
+        required: schema !== 'CliDeviceStart',
         content: {
           [contentType]: {
             schema: ['binary', 'slack', 'webhook'].includes(schema)

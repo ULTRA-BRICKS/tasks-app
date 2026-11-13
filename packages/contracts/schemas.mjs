@@ -267,6 +267,8 @@ export const schemas = {
     },
     ['redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'approved'],
   ),
+  CliComplete: object({ id: uuid }, ['id']),
+  CliDeviceStart: object({ expires_in: { type: 'integer', minimum: 1, maximum: 600 } }, []),
   CliDeviceApprove: object({ user_code: text(16, 10) }, ['user_code']),
   CliToken: object(
     {
@@ -312,6 +314,7 @@ export const schemas = {
         uniqueItems: true,
       },
       days: { type: 'integer', minimum: 1, maximum: 365 },
+      never_expires: { type: 'boolean' },
     },
     ['name', 'scopes'],
   ),

@@ -4,6 +4,7 @@
 import { assert, requirePermission } from '../../core/errors.mjs';
 import { schemas } from '../../../contracts/schemas.mjs';
 import * as cliAuth from './cli-auth.mjs';
+import { completeCredentialDelivery } from './cli-credential-delivery.mjs';
 import * as identity from './service.mjs';
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -29,7 +30,30 @@ export function cliAuthRoutes({ db, body, json, signingKey, origin }) {
     return run(false, fn);
   }
   return new Map([
-    ['POST /api/auth/cli/device', async () => json(cliAuth.startDevice({ signingKey, origin }))],
+    [
+      'POST /api/auth/cli/complete',
+      async (request, { run }) => {
+        const input = await body(request, schemas.CliComplete);
+        return json(
+          await run(false, (tx, actor) => completeCredentialDelivery(tx, actor, input)),
+          200,
+          NO_STORE,
+        );
+      },
+    ],
+    [
+      'POST /api/auth/cli/device',
+      async (request) => {
+        const input = await body(request, schemas.CliDeviceStart, { allowEmpty: true });
+        return json(
+          await db.transaction((tx) =>
+            cliAuth.startDeviceRequest(tx, { signingKey, origin, ...input }),
+          ),
+          200,
+          NO_STORE,
+        );
+      },
+    ],
     [
       'POST /api/auth/cli/authorize',
       async (request, { run, credentials }) => {

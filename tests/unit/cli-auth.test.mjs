@@ -74,6 +74,7 @@ test('loopback: approval returns the exact state, issuer and a one-time code tha
   expect(me.data.auth_type).toBe('token');
   const listed = await f.request('GET', '/api/v1/tokens');
   expect(listed.data.find((t) => t.id === res.data.id)).toMatchObject({ name: 'CLI laptop' });
+  await complete(res);
   const replay = await exchange({
     grant_type: 'authorization_code',
     code,
@@ -238,6 +239,13 @@ const startDevice = async () =>
     })
   ).data;
 const poll = (device_code) => exchange({ grant_type: 'device_code', device_code });
+const complete = (res) =>
+  f.request(
+    'POST',
+    '/api/auth/cli/complete',
+    { id: res.data.id },
+    { anonymous: true, headers: { authorization: 'Bearer ' + res.data.token } },
+  );
 
 test('device code: pending until a signed-in user approves the displayed code, then one token', async () => {
   const device = await startDevice();
@@ -255,7 +263,8 @@ test('device code: pending until a signed-in user approves the displayed code, t
   const token = await poll(device.device_code);
   expect(token.status).toBe(200);
   expect(token.data).toMatchObject({ origin: f.env.APP_URL, scopes: ['read', 'write'] });
-  // The device code is single use: it is spent, not pending again.
+  await complete(token);
+  // Completion ends delivery recovery; the device grant cannot mint again.
   const replay = await poll(device.device_code);
   expect([replay.status, replay.data.error.code]).toEqual([400, 'invalid_grant']);
 });
@@ -443,7 +452,9 @@ test('device codes are single use: a spent code cannot be approved or exchanged 
   const approve = () =>
     f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
   expect((await approve()).status).toBe(200);
-  expect((await poll(device.device_code)).status).toBe(200);
+  const delivered = await poll(device.device_code);
+  expect(delivered.status).toBe(200);
+  await complete(delivered);
   const again = await approve();
   expect([again.status, again.data.error.code]).toEqual([409, 'already_approved']);
   expect((await poll(device.device_code)).data.error.code).toBe('invalid_grant');
@@ -458,7 +469,7 @@ test('device codes with extra dot segments are refused', async () => {
   }
 });
 
-test('device tokens are shorter lived than browser tokens', async () => {
+test('device and browser credentials are valid until revoked', async () => {
   const device = await startDevice();
   await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
   const viaDevice = await poll(device.device_code);
@@ -469,8 +480,9 @@ test('device tokens are shorter lived than browser tokens', async () => {
     code_verifier: verifier,
     redirect_uri: REDIRECT,
   });
-  const days = (res) => Math.round((Date.parse(res.data.expires_at) - Date.now()) / 86400000);
-  expect([days(viaDevice), days(viaBrowser)]).toEqual([30, 90]);
+  const completedDevice = await complete(viaDevice);
+  const completedBrowser = await complete(viaBrowser);
+  expect([completedDevice.data.expires_at, completedBrowser.data.expires_at]).toEqual([null, null]);
 });
 
 async function withRole(role, run) {

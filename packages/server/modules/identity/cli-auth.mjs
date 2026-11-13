@@ -1,15 +1,15 @@
 // Browser sign-in for the tasks-app CLI (`tasks-app auth login --url <origin>`).
 //
-// Two grants, both ending in an ordinary expiring personal API token minted by issueToken():
+// Two grants, both ending in an origin-bound, revocable personal API token minted by issueToken():
 //  - loopback (RFC 8252): the CLI listens on 127.0.0.1, sends the browser to /cli/authorize with
 //    state + S256 PKCE, and receives a one-time code on http://127.0.0.1:<port>/callback;
 //  - device code (RFC 8628 shape) for machines without a usable browser. The device_code is signed
-//    and expiring, so starting a request writes nothing; the user_code is derived from it.
+//    and expiring; a short-lived registered request proves that the typed user_code is still active.
 //
-// Lifetimes: a browser-approved token lives 90 days; a device-code token 30, because a code typed
-// on behalf of another machine is the grant most open to social engineering (RFC 8628 section 5.4).
+// Login proofs expire quickly. A finite pending CLI credential becomes valid until revoked only
+// after the authenticated CLI confirms durable storage; reset and membership checks still apply.
 //
-// No schema change: one-time proofs live in mcp_oauth_codes (hash, user, workspace, payload, expiry).
+// One-time approval proofs live in mcp_oauth_codes (hash, user, workspace, payload, expiry).
 // Their keys are HMACs under the server secret, so no client-chosen string (for example one sent to
 // the MCP token endpoint, which hashes whatever code it is given) can hash onto a CLI row. Codes are
 // consumed with a conditional DELETE. Tokens are minted only at exchange time, after PKCE or the
@@ -18,12 +18,11 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { AppError, assert, requirePermission } from '../../core/errors.mjs';
 import { constantEqual, now } from '../../core/crypto.mjs';
 import { issueToken, sessionScopes } from './service.mjs';
+import { deliverCredential } from './cli-credential-delivery.mjs';
 
 const CODE_SECONDS = 300;
 const DEVICE_SECONDS = 600;
 const DEVICE_INTERVAL_SECONDS = 5;
-const TOKEN_DAYS = 90;
-const DEVICE_TOKEN_DAYS = 30;
 // Without vowels or look-alikes so a code read aloud or typed cannot spell words or be misread.
 const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
 const USER_CODE_LENGTH = 10;
@@ -100,12 +99,12 @@ export function normalizeUserCode(value) {
   return shaped && checkLetter(code.slice(0, -1)) === code.at(-1) ? code : null;
 }
 
-/** Stateless: nothing is stored until a signed-in user approves the displayed code. */
-export function startDevice({ signingKey, origin }) {
+/** Make a signed device proof; the HTTP endpoint registers it before showing its user code. */
+export function startDevice({ signingKey, origin, expires_in = DEVICE_SECONDS }) {
   const nonce = randomBytes(16).toString('base64url'),
-    payload = Buffer.from(
-      JSON.stringify({ exp: Date.now() + DEVICE_SECONDS * 1000, nonce }),
-    ).toString('base64url'),
+    payload = Buffer.from(JSON.stringify({ exp: Date.now() + expires_in * 1000, nonce })).toString(
+      'base64url',
+    ),
     mac = createHmac('sha256', signingKey).update(`cli-device:${payload}`).digest('base64url'),
     user = formatUserCode(userCode(signingKey, nonce)),
     verification = new URL('/cli/device', origin);
@@ -114,10 +113,28 @@ export function startDevice({ signingKey, origin }) {
     user_code: user,
     verification_uri: verification.href,
     origin,
-    expires_in: DEVICE_SECONDS,
+    expires_in,
     interval: DEVICE_INTERVAL_SECONDS,
   };
 }
+
+/**
+ * Register the actual approval window so the browser cannot approve a dead, stateless code.
+ * No limiter: the endpoint is anonymous, so one shared bucket would let anyone lock every user out
+ * of device sign-in. Each row expires with its code and expired rows are swept here.
+ */
+export async function startDeviceRequest(tx, options) {
+  const device = startDevice(options);
+  const code = normalizeUserCode(device.user_code);
+  await tx.exec('DELETE FROM cli_device_requests WHERE expires_at<=?', [now()]);
+  await tx.exec('DELETE FROM cli_credential_deliveries WHERE expires_at<=?', [now()]);
+  await tx.exec('INSERT INTO cli_device_requests(hash,expires_at) VALUES(?,?)', [
+    codeHash(options.signingKey, 'device', code),
+    expires(device.expires_in),
+  ]);
+  return device;
+}
+
 function openDeviceCode(signingKey, value) {
   const [prefix, payload, mac, ...rest] = String(value ?? '').split('.');
   assert(
@@ -189,6 +206,7 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
   assert(code, 400, 'invalid_request', 'Enter the code exactly as the terminal shows it');
   await tx.exec('DELETE FROM mcp_oauth_codes WHERE expires_at<?', [now()]);
   const hash = codeHash(signingKey, 'device', code);
+  await tx.lock('cli-auth:' + hash);
   assert(
     !(await tx.one('SELECT hash FROM mcp_oauth_codes WHERE hash IN (?,?)', [
       hash,
@@ -197,6 +215,16 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
     409,
     'already_approved',
     'This code was already approved',
+  );
+  const pending = await tx.one(
+    'SELECT expires_at FROM cli_device_requests WHERE hash=? AND expires_at>?',
+    [hash, now()],
+  );
+  assert(
+    pending,
+    400,
+    'expired_token',
+    'This sign-in code expired or is not active. Run login again in the terminal.',
   );
   await tx.exec(
     'INSERT INTO mcp_oauth_codes(hash,user_id,workspace_id,payload,expires_at) VALUES(?,?,?,?,?)',
@@ -209,7 +237,7 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
         name: 'tasks-app CLI (device code)',
         session: actor.token_hash,
       }),
-      expires(DEVICE_SECONDS),
+      pending.expires_at,
     ],
   );
   return { ok: true };
@@ -242,7 +270,8 @@ async function mint(tx, row, grant, origin) {
   const token = await issueToken(tx, actor, {
     name: `CLI ${grant.name}`.slice(0, 100),
     scopes,
-    days: grant.kind === 'cli-device' ? DEVICE_TOKEN_DAYS : TOKEN_DAYS,
+    days: grant.kind === 'cli-device' ? 30 : 90,
+    cli_pending: true,
   });
   const profile = await tx.one(
     'SELECT u.name AS user_name,u.email,w.name AS workspace_name,w.slug FROM users u,workspaces w WHERE u.id=? AND w.id=?',
@@ -254,6 +283,7 @@ async function mint(tx, row, grant, origin) {
     id: token.id,
     scopes: token.scopes,
     expires_at: token.expires_at,
+    delivery_pending: true,
     origin,
     user: { name: profile.user_name, email: profile.email },
     workspace: { name: profile.workspace_name, slug: profile.slug },
@@ -329,12 +359,15 @@ async function exchangeDevice(tx, input, { signingKey, origin }) {
 }
 /** The token endpoint. Every failure is an AppError, which rolls back, so a failed attempt consumes nothing. */
 export function exchange(tx, input, options) {
-  if (input.grant_type === 'authorization_code') return exchangeLoopback(tx, input, options);
   assert(
-    input.grant_type === 'device_code',
+    ['authorization_code', 'device_code'].includes(input.grant_type),
     400,
     'unsupported_grant_type',
     'Unsupported grant type',
   );
-  return exchangeDevice(tx, input, options);
+  return deliverCredential(tx, input, options, () =>
+    input.grant_type === 'authorization_code'
+      ? exchangeLoopback(tx, input, options)
+      : exchangeDevice(tx, input, options),
+  );
 }
