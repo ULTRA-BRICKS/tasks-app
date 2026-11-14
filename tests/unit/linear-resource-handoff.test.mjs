@@ -526,12 +526,36 @@ for (const field of historicalFields)
 test('readback corruption rolls back the entire Resource identity handoff', async () => {
   const f = fixture(),
     plan = await preview(f);
-  f.db.run(
-    "CREATE TRIGGER corrupt_resource AFTER UPDATE OF external_id ON external_links BEGIN UPDATE external_links SET title='unexpected' WHERE id=NEW.id; END",
-  );
+  const nativeUpdate =
+    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear-attachment' AND external_id=?";
+  const exec = f.tx.exec;
+  const corruptions = [];
+  f.tx.exec = async (sql, args) => {
+    const result = await exec(sql, args);
+    if (sql !== nativeUpdate) return result;
+    // Bun 1.4.2 counts trigger writes; preserve the actual UPDATE result first.
+    const captured = { ...result, changes: result.changes };
+    f.db
+      .query('UPDATE external_links SET title=? WHERE workspace_id=? AND id=?')
+      .run('unexpected', workspace, f.native.id);
+    corruptions.push({
+      changes: captured.changes,
+      args: structuredClone(args),
+      row: f.db.query('SELECT * FROM external_links WHERE id=?').get(f.native.id),
+    });
+    return captured;
+  };
   f.input.plan_hash = plan.plan_hash;
   await refuses(f.run(), 'Resource handoff altered an unexpected native field');
+  expect(corruptions).toEqual([
+    {
+      changes: 1,
+      args: [f.newSource.id, 'Open task in Tasks-app', workspace, f.native.id, f.oldSource.id],
+      row: { ...f.native, external_id: f.newSource.id, title: 'unexpected' },
+    },
+  ]);
   expect(f.db.query('SELECT * FROM external_links').get()).toEqual(f.native);
+  expect(f.db.query('SELECT COUNT(*) AS n FROM linear_imports').get().n).toBe(1);
   expect(f.db.query('SELECT COUNT(*) AS n FROM linear_import_records').get().n).toBe(1);
   expect(
     f.db.query("SELECT source_id FROM linear_source_map WHERE collection='attachments'").get()
