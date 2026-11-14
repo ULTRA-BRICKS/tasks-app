@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { requestLinear } from '../../packages/server/modules/linear-live/client.mjs';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -257,7 +258,7 @@ describe('recovered metadata binding', () => {
     f.db
       .prepare('UPDATE issues SET description=? WHERE id=?')
       .run(f.row.nativeRow.description + '\nNew user work', TARGET);
-    await expect(f.run(preview.plan_hash)).rejects.toThrow('Current native target changed');
+    await assert.rejects(f.run(preview.plan_hash), { message: /Current native target changed/ });
     expect(f.db.query('SELECT COUNT(*) AS n FROM linear_source_map').get().n).toBe(0);
   });
   test('a second explicit claimant makes identity ambiguous', async () => {
@@ -265,7 +266,7 @@ describe('recovered metadata binding', () => {
     f.db
       .prepare('INSERT INTO issues VALUES(?,?,?,?,?,?)')
       .run(ORIGINAL, WORKSPACE, 'GL-596', 'Other', f.row.nativeRow.description, 1);
-    await expect(f.run()).rejects.toThrow('second claimant');
+    await assert.rejects(f.run(), { message: /second claimant/ });
     expect(f.writes).toEqual([]);
   });
   test('correction binding refuses a competing claimant created after preview', async () => {
@@ -282,9 +283,9 @@ describe('recovered metadata binding', () => {
         '## What\nMigrated from Linear GL-513\n\nPreserve this independent task.',
         1,
       );
-    await expect(f.run(preview.plan_hash)).rejects.toThrow(
-      'Current source correction has a competing migration claimant',
-    );
+    await assert.rejects(f.run(preview.plan_hash), {
+      message: /Current source correction has a competing migration claimant/,
+    });
     expect(f.db.query('SELECT COUNT(*) AS n FROM linear_source_map').get().n).toBe(0);
     expect(canonical(f.db.query('SELECT * FROM issues WHERE id=?').get(f.row.nativeId))).toBe(
       before,
@@ -296,7 +297,7 @@ describe('recovered metadata binding', () => {
     const preview = await f.run();
     await f.run(preview.plan_hash);
     f.db.prepare('UPDATE linear_source_map SET target_id=?').run(ORIGINAL);
-    await expect(f.run(preview.plan_hash)).rejects.toThrow('no longer matches');
+    await assert.rejects(f.run(preview.plan_hash), { message: /no longer matches/ });
   });
   test('supports only explicit early declaration syntax with matching linked source code', () => {
     for (const text of [
@@ -330,9 +331,9 @@ describe('recovered metadata binding', () => {
     f.db
       .prepare('INSERT INTO linear_source_map VALUES(?,?,?,?,?,?,?)')
       .run(WORKSPACE, ORGANIZATION, 'issues', ORIGINAL, ORIGINAL, 'different-source', 'root');
-    await expect(f.run()).rejects.toThrow(
-      'Current migration declaration is missing or has a second claimant',
-    );
+    await assert.rejects(f.run(), {
+      message: /Current migration declaration is missing or has a second claimant/,
+    });
     expect(f.writes).toEqual([]);
   });
   test('fresh selected issue and label reads preserve raw data and refuse changed provider records', async () => {
@@ -374,19 +375,19 @@ describe('recovered metadata binding', () => {
     expect(calls[0].query).toContain('source1:issueLabel(id:$id1)');
     expect(calls[0].variables).toEqual({ id0: issue.sourceId, id1: label.id });
     payload.source0 = { ...issue.sourceGraphql, trashed: true };
-    await expect(verifySelectedSources(input, published, env, fakeFetch)).rejects.toThrow(
-      'Current source adapter digest changed',
-    );
+    await assert.rejects(verifySelectedSources(input, published, env, fakeFetch), {
+      message: /Current source adapter digest changed/,
+    });
     payload.source0 = issue.sourceGraphql;
     payload.source1 = { ...label, name: 'Changed remotely' };
-    await expect(verifySelectedSources(input, published, env, fakeFetch)).rejects.toThrow(
-      'Current source changed after the evidence packet',
-    );
+    await assert.rejects(verifySelectedSources(input, published, env, fakeFetch), {
+      message: /Current source changed after the evidence packet/,
+    });
     payload.source1 = label;
     payload.viewer.active = false;
-    await expect(verifySelectedSources(input, published, env, fakeFetch)).rejects.toThrow(
-      'Current provider principal, active administrator or organization differs',
-    );
+    await assert.rejects(verifySelectedSources(input, published, env, fakeFetch), {
+      message: /Current provider principal, active administrator or organization differs/,
+    });
   });
   test('source correction requires an actual unique paragraph at a nonnegative integer offset', () => {
     const valid = correctionEvidence();
@@ -435,13 +436,14 @@ describe('recovered metadata binding', () => {
       ).sourceCount,
     ).toBe(1);
     payload.source0 = { ...row.sourceGraphql, description: 'Changed source' };
-    await expect(
+    await assert.rejects(
       verifyCurrentSources(
         [row],
         published,
         { LINEAR_API_TOKEN: 'synthetic-provider-key' },
         fakeFetch,
       ),
-    ).rejects.toThrow('Current source changed');
+      { message: /Current source changed/ },
+    );
   });
 });

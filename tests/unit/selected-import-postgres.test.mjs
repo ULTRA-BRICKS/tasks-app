@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { expect, test } from 'bun:test';
 import { fixture } from './helpers.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../../packages/db/index.mjs';
@@ -53,14 +54,15 @@ test('migrated schema ledger rejects gaps, older versions and future versions tr
       readOnly: true,
     });
     for (const version of [2, CURRENT_SCHEMA_VERSION]) {
-      await expect(
+      await assert.rejects(
         f.db.transaction(async (tx) => {
           await tx.exec('DELETE FROM schema_migrations WHERE version=?', [version]);
           await assertPublishedSchema(tx, CURRENT_SCHEMA_VERSION);
         }),
-      ).rejects.toThrow(message);
+        { message },
+      );
     }
-    await expect(
+    await assert.rejects(
       f.db.transaction(async (tx) => {
         await tx.exec('INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)', [
           CURRENT_SCHEMA_VERSION + 1,
@@ -68,7 +70,8 @@ test('migrated schema ledger rejects gaps, older versions and future versions tr
         ]);
         await assertPublishedSchema(tx, CURRENT_SCHEMA_VERSION);
       }),
-    ).rejects.toThrow(message);
+      { message },
+    );
     const versions = await f.db.transaction(
       (tx) => tx.all('SELECT version FROM schema_migrations ORDER BY version'),
       { readOnly: true },
@@ -181,7 +184,7 @@ postgres('PostgreSQL preservation refusal rolls back a changed native business r
   const f = await canonicalFixture();
   try {
     const before = await f.db.transaction((tx) => nativeRows(tx), { readOnly: true });
-    await expect(
+    await assert.rejects(
       f.db.transaction(async (tx) => {
         await lockOperation(tx);
         await tx.exec('UPDATE issues SET description=? WHERE id=?', [
@@ -190,7 +193,8 @@ postgres('PostgreSQL preservation refusal rolls back a changed native business r
         ]);
         await preserveNativeRows(tx, before);
       }),
-    ).rejects.toThrow('Native business data changed');
+      { message: /Native business data changed/ },
+    );
     const after = await f.db.transaction(
       (tx) => tx.one('SELECT description FROM issues WHERE id=?', [f.ids.issue]),
       { readOnly: true },

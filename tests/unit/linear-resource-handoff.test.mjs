@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { test, expect } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { fixture as migratedFixture } from './helpers.mjs';
@@ -238,7 +239,7 @@ function assertProviderQuery(f) {
   expect(call.variables).toEqual({ ids: [f.oldSource.id, f.newSource.id] });
 }
 async function refuses(promise, message) {
-  await expect(promise).rejects.toMatchObject({ message });
+  await assert.rejects(promise, { message });
 }
 async function preview(f) {
   await f.verify();

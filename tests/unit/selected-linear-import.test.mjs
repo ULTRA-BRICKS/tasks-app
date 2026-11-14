@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { describe, expect, test } from 'bun:test';
 import { digest } from '../../packages/imports/linear-source.mjs';
 import { CURRENT_SCHEMA_VERSION } from '../../packages/db/index.mjs';
@@ -106,9 +107,9 @@ describe('selected import packet boundaries', () => {
 describe('identity and transaction guards', () => {
   test('refuses append when a source key belongs to an unmapped native task', async () => {
     const tx = { all: async () => [{ id: targetId, source_id: null }] };
-    await expect(assertAppendKeys(tx, { issues: [record] })).rejects.toThrow(
-      'resolve its identity',
-    );
+    await assert.rejects(assertAppendKeys(tx, { issues: [record] }), {
+      message: /resolve its identity/,
+    });
   });
   test('allows an exact existing source mapping for idempotent append', async () => {
     const tx = { all: async () => [{ id: targetId, source_id: sourceId }] };
@@ -142,9 +143,9 @@ describe('identity and transaction guards', () => {
     };
     await assertAppendKeys(tx, { issues: [incoming] }, selection, { digest });
     occupied.version++;
-    await expect(
-      assertAppendKeys(tx, { issues: [incoming] }, selection, { digest }),
-    ).rejects.toThrow('occupied issue changed');
+    await assert.rejects(assertAppendKeys(tx, { issues: [incoming] }, selection, { digest }), {
+      message: /occupied issue changed/,
+    });
   });
 
   test('refuses a non-excepted issue renumbered by the actual allocator projection', () => {
@@ -271,17 +272,17 @@ describe('identity and transaction guards', () => {
     const f = fixture();
     const preview = await runInTransaction(f.tx, f.packet, f.published);
     f.schemaVersions.splice(0, f.schemaVersions.length, ...versions);
-    await expect(runInTransaction(f.tx, f.packet, f.published, preview.plan_hash)).rejects.toThrow(
-      'Canonical database schema does not match the pinned published dependency',
-    );
+    await assert.rejects(runInTransaction(f.tx, f.packet, f.published, preview.plan_hash), {
+      message: /Canonical database schema does not match the pinned published dependency/,
+    });
     expect(f.operations).not.toContain('apply');
   });
   test('schema acceptance uses the version exported by the pinned dependency', async () => {
     const f = fixture();
     f.published.schemaVersion = 11;
-    await expect(runInTransaction(f.tx, f.packet, f.published)).rejects.toThrow(
-      'Canonical database schema does not match the pinned published dependency',
-    );
+    await assert.rejects(runInTransaction(f.tx, f.packet, f.published), {
+      message: /Canonical database schema does not match the pinned published dependency/,
+    });
     expect(f.operations).toEqual([]);
   });
   test.each([undefined, 'invalid'])(
@@ -289,9 +290,9 @@ describe('identity and transaction guards', () => {
     async (planHash) => {
       const f = fixture();
       f.published.bind = async () => ({ plan_hash: planHash, applied: false });
-      await expect(runInTransaction(f.tx, f.packet, f.published)).rejects.toThrow(
-        'Published domain preview is missing a valid plan hash',
-      );
+      await assert.rejects(runInTransaction(f.tx, f.packet, f.published), {
+        message: /Published domain preview is missing a valid plan hash/,
+      });
       expect(f.operations).toEqual([]);
     },
   );
@@ -303,9 +304,9 @@ describe('identity and transaction guards', () => {
   });
   test('a stale wrapper plan fails before the domain write', async () => {
     const f = fixture();
-    await expect(runInTransaction(f.tx, f.packet, f.published, 'b'.repeat(64))).rejects.toThrow(
-      'Preview plan changed',
-    );
+    await assert.rejects(runInTransaction(f.tx, f.packet, f.published, 'b'.repeat(64)), {
+      message: /Preview plan changed/,
+    });
     expect(f.operations).not.toContain('apply');
     expect(f.operations.slice(0, 3)).toEqual([
       'SET TRANSACTION ISOLATION LEVEL READ COMMITTED',
@@ -330,9 +331,9 @@ describe('identity and transaction guards', () => {
   test('native row damage aborts the transaction callback after a domain call', async () => {
     const f = fixture();
     const preview = await runInTransaction(f.tx, f.packet, f.published);
-    await expect(runInTransaction(f.tx, f.packet, f.published, preview.plan_hash)).rejects.toThrow(
-      'Native business data changed',
-    );
+    await assert.rejects(runInTransaction(f.tx, f.packet, f.published, preview.plan_hash), {
+      message: /Native business data changed/,
+    });
     expect(f.operations).toContain('apply');
   });
 });
