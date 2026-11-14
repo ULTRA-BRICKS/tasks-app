@@ -35,6 +35,15 @@ export async function startReconciliation(tx, config, pass = new Date().toISOStr
     );
   return jobs.map((j) => j.id);
 }
+async function scanSourceId(tx, job, collection, record) {
+  if (job.data.side !== 'native') return record.id;
+  const mapping = await tx.all(
+    'SELECT source_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection=? AND target_id=?',
+    [job.workspace_id, job.config.organizationId, collection, record.id],
+  );
+  if (job.config.nativeExportMode === 'mapped-only' && mapping.length === 0) return null;
+  return mapping.length === 1 ? mapping[0].source_id : record.id;
+}
 export async function reconcileScanJob(db, env, id, generation, options = {}) {
   const job = await claimSyncJob(db, env, id, generation);
   if (!job) return { status: 'not-claimed' };
@@ -79,15 +88,13 @@ export async function reconcileScanJob(db, env, id, generation, options = {}) {
     return db.transaction(async (tx) => {
       await assertJobFence(tx, job);
       let unchanged = 0,
-        queued = 0;
+        queued = 0,
+        excluded = 0;
       for (const record of records) {
-        let sourceId = record.id;
-        if (side === 'native') {
-          const mapping = await tx.all(
-            'SELECT source_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection=? AND target_id=?',
-            [job.workspace_id, job.config.organizationId, collection, record.id],
-          );
-          sourceId = mapping.length === 1 ? mapping[0].source_id : record.id;
+        const sourceId = await scanSourceId(tx, job, collection, record);
+        if (sourceId === null) {
+          excluded++;
+          continue;
         }
         if (await scanRecordIsUnchanged(tx, job.config, collection, record, sourceId, side)) {
           unchanged++;
@@ -126,8 +133,9 @@ export async function reconcileScanJob(db, env, id, generation, options = {}) {
         unchanged,
         examined: records.length,
         hasNext: Boolean(next),
+        ...(excluded ? { excluded } : {}),
       });
-      return { status: 'scanned', queued, unchanged };
+      return { status: 'scanned', queued, unchanged, ...(excluded ? { excluded } : {}) };
     });
   } catch (error) {
     await failSyncJob(db, job, error);

@@ -25,11 +25,11 @@ Schema8 is additive only. A private pg_dump backup succeeded before migration (6
 
 The initial review CLI calls blocked while reading Remote Desktop Commander stdin until EOF. Running the ordinary review with explicit stdin EOF fixed the interruption: append `< /dev/null` to noninteractive review commands. Three regular reviewer roles then completed, and the normal commit/push hooks accepted the reviewed change. No hook, stamp, quota or approval policy was bypassed.
 
-## Live release
+## Historical live release — September 2026
 
 Code PR: https://git.hyperide.ai/ultrabricks/tasks-app/pulls/14 (merged).
 Deployed source: main commit5171b08.
-Canonical MCP endpoint: https://tasks-ultrabricks.vercel.app/api/mcp .
+Historical release MCP endpoint: https://tasks-ultrabricks.vercel.app/api/mcp .
 Deployment: https://tasks-7lgm1775j-inventorems-projects.vercel.app .
 Deployment identifier: dpl_2JB68g9X29iQUDzHrXzqrN2Zkefc.
 

@@ -33,6 +33,12 @@ async function beginSourceCreate(db, job, collection, target, native, input, fin
   });
 }
 export async function exportNativeIssue(db, env, job, options) {
+  assert(
+    job.config.nativeExportMode !== 'mapped-only',
+    403,
+    'SYNC_NATIVE_EXPORT_DISABLED',
+    'Automatic creation of source records is disabled for this writer',
+  );
   const target = job.data.targetId ?? job.data.sourceId;
   await ensureIssueLabels(db, env, job, target, options);
   const prepared = await db.transaction(async (tx) => {
@@ -194,6 +200,12 @@ const targetIdForLink = (job, key) =>
   targetId(job.workspace_id, job.config.organizationId, 'linear-link', key);
 
 export async function exportNativeComment(db, env, job, options) {
+  assert(
+    job.config.nativeExportMode !== 'mapped-only',
+    403,
+    'SYNC_NATIVE_EXPORT_DISABLED',
+    'Automatic creation of source records is disabled for this writer',
+  );
   const target = job.data.targetId ?? job.data.sourceId;
   const prepared = await db.transaction(async (tx) => {
     await assertJobFence(tx, job);

@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tasks",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search, create and update Tasks workspace issues with meeting source links and safe retries.",
   "author": {
     "name": "Ultrabricks"
   },
-  "homepage": "https://tasks-ultrabricks.vercel.app",
+  "homepage": "https://tasks.glide.vc",
   "repository": "https://git.hyperide.ai/ultrabricks/tasks-app",
   "license": "MIT",
   "extensions": {

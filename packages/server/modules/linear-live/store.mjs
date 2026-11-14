@@ -30,6 +30,20 @@ export async function configureSync(tx, actor, input, env) {
     'Server synchronization credentials are missing',
   );
   await tx.lock(actor.workspace_id);
+  const previous = await tx.one(
+    "SELECT config FROM module_settings WHERE workspace_id=? AND module='linear'",
+    [actor.workspace_id],
+  );
+  const nativeExportMode =
+    input.nativeExportMode ??
+    (previous ? JSON.parse(previous.config).nativeExportMode : undefined) ??
+    'all';
+  assert(
+    ['all', 'mapped-only'].includes(nativeExportMode),
+    422,
+    'INVALID_NATIVE_EXPORT_MODE',
+    'Native export mode must be all or mapped-only',
+  );
   const knownTeams = await tx.all(
     "SELECT source_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection='teams'",
     [actor.workspace_id, input.organizationId],
@@ -39,6 +53,7 @@ export async function configureSync(tx, actor, input, env) {
     organizationId: input.organizationId,
     userId: actor.id,
     enabled: input.enabled === true,
+    nativeExportMode,
     generation: id(),
     deploymentId: syncDeploymentId(env),
     teamIds: input.teamIds?.length ? input.teamIds : knownTeams.map((t) => t.source_id),
@@ -71,6 +86,13 @@ export async function readSyncConfig(tx, env, { optional = false } = {}) {
     assert(false, 503, 'SYNC_NOT_CONFIGURED', 'Synchronization has not been enabled');
   }
   const config = JSON.parse(row.payload);
+  config.nativeExportMode ??= 'all';
+  assert(
+    ['all', 'mapped-only'].includes(config.nativeExportMode),
+    422,
+    'INVALID_NATIVE_EXPORT_MODE',
+    'Stored native export mode is invalid',
+  );
   if (!config.enabled) {
     if (optional) return null;
     assert(false, 503, 'SYNC_DISABLED', 'Synchronization is paused');
@@ -551,7 +573,9 @@ export async function readSyncStatus(tx, actor, env) {
     [actor.workspace_id],
   );
   return {
-    configuration: config ? { ...config, userId: undefined } : null,
+    configuration: config
+      ? { ...config, nativeExportMode: config.nativeExportMode ?? 'all', userId: undefined }
+      : null,
     counts: Object.fromEntries(counts.map((r) => [r.status, Number(r.count)])),
     problems,
     conflicts: conflicts

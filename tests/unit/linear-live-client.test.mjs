@@ -113,3 +113,58 @@ test('every supported source query matches the pinned official schema', async ()
       expect(validate(schema, parse(query)).map((e) => e.message)).toEqual([]);
   }
 });
+
+for (const body of [
+  '',
+  JSON.stringify({ data: null, errors: [{ extensions: { code: 'RATELIMITED' } }] }),
+  JSON.stringify({ errors: [{ path: ['issueUpdate'], extensions: { code: 'RATELIMITED' } }] }),
+])
+  test('HTTP429 requires an errors-only rejection body: ' + (body || 'empty'), async () => {
+    let caught;
+    try {
+      await requestLinear(
+        env,
+        'mutation{x}',
+        {},
+        {
+          fetcher: async () =>
+            new Response(body, {
+              status: 429,
+              headers: { 'retry-after': 'not-a-date' },
+            }),
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught.code).toBe('SOURCE_RATE_LIMITED');
+    expect(caught.requestOutcome).toBeUndefined();
+    expect(caught.retryAfterSeconds).toBe(30);
+  });
+
+test('HTTP429 errors-only rejection carries finite retry evidence', async () => {
+  let caught;
+  try {
+    await requestLinear(
+      env,
+      'mutation{x}',
+      {},
+      {
+        fetcher: async () =>
+          Response.json(
+            {
+              errors: [{ extensions: { code: 'RATELIMITED' } }],
+            },
+            { status: 429, headers: { 'retry-after': 'not-a-date' } },
+          ),
+      },
+    );
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toMatchObject({
+    code: 'SOURCE_RATE_LIMITED',
+    requestOutcome: 'rejected',
+    retryAfterSeconds: 30,
+  });
+});

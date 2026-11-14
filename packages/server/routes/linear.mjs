@@ -1,3 +1,4 @@
+import { originMaintenance } from '../modules/linear-origin/service.mjs';
 import { json, rawBody, body } from '../http.mjs';
 import { planMigrationNotices } from '../modules/linear-live/notice-backfill.mjs';
 import { numberingGraphPage } from '../modules/linear-numbering/graph-page.mjs';
@@ -92,12 +93,14 @@ async function numberingGraph({ url, run }) {
     ),
   );
 }
-async function canonicalNumberingRoute({ request, run, env }) {
+async function maintainLinearOrigin({ request, run, env }) {
+  const input = await body(request, schemas.OriginMaintenance);
+  return json(await run(!input.plan_hash, (tx, a) => originMaintenance(tx, a, input, env)));
+}
+async function canonicalNumberingRoute({ request, run, origin }) {
   const input = await body(request, schemas.LinearNumbering);
   return json(
-    await run(!input.plan_hash, (tx, a) =>
-      canonicalNumbering(tx, a, input, { appOrigin: env.APP_URL }),
-    ),
+    await run(!input.plan_hash, (tx, a) => canonicalNumbering(tx, a, input, { appOrigin: origin })),
   );
 }
 async function bindSources({ request, run }) {
@@ -208,6 +211,11 @@ export const linearRoutes = [
   { method: 'POST', path: '/api/v1/sync/linear/reconcile', handle: reconcileLinearSync },
   { method: 'GET', path: '/api/internal/linear-sync', handle: cronLinearSync },
   { method: 'GET', path: '/api/v1/sync/linear/numbering/graph', handle: numberingGraph },
+  {
+    method: 'POST',
+    path: '/api/v1/sync/linear/origin-maintenance',
+    handle: maintainLinearOrigin,
+  },
   { method: 'POST', path: '/api/v1/sync/linear/numbering', handle: canonicalNumberingRoute },
   { method: 'POST', path: '/api/v1/imports/linear/bind', handle: bindSources },
   { method: 'POST', path: '/api/v1/imports/linear/append', handle: appendRecords },

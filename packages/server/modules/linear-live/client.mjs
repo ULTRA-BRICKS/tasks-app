@@ -62,25 +62,15 @@ export const SOURCE_MODELS = Object.freeze({
   ),
 });
 export class SourceError extends Error {
-  constructor(code, retryAfterSeconds = 15) {
+  constructor(code, retryAfterSeconds = 15, { requestOutcome, httpStatus } = {}) {
     super(code);
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    if (requestOutcome) this.requestOutcome = requestOutcome;
+    if (httpStatus) this.httpStatus = httpStatus;
   }
 }
-export async function requestLinear(env, query, variables = {}, options = {}) {
-  assert(
-    typeof env.LINEAR_API_TOKEN === 'string' && env.LINEAR_API_TOKEN.length > 0,
-    503,
-    'SYNC_NOT_CONFIGURED',
-    'Source credential is absent',
-  );
-  const remaining = (options.deadline ?? Date.now() + 12000) - Date.now();
-  if (remaining < 250) throw new SourceError('SYNC_TIME_BUDGET', 1);
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(Math.max(1, Math.min(12000, remaining))),
-    ...(options.signal ? [options.signal] : []),
-  ]);
+function withMigrationNotice(env, variables, options) {
   if (options.migrationNotice && typeof variables.input?.description === 'string') {
     assert(
       variables.id === options.migrationNotice.sourceId,
@@ -100,20 +90,18 @@ export async function requestLinear(env, query, variables = {}, options = {}) {
       },
     };
   }
-  const response = await (options.fetcher ?? fetch)('https://api.linear.app/graphql', {
-    method: 'POST',
-    redirect: 'error',
-    headers: { Authorization: env.LINEAR_API_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }),
-    signal,
-  });
+  return variables;
+}
+function sourceRetryAfter(response) {
   const retry = response.headers.get('retry-after');
   const retrySeconds = retry
     ? /^\d+$/.test(retry)
       ? Number(retry)
       : Math.max(1, Math.ceil((Date.parse(retry) - Date.now()) / 1000))
     : 30;
-  if (response.status === 429) throw new SourceError('SOURCE_RATE_LIMITED', retrySeconds);
+  return Number.isFinite(retrySeconds) ? retrySeconds : 30;
+}
+function assertSourceResponseStatus(response) {
   assert(
     response.status !== 401 && response.status !== 403,
     403,
@@ -121,6 +109,8 @@ export async function requestLinear(env, query, variables = {}, options = {}) {
     'Source permission is unavailable',
   );
   if (response.status >= 500) throw new SourceError('SOURCE_UNAVAILABLE');
+}
+async function parseSourceResponse(response) {
   const text = await response.text();
   assert(
     text.length <= 3000000,
@@ -132,19 +122,69 @@ export async function requestLinear(env, query, variables = {}, options = {}) {
   try {
     result = JSON.parse(text);
   } catch {
+    if (response.status === 429) return null;
     throw new SourceError('SOURCE_INVALID_RESPONSE');
   }
-  if (result.errors?.length) {
-    const codes = result.errors.map(
-      (e) => e.extensions?.code ?? e.extensions?.userPresentableMessage,
-    );
-    if (codes.includes('RATELIMITED')) throw new SourceError('SOURCE_RATE_LIMITED', retrySeconds);
-    if (codes.some((c) => ['FORBIDDEN', 'AUTHENTICATION_ERROR', 'UNAUTHENTICATED'].includes(c)))
-      throw new AppError(403, 'SOURCE_ACCESS_DENIED', 'Source permission is unavailable');
-    throw new AppError(422, 'SOURCE_QUERY_REJECTED', 'The source rejected this operation');
-  }
+  return result;
+}
+function confirmedRateLimitRejection(response, result) {
+  // Only an errors-only request rejection proves that no resolver ran.
+  // Data (including null), execution paths or mixed errors are ambiguous.
+  return (
+    (response.ok || response.status === 400 || response.status === 429) &&
+    Array.isArray(result?.errors) &&
+    result.errors.length > 0 &&
+    !Object.hasOwn(result, 'data') &&
+    result.errors.every(
+      (error) => error?.extensions?.code === 'RATELIMITED' && !Object.hasOwn(error, 'path'),
+    )
+  );
+}
+function rateLimitError(response, result, retrySeconds) {
+  return new SourceError('SOURCE_RATE_LIMITED', retrySeconds, {
+    requestOutcome: confirmedRateLimitRejection(response, result) ? 'rejected' : undefined,
+    httpStatus: response.status,
+  });
+}
+function assertSourceQueryResult(response, result, retrySeconds) {
+  if (response.status === 429) throw rateLimitError(response, result, retrySeconds);
+  if (!result?.errors?.length) return;
+  const codes = result.errors.map(
+    (e) => e?.extensions?.code ?? e?.extensions?.userPresentableMessage,
+  );
+  if (codes.includes('RATELIMITED')) throw rateLimitError(response, result, retrySeconds);
+  if (codes.some((c) => ['FORBIDDEN', 'AUTHENTICATION_ERROR', 'UNAUTHENTICATED'].includes(c)))
+    throw new AppError(403, 'SOURCE_ACCESS_DENIED', 'Source permission is unavailable');
+  throw new AppError(422, 'SOURCE_QUERY_REJECTED', 'The source rejected this operation');
+}
+
+export async function requestLinear(env, query, variables = {}, options = {}) {
   assert(
-    response.ok && result.data && typeof result.data === 'object',
+    typeof env.LINEAR_API_TOKEN === 'string' && env.LINEAR_API_TOKEN.length > 0,
+    503,
+    'SYNC_NOT_CONFIGURED',
+    'Source credential is absent',
+  );
+  const remaining = (options.deadline ?? Date.now() + 12000) - Date.now();
+  if (remaining < 250) throw new SourceError('SYNC_TIME_BUDGET', 1, { requestOutcome: 'not-sent' });
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(Math.max(1, Math.min(12000, remaining))),
+    ...(options.signal ? [options.signal] : []),
+  ]);
+  variables = withMigrationNotice(env, variables, options);
+  const response = await (options.fetcher ?? fetch)('https://api.linear.app/graphql', {
+    method: 'POST',
+    redirect: 'error',
+    headers: { Authorization: env.LINEAR_API_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+    signal,
+  });
+  const retrySeconds = sourceRetryAfter(response);
+  assertSourceResponseStatus(response);
+  const result = await parseSourceResponse(response);
+  assertSourceQueryResult(response, result, retrySeconds);
+  assert(
+    response.ok && result?.data && typeof result.data === 'object',
     502,
     'SOURCE_INVALID_RESPONSE',
     'Source response was not confirmed',

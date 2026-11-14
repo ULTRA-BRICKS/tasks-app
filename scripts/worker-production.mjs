@@ -10,6 +10,8 @@ import { deliverAccountEmails } from '../packages/server/modules/email/service.m
 import { inspectReadiness } from '../packages/server/readiness.mjs';
 import { inactiveWriterReporter } from '../packages/server/modules/linear-live/inactive-report.mjs';
 
+const scope = process.env.TASKS_WORKER_SCOPE ?? 'all';
+if (!['all', 'linear'].includes(scope)) throw new Error('TASKS_WORKER_SCOPE must be all or linear');
 const env = productionEnvironment(process.env);
 const db = await createDatabase({ url: env.DATABASE_URL, production: true });
 const abort = new AbortController();
@@ -20,6 +22,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
     stopping = true;
     abort.abort();
   });
+console.log(JSON.stringify({ event: 'tasks-worker-started', scope }));
 try {
   while (!stopping) {
     const stage = async (run) => {
@@ -40,8 +43,10 @@ try {
       const linear = env.LINEAR_SYNC_WORKSPACE_ID
         ? await stage(() => runPostgresLinearTick(db, env, { limit: 5 }))
         : undefined;
-      if (!stopping) await stage(() => runWorker(db, env, { limit: 5, waitForPacing: false }));
-      if (!stopping) await stage(() => deliverAccountEmails(db, env, { limit: 5 }));
+      if (scope === 'all' && !stopping)
+        await stage(() => runWorker(db, env, { limit: 5, waitForPacing: false }));
+      if (scope === 'all' && !stopping)
+        await stage(() => deliverAccountEmails(db, env, { limit: 5 }));
       if (linear?.processed || linear?.failed)
         console.log(JSON.stringify({ event: 'linear-worker-tick', ...linear }));
       reportInactiveWriter(

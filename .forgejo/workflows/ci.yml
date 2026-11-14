@@ -34,6 +34,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - run: bun install --cwd scripts/linear-origin-backfill/ast-tools --frozen-lockfile
       - run: bun run tokens:check && bun run api:check && bun run graphql:check
       - run: bun run check && bun run typecheck:tsc && bun run check:secrets
       - run: bun x --no-install oxfmt --check src packages scripts tests tokens .storybook playwright.config.ts
@@ -43,5 +44,14 @@ jobs:
       - run: bun x --no-install playwright install --with-deps chromium webkit
       - run: bun run storybook:build && bun run test:ui
       - run: bun run test:e2e
+      # The following visual run owns and cleans its output root; retain this E2E proof first.
+      - name: Retain source-link browser evidence
+        if: ${{ always() }}
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: source-task-link
+          path: test-results/**/source-task-link.png
+          if-no-files-found: error
+          retention-days: 7
       - run: bun run test:visual
       - run: git diff --exit-code

@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { numberingSetup as setup } from './linear-numbering-fixture.mjs';
 import { planReferenceEdits } from '../../packages/server/modules/linear-numbering/references.mjs';
+import { digest } from '../../packages/imports/linear-source.mjs';
 test('reference graph uses target UUIDs and origin, never substitutes cascading or ambiguous bare codes', () => {
   const mappings = [
     { id: 'a', sourceId: 'sa', oldCode: 'HYP-10', newCode: 'HYP-11' },
@@ -8,18 +9,30 @@ test('reference graph uses target UUIDs and origin, never substitutes cascading 
   ];
   const p = planReferenceEdits('[HYP-10](/issues/a) and HYP-11; `HYP-10`', {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'tasks',
   });
   expect(p.text).toBe('[HYP-11](/issues/a) and HYP-11; `HYP-10`');
   expect(p.edits).toHaveLength(1);
   expect(p.ambiguous).toHaveLength(2);
-  const unknown = planReferenceEdits('HYP-10', { mappings, origin: 'mixed' });
+  const unknown = planReferenceEdits('HYP-10', {
+    mappings,
+    appOrigin: 'https://tasks.glide.vc',
+    origin: 'mixed',
+  });
   expect(unknown.text).toBe('HYP-10');
   expect(unknown.ambiguous).toHaveLength(1);
-  expect(planReferenceEdits('HYP-10', { mappings, origin: 'linear' }).text).toBe('HYP-10');
+  expect(
+    planReferenceEdits('HYP-10', {
+      mappings,
+      appOrigin: 'https://tasks.glide.vc',
+      origin: 'linear',
+    }).text,
+  ).toBe('HYP-10');
   expect(
     planReferenceEdits('[HYP-10](https://linear.app/glide/issue/HYP-10/real)', {
       mappings,
+      appOrigin: 'https://tasks.glide.vc',
       origin: 'tasks',
     }).text,
   ).toContain('[HYP-10]');
@@ -134,6 +147,7 @@ test('explicit evidence can resolve a code occurrence, while unresolved ambiguit
   ];
   const literal = planReferenceEdits('`HYP-10`', {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'tasks',
     decisions: {
       1: { target_id: null, evidence: 'A literal fixture value, not a task reference' },
@@ -143,6 +157,7 @@ test('explicit evidence can resolve a code occurrence, while unresolved ambiguit
   expect(literal.ambiguous).toHaveLength(0);
   const resolved = planReferenceEdits('HYP-10', {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'mixed',
     decisions: {
       0: { target_id: 'a', evidence: 'Native UUID link in the original document revision' },
@@ -173,16 +188,17 @@ test('explicit evidence can resolve a code occurrence, while unresolved ambiguit
   }
 });
 
-test('legacy native URLs are rewritten to the same task UUID, not to a newly occupied code', () => {
+test('legacy /issues/ URLs are rewritten to the same task UUID, not to a newly occupied code', () => {
   const mappings = [
     { id: 'a', sourceId: 'sa', oldCode: 'HYP-10', newCode: 'HYP-11' },
     { id: 'b', sourceId: 'sb', oldCode: 'HYP-11', newCode: 'HYP-10' },
   ];
-  const p = planReferenceEdits('[HYP-10](https://tasks-ultrabricks.vercel.app/issues/HYP-10)', {
+  const p = planReferenceEdits('[HYP-10](https://tasks.glide.vc/issues/HYP-10)', {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'mixed',
   });
-  expect(p.text).toBe('[HYP-11](https://tasks-ultrabricks.vercel.app/issues/a)');
+  expect(p.text).toBe('[HYP-11](https://tasks.glide.vc/issues/a)');
   expect(p.ambiguous).toHaveLength(0);
   expect(new Set(p.edits.map((e) => e.targetId))).toEqual(new Set(['a']));
 });
@@ -193,12 +209,17 @@ test('unknown-domain code URLs are unresolved references rather than silently re
     { id: 'b', sourceId: 'sb', oldCode: 'HYP-11', newCode: 'HYP-10' },
   ];
   const text = '[open task](https://other-deployment.example/issues/HYP-10)';
-  const planned = planReferenceEdits(text, { mappings, origin: 'tasks' });
+  const planned = planReferenceEdits(text, {
+    mappings,
+    appOrigin: 'https://tasks.glide.vc',
+    origin: 'tasks',
+  });
   expect(planned.text).toBe(text);
   expect(planned.ambiguous).toHaveLength(1);
   expect(planned.ambiguous[0].reason).toBe('unverified-code-url');
   const sourceLink = planReferenceEdits('[open task](https://linear.app/glide/issue/HYP-10/name)', {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'tasks',
   });
   expect(sourceLink.ambiguous).toHaveLength(0);
@@ -209,7 +230,11 @@ test('authorship in Tasks alone does not prove which colliding bare code was int
     { id: 'a', sourceId: 'sa', oldCode: 'HYP-10', newCode: 'HYP-11' },
     { id: 'b', sourceId: 'sb', oldCode: 'HYP-11', newCode: 'HYP-10' },
   ];
-  const result = planReferenceEdits('Review HYP-10', { mappings, origin: 'tasks' });
+  const result = planReferenceEdits('Review HYP-10', {
+    mappings,
+    appOrigin: 'https://tasks.glide.vc',
+    origin: 'tasks',
+  });
   expect(result.text).toBe('Review HYP-10');
   expect(result.ambiguous).toHaveLength(1);
 });
@@ -221,6 +246,7 @@ test('an explicit decision cannot create overlapping key-to-UUID URL edits', () 
   const text = '[HYP-10](/issues/HYP-10)';
   const result = planReferenceEdits(text, {
     mappings,
+    appOrigin: 'https://tasks.glide.vc',
     origin: 'tasks',
     decisions: {
       [text.lastIndexOf('HYP-10')]: {
@@ -276,6 +302,66 @@ test('a real HTTP reference rewrite can be previewed, committed and replayed wit
         })
       ).data.unchanged,
     ).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test('native reference ownership follows the explicit development origin and has no production default', () => {
+  const mappings = [{ id: 'a', sourceId: 'sa', oldCode: 'HYP-10', newCode: 'HYP-11' }];
+  const text = '[HYP-10](http://localhost:5173/issues/HYP-10)';
+  const planned = planReferenceEdits(text, { mappings, appOrigin: 'http://localhost:5173' });
+  expect(planned.text).toBe('[HYP-11](http://localhost:5173/issues/a)');
+  expect(planned.ambiguous).toHaveLength(0);
+  const production = '[HYP-10](https://tasks.glide.vc/issues/HYP-10)';
+  const unspecified = planReferenceEdits(production, { mappings });
+  expect(unspecified.text).toBe(production);
+  expect(unspecified.ambiguous.length).toBeGreaterThan(0);
+});
+
+test('numbering HTTP uses the validated origin when APP_URL has a trailing slash', async () => {
+  const { f, ids, rows, input } = await setup();
+  try {
+    const { createApp } = await import('../../packages/server/app.mjs');
+    const app = createApp({
+      db: f.db,
+      env: { ...f.env, APP_URL: f.env.APP_URL + '/' },
+      logger: { error() {} },
+    });
+    await f.db.transaction((tx) =>
+      tx.exec('UPDATE issues SET key=?,number=?,description=? WHERE workspace_id=? AND id=?', [
+        'SRC-999',
+        999,
+        'Follow [SRC-999](' + f.env.APP_URL + '/issues/' + ids[0] + ')',
+        f.init.workspace_id,
+        ids[0],
+      ]),
+    );
+    const response = await app.fetch(
+      new Request(f.env.APP_URL + '/api/v1/sync/linear/numbering', {
+        method: 'POST',
+        headers: {
+          cookie: f.session,
+          origin: f.env.APP_URL,
+          'x-tickets-csrf': '1',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(input),
+      }),
+    );
+    expect(response.status).toBe(200);
+    const preview = await response.json();
+    expect(
+      preview.referenceChanges.some(
+        (change) =>
+          change.table === 'issues' &&
+          change.id === ids[0] &&
+          change.field === 'description' &&
+          change.afterHash ===
+            digest('Follow [' + rows[0].code + '](' + f.env.APP_URL + '/issues/' + ids[0] + ')'),
+      ),
+    ).toBe(true);
+    expect(preview.ambiguousReferences).toHaveLength(0);
   } finally {
     await f.close();
   }

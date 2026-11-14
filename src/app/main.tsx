@@ -1,3 +1,4 @@
+import { SourceTaskLinkPage } from '@/pages/source-task-link';
 import { ImportedFilesProvider } from '@/shared/ui';
 import { KnowledgeListPage, KnowledgePage } from '@/pages/knowledge';
 import { PlanningDocumentPage } from '@/pages/planning-document';
@@ -120,6 +121,10 @@ function Workspace() {
             <Route path="/tasks" element={<IssuesPage />} />
             <Route path="/tasks/new" element={<NewIssuePage />} />
             <Route path="/tasks/pre-canonical/:code/:slug?" element={<PreCanonicalCodePage />} />
+            <Route
+              path="/tasks/source/linear/:organizationId/:sourceId"
+              element={<SourceTaskLinkPage />}
+            />
             <Route path="/tasks/:issueId/:slug?" element={<TaskDetailRoute />} />
             <Route path="/issues/*" element={<LegacyTaskRoute />} />
             <Route path="/my-issues" element={<LegacyTaskRoute />} />

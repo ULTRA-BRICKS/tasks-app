@@ -1,110 +1,136 @@
-# Operations — Forgejo release
+# Operations
 
 ## Current service
 
 Production origin: **https://tasks.glide.vc**.
 Source of truth: **https://git.hyperide.ai/ultrabricks/tasks-app**.
 
-The current service runs on Bread. Release the reviewed Tasks source through the
-`glide-infra` package pin and the normal Glide deployment workflow. Keep the general
-worker disabled when deploying the dedicated Slack notification worker described below.
+The application runs on bread through the NixOS Tasks module in `hyperide/glide-infra`.
+That repository declares its source revision, service environment, database and worker.
+Use its `specs/tasks.md` and `glide deploy` for deployment. The canonical origin is also
+used by current task links, CLI configuration and MCP clients.
 
-## Historical Vercel service (September 2026)
+The canonical PostgreSQL workspace is authoritative. Its existing issues, comments,
+attachments, permissions and source mappings remain in place during a Linear writer
+handover. An older deployment is not a replacement database or an authentication fallback.
+The [canonical writer handover](CANONICAL-ORIGIN-OPERATOR.md) specifies the ordered
+configuration, identity migration and acceptance procedure.
 
-The following Vercel service details and deployment procedure preserve the September
-2026 release record.
+## Application releases
 
-The existing Vercel project is `tasks-app` (renamed from `tickets-app`, ID unchanged) (`prj_BicxQsqDlb394HzvMuXZKB883EdY`), under `inventorems-projects`. No second Vercel project was created. The Neon production schema and owner already exist: the public `/api/ready` endpoint returns HTTP 200 with `{"status":"ready"}`. This supersedes the earlier empty-database observation.
+1. Start from the currently pinned application revision. Preserve already released
+   authentication, data and routing changes when preparing the next revision.
+2. Complete native source review and the established CI gates against the exact commit.
+   Heavy suites, coverage, browser suites and adversarial or mutation testing run only
+   in established CI or RunPod. A build or an interrupted job is not an acceptance receipt.
+3. Change the Tasks source pin through the normal reviewed glide-infra release. Keep the
+   worker disabled while a writer handover is being prepared. Deploy with `glide deploy`.
+4. Read `/api/health` and `/api/ready` at the canonical origin, verify the deployed source
+   identity and generated assets, and perform the authenticated behavior checks for the
+   changed feature. Anonymous `/api/v1/me` must remain unauthorized.
+5. When Linear is already configured, a new deployment identity requires an authenticated
+   configure call with the recorded organization, exact team scope and export policy.
+   The stored deployment and generation fence must name the new runtime before previously
+   authorized processing resumes. Rebind after a rollback as well. A rebind does not authorize
+   a full reconciliation or continuous activation during the canonical-origin handover;
+   keep the worker stopped and follow its explicit per-issue acceptance procedure.
 
-The former `tickets-app-sandy.vercel.app` address belongs to a different project. It is not a valid address for this release. `APP_URL` is now the canonical origin above. Do not weaken exact Origin/CSRF validation to accommodate unrelated preview URLs.
+Production schema changes use the explicit migration procedure in glide-infra. Requests
+and builds never bootstrap, reset or replace the production database. Keep credentials,
+private source snapshots and browser state out of the repository and public release logs.
 
-The obsolete GitHub publisher has been disconnected. Source changes are pushed to Forgejo. This release uses an explicitly authorized **manual CLI publisher** from the operator's computer; future Forgejo pushes do not automatically deploy to Vercel. `.forgejo/workflows/ci.yml` defines verification, not unattended production promotion. An available Forgejo Actions runner is required; a local passing run is not evidence that a hosted runner executed it.
+## Linear worker configuration
 
-Vercel Standard Protection leaves the production domain accessible and protects preview/unique deployment URLs. Application sessions and workspace authorization still protect all private data. An anonymous request to `/api/v1/me` returns 401.
+The native receiver is `https://tasks.glide.vc/api/webhooks/linear`. It verifies the
+existing Linear webhook signature and writes to the canonical PostgreSQL inbox.
+The PostgreSQL worker consumes the same durable jobs and generation/deployment fences
+as the API. No webhook proxy is required after the canonical writer is active.
 
-## Historical Vercel deployment procedure
+Configure the existing provider-scoped `LINEAR_API_TOKEN`, `LINEAR_WEBHOOK_SECRET` and
+`LINEAR_SYNC_WORKSPACE_ID` through the documented Tasks credential initializer. Keep
+application sessions and personal access tokens bound to their own origins. The
+webhook secret is also the signing key for existing managed notices; preserve it during
+the handover and keep its value out of arguments, logs and receipts.
 
-Use the existing project link and native CLI authorization. Never place credentials in the repository, its logs, PRs, or screenshots. Production migrations are explicit; builds and requests never initialize or reset a database. Sensitive Vercel variables cannot be safely reconstructed from placeholder values returned by environment exports, so never pull or re-create them for a deploy.
+`TASKS_WORKER_SCOPE` controls which queues the production worker may invoke:
 
-This sequence was run for both releases of 29 September 2026. Every step matters: skipping the Linear sync rebind (step 3) leaves the site up but silently stops synchronization.
+| Value    | Queues                                                                 |
+| -------- | ---------------------------------------------------------------------- |
+| `all`    | Linear, configured integration delivery and account email; the default |
+| `linear` | Linear reconciliation scheduling and job processing only               |
 
-### 1. Clean candidate tree and gates
+Keep the general worker disabled when deploying the dedicated Slack notification worker.
 
-Deploy the exact merged commit from a clean archive, never from a working checkout. Run from the main checkout after `git fetch origin`:
+An unknown value prevents startup before the database is opened. The legacy `bun run worker`
+batch processes integrations and account email only; it rejects any scope other than `all`
+before opening the database. Use the production worker with `linear` for this handover so
+activation does not dispatch existing Slack, GitHub or account email jobs. Other queue
+families require their own authorized activation. A first production-worker tick schedules
+a full reconciliation when there is no daily receipt; keep it stopped until the first-pass
+preview described in the handover runbook is accepted.
 
-```sh
-R=$(pwd); SHA=$(git rev-parse origin/main)
-git ls-tree --name-only $SHA packages/db/migrations/ | wc -l   # must equal the schema production already runs; a new migration means stop
-D=/tmp/tasks-release-$SHA; mkdir -p $D && git archive $SHA | tar -x -C $D
-mkdir -p $D/.vercel && cp .vercel/project.json $D/.vercel/    # project link only; no `vercel env pull`
-cd $D && bun install --frozen-lockfile && bun run check && bun run typecheck:tsc
-```
+The authenticated administrative API provides `/api/v1/sync/linear/configure`,
+`/api/v1/sync/linear/status` and `/api/v1/sync/linear/reconcile`. Configure verifies the
+source organization and completed import before writing a new generation. Reconcile
+queues both source and native scans. Its three-way field comparison preserves independently
+changed native fields and records competing edits as conflicts instead of choosing a winner.
 
-The archive has no `.git`, and `check:secrets` fails closed when `git ls-files` cannot list tracked paths. Scan the archive against a temporary index built from the release tree, so the tracked-path rules see exactly `$SHA` and the checkout's real index is untouched:
+Set the persisted configuration field `nativeExportMode` to `mapped-only` for the canonical
+handover. Source records can still import, and existing source-mapped records can update in
+both directions. New native issues, comments and metadata stay in Tasks; scans and mutation
+queueing exclude unmapped native records, and execution also refuses implicit creation from
+older jobs. Missing label mappings require explicit reconciliation instead of automatic
+source label creation. An unmapped reference becomes a field conflict while independently
+reconcilable fields continue; the competing native reference is preserved. A prior uncertain
+creation remains blocked with its receipt intact.
 
-```sh
-cd $D
-export GIT_DIR=$R/.git GIT_WORK_TREE=$D GIT_INDEX_FILE=/tmp/tasks-release-index-$SHA
-git read-tree $SHA && git ls-files --cached | wc -l            # the release's tracked file count
-bun run check:secrets
-rm -f $GIT_INDEX_FILE; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-```
+The compatibility default is `all`, which permits native exports. An omitted field preserves
+an already configured mode across pause, resume and deployment rebinding. Read back
+`configuration.nativeExportMode` and require `mapped-only` before starting the canonical
+worker. An active writer must be fenced and drained before changing its export policy.
 
-Browser acceptance (`bun run test:e2e`) runs in a detached worktree at `$SHA`. Receipts from a merge run count only when their tested tree equals `$SHA^{tree}`.
+## Stable source links and signed notices
 
-### 2. Deploy and check the candidate
+Managed links use `/tasks/source/linear/<organizationId>/<sourceId>`. The authenticated
+resolver looks up that exact source identity in the current workspace and returns the
+mapped task UUID. It never falls back to a task with a coincidentally matching code.
+Missing, ambiguous, inaccessible and intentionally deleted targets remain unavailable.
 
-```sh
-vercel deploy --prod --skip-domain --yes --scope inventorems-projects      # prints CANDIDATE_HOST
-vercel inspect CANDIDATE_HOST --scope inventorems-projects                 # Ready; record NEW_DPL (dpl_…)
-vercel curl /api/health --deployment CANDIDATE_HOST --scope inventorems-projects   # 200 ok
-vercel curl /api/ready --deployment CANDIDATE_HOST --scope inventorems-projects    # {"status":"ready"}, otherwise stop
-vercel curl /api/v1/me --deployment CANDIDATE_HOST --scope inventorems-projects -- -s -o /dev/null -w '%{http_code}\n'   # 401
-vercel curl / --deployment CANDIDATE_HOST --scope inventorems-projects | grep -o 'assets/index-[^"]*\.js'   # record the asset
-vercel inspect tasks-ultrabricks.vercel.app --scope inventorems-projects | grep -E '^\s+id'   # OLD_DPL: the rollback target
-```
+A notice signature binds origin, source organization, source UUID, native target UUID
+and code. An origin replacement alone invalidates it. The migration operator must verify
+the old signature and original tuple, prove the canonical target through the exact source
+mapping, then create a new canonical signature. The runtime continues to require that
+signed target to equal its active mapping.
 
-**`--skip-domain` holds back only the canonical domain.** The deploy still moves the project's default production alias `tasks-app-inventorems-projects.vercel.app` onto the candidate immediately (the deploy log prints `Aliased https://tasks-app-inventorems-projects.vercel.app`). Before promotion that alias therefore serves the unpromoted candidate. Do not use it to judge whether promotion happened, as a rollback host, or as the origin for sync calls. Only `tasks-ultrabricks.vercel.app` shows what production serves. The Linear webhook targets the canonical domain, so the moved alias does not change sync.
+For copied notices inside native Tasks descriptions, verify the old managed header and
+remove only that header, preserving the business remainder. Linear retains the signed
+canonical header. This aligns the native text with the source description normalized by
+the sync client and avoids creating a conflict solely from changed notice metadata.
 
-### 3. Promote, then rebind Linear sync
+Keep `LINEAR_LEGACY_APP_ORIGIN` limited to the explicitly verified predecessor while
+old signed inputs remain. Retire it only after a fresh complete audit of Linear and
+canonical Tasks descriptions proves no predecessor-origin managed notices remain.
+Historical evidence and explicit compatibility fixtures retain their original values.
 
-Linear sync stores exactly one deployment id as its writer (`configureSync` in `packages/server/modules/linear-live/store.mjs` records `VERCEL_DEPLOYMENT_ID`). Every other deployment gets `409 SYNC_DEPLOYMENT_CHANGED` from `readSyncConfig`, and the webhook receiver, outbox dispatch and queue consumer, daily cron, reconcile and retry all stop. **Rebind right after every promote and every rollback**, in this order:
+## Origin-bound access and drafts
 
-1. Before promoting, save `GET /api/v1/sync/linear/status` as the pre-deploy receipt. The writer is still OLD_DPL. Record `configuration.organizationId`, `configuration.teamIds` and `counts`.
-2. `vercel promote CANDIDATE_HOST --yes --scope inventorems-projects`
-3. `vercel inspect tasks-ultrabricks.vercel.app --scope inventorems-projects`: the `id` must be NEW_DPL.
-4. `POST /api/v1/sync/linear/configure` with `{"organizationId": <saved>, "enabled": true, "teamIds": <saved>}`. This is a production write. It binds whichever deployment answers the request. Pass the saved `teamIds`: if you omit them, sync scopes to every known team.
-5. `GET /api/v1/sync/linear/status`: `configuration.deploymentId` must be NEW_DPL.
-6. `POST /api/v1/sync/linear/reconcile` with `{}`. This is a production write that queues catch-up jobs for the gap.
+Application sessions, API credentials and MCP grants are not transferred between origins.
+Clients reconnect normally to `https://tasks.glide.vc/api/mcp`. Before retiring access to
+an older browser origin, preserve unsent text and attachment bytes for every affected
+profile using [draft recovery](RENAME-TASKS-APP.md#origin-change-prerequisite).
 
-Send these calls only to `https://tasks-ultrabricks.vercel.app`. Use an operator bearer token with admin permission, kept in the operator's protected configuration and never printed. Configure only after step 3 confirms the new deployment. A configure that reaches the candidate, or the moved secondary alias, while the old deployment still serves the canonical domain binds the wrong writer and stops sync. Between promote and configure, webhooks receive 409. Keep this gap short: in both 29 September runs, promote through reconcile took under 10 seconds. Reconcile and the daily `/api/internal/linear-sync` cron are the durable catch-up. For the release rules for sync itself, see [Linear live release](LINEAR-LIVE-RELEASE.md).
+The following records describe the September Vercel deployment. They do not establish
+current canonical acceptance; the corresponding current checks require fresh receipts.
 
-**Rollback** uses the same rebind. Run `vercel promote OLD_DPL --yes --scope inventorems-projects` (or `vercel rollback OLD_DPL --scope inventorems-projects`), then repeat steps 3–6 with OLD_DPL as the expected writer. If you roll back without rebinding, the restored deployment keeps receiving 409 and sync stays stopped.
-
-### 4. Post-deploy verification
-
-Run against `https://tasks-ultrabricks.vercel.app` and keep the receipts outside the repository:
-
-1. `/api/health` returns 200 `{"status":"ok",…}`. `/api/ready` returns 200 `{"status":"ready"}`.
-2. Anonymous `/api/v1/me` and `/api/v1/sync/linear/status` return 401.
-3. Canonical `index.html` references the candidate asset recorded in step 2, and that asset returns 200. `index.html` is edge-cached (`x-vercel-cache: HIT`) and promotion purges it, so a stale asset means stop and investigate. The secondary alias serves the same asset.
-4. Sync status names NEW_DPL as the writer. Compared with the pre-deploy receipt, `done` grows, and any new problems belong to error classes that already existed. A new class needs investigation before the release counts as accepted.
-5. Logs (`vercel logs -p tasks-app --scope inventorems-projects --environment production --since 15m --json`):
-   - `--query /api/webhooks/linear` returns 200 on NEW_DPL.
-   - `--query linear-consumer` returns 200 on NEW_DPL.
-   - `--status-code 409`, `--status-code 500` and `--level error` return no rows.
-6. `/` and `/login` render with no page errors at 390×844, 320 wide and 1440×900 (Chromium). Read the screenshots back.
-7. The authenticated round-trip below, plus one disposable Linear task/comment in each direction, need the owner's explicit approval. `/api/ready` does not substitute for them.
-
-## Verification boundary
+## Historical Vercel verification record
 
 Local Chromium/WebKit tests perform real browser sign-in, creation, editing, reload, conflict resolution, and gesture interactions against an isolated synthetic test server. PostgreSQL acceptance uses a separate Neon test endpoint, never the production database. Blob SDK unit tests verify private access, immutable keys, and exact-content retry behavior.
 
-Production in this session was checked for application availability, schema/owner readiness, anonymous access denial, and deployment state. **An authenticated production browser round-trip and a live private Blob transfer remain unverified**: automation using the saved owner password was blocked by the tool's safety checks. Do not present `/api/ready` or the isolated tests as proof of those two checks. The existing owner credential remains in the operator's protected `~/.config/tickets-app/production-owner.json`; it must not be committed or displayed in public evidence.
+The September 2026 production session checked for application availability, schema/owner readiness, anonymous access denial, and deployment state. **An authenticated production browser round-trip and a live private Blob transfer remain unverified**: automation using the saved owner password was blocked by the tool's safety checks. Do not present `/api/ready` or the isolated tests as proof of those two checks. Existing credentials remain in the operator's protected native configuration; they must not be committed or displayed in evidence.
 
 Before treating the deployment as fully accepted, sign in at the canonical origin, create a clearly marked temporary issue, edit and reload it, upload/download an attachment, check anonymous download denial, and remove only that temporary issue/file.
 
-## Storage and capacity
+## Historical Vercel storage and capacity
 
 `STORAGE_DRIVER=blob` uses private Vercel Blob. Local disk is rejected in production. Uploads are capped at 3 MiB, validated against their declared type, reserved before upload, and quota-checked. The API authorizes downloads before storage access; it never exposes public object URLs.
 

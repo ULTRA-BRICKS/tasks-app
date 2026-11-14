@@ -1,15 +1,23 @@
-# Tasks — complete user acceptance register
+# Tasks — user acceptance register, 16 September 2026
 
-Updated 16 September 2026 from the user's requests in this Tasks conversation. This replaces scattered completion claims, not the implementation roadmap. Adjacent Conloca, StateIR, HyperIDE Canvas and boards-app requirements are NOT silently treated as Tasks requirements.
+This is the acceptance snapshot recorded on 16 September 2026 from the user's requests
+in this Tasks conversation. Its shipped/open states and environment observations describe
+that checkpoint. The current canonical origin is **https://tasks.glide.vc**; current
+activation and runtime acceptance require the [operations runbook](OPERATIONS.md) and
+fresh release receipts. Adjacent Conloca, StateIR, HyperIDE Canvas and boards-app
+requirements are not silently treated as Tasks requirements.
 
-## Current user priority
+## User priority at that checkpoint
 
-The latest phone screenshot shows a poorly placed recovery link and inconsistent authentication-page rhythm. Finish the shared login/recovery/invitation layout, validate it in real browsers, then publish the exact reviewed source. Do not call a screenshot or test file a shipped improvement.
+The phone screenshot supplied then showed a poorly placed recovery link and inconsistent
+authentication-page rhythm. The requested next step was to finish the shared
+login/recovery/invitation layout, validate it in real browsers, then publish the exact
+reviewed source. A screenshot or test file is not a shipped improvement.
 
-| User requirement                                                            | Current evidence / acceptance still needed                                                                                                                                                                                       |
+| User requirement                                                            | September evidence / acceptance still needed at that checkpoint                                                                                                                                                                  |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Rename product and repository to tasks-app                                  | Shipped. Repository `git.hyperide.ai/ultrabricks/tasks-app`; project ID retained.                                                                                                                                                |
-| New site address                                                            | Shipped: `https://tasks-ultrabricks.vercel.app`. Old-address redirect is not verified.                                                                                                                                           |
+| New site address                                                            | September release used `https://tasks-ultrabricks.vercel.app`; the current canonical origin is `https://tasks.glide.vc`. This historical receipt proves neither current activation nor old-address retirement.                   |
 | Replace old owner email with ultra@glide.vc                                 | Applied to the same owner ID/membership. No password printed or changed.                                                                                                                                                         |
 | User can request/reset password in the UI                                   | UI/API/migration4 shipped in main3d1310b; sender configuration is still a LIVE blocker, not a code-completion claim.                                                                                                             |
 | Resend in Tasks backend                                                     | Encrypted queue, single-use reset links, retries and invitation messages implemented/reviewed. RESEND_API_KEY/MAIL_FROM installation was denied; don't route around the denial or send test mail.                                |
@@ -36,8 +44,11 @@ All unsent states matter, not only issue descriptions: new/existing issue/projec
 
 For import, “whole Linear” includes archived work, original identifiers, descriptions, authors, project/cycle/milestone mapping, labels/statuses/priorities, comments, dependencies, history, documents/initiatives and private attachment content. A verified export is not a loaded application. Source users are attribution records unless login access is deliberately provisioned.
 
-## Delivery sequence after this screenshot fix
+## Delivery sequence recorded after that screenshot
 
 Finish and publish the bounded auth-layout change first. Then unblock actual user-triggered reset through an authorized sender configuration; finish the preserved draft-journal acceptance; implement missing import functionality and rehearse/import/reconcile; perform paired-screen Linear parity work with the original references. Do not repeatedly rebuild completed UI work while a different gate is blocked. Keep final source, tested tree, actual deployment and remaining gaps separate in each receipt.
 
-The corresponding security/account migration is already deployed: do not reset the database, recreate the owner, send unsolicited test email or silently upgrade hosting merely to make this register green.
+The corresponding security/account migration was recorded as deployed by this September
+checkpoint. Verify the current schema rather than replaying the earlier migration plan.
+Do not reset the database, recreate the owner, send unsolicited test email or silently
+upgrade hosting merely to make this register green.

@@ -1,3 +1,4 @@
+import { resolveLinearTaskReference } from '../modules/tickets/source-reference.mjs';
 import { json, body } from '../http.mjs';
 import { resolvePreCanonicalCode } from '../modules/linear-numbering/history.mjs';
 import { createIdempotently } from '../core/idempotency.mjs';
@@ -46,6 +47,12 @@ async function createIssue({ request, run }) {
 async function bulkUpdateIssues({ request, run }) {
   const input = await body(request, schemas.IssueBulk);
   return json(await run(false, (tx, a) => tickets.bulkUpdate(tx, a, input.updates)));
+}
+async function linearTaskReference({ path, run }) {
+  const [, , , , , organizationId, sourceId] = path.split('/');
+  return json(
+    await run(true, (tx, actor) => resolveLinearTaskReference(tx, actor, organizationId, sourceId)),
+  );
 }
 async function preCanonicalIssue({ path, run }) {
   // Codes are ASCII; any percent-encoded segment is simply not a code, so it is never decoded.
@@ -156,6 +163,11 @@ export const issuesRoutes = [
   { method: 'GET', path: '/api/v1/issues', handle: listIssues },
   { method: 'POST', path: '/api/v1/issues', handle: createIssue },
   { method: 'PATCH', path: '/api/v1/issues/bulk', handle: bulkUpdateIssues },
+  {
+    method: 'GET',
+    pattern: /^\/api\/v1\/task-references\/linear\/[^/]+\/[^/]+$/,
+    handle: linearTaskReference,
+  },
   {
     method: 'GET',
     pattern: /^\/api\/v1\/issues\/pre-canonical\/[^/]+$/,

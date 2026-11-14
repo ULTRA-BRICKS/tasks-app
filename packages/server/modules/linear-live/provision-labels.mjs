@@ -36,6 +36,12 @@ export async function ensureIssueLabels(db, env, job, nativeId, options = {}) {
     }
     return { teamId, missing };
   });
+  assert(
+    job.config.nativeExportMode !== 'mapped-only' || snapshot.missing.length === 0,
+    403,
+    'SYNC_NATIVE_EXPORT_DISABLED',
+    'Mapped-only synchronization requires an existing source label mapping',
+  );
   for (const label of snapshot.missing) {
     const teamId = snapshot.teamId;
     const stateId = targetId(

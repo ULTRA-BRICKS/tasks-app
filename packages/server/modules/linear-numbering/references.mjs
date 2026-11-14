@@ -3,12 +3,7 @@ const CODES = /\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b/g;
 // Each match is evaluated against the ORIGINAL document and emitted once: swaps never cascade.
 export function planReferenceEdits(
   text,
-  {
-    mappings,
-    origin = 'mixed',
-    appOrigin = 'https://tasks-ultrabricks.vercel.app',
-    decisions = {},
-  } = {},
+  { mappings, origin = 'mixed', appOrigin, decisions = {} } = {},
 ) {
   const byId = new Map(mappings.map((r) => [r.id, r])),
     byOld = new Map(mappings.map((r) => [r.oldCode, r])),
