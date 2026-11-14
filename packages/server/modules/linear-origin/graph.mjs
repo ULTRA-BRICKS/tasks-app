@@ -171,7 +171,7 @@ export function mappedOriginUrls(mappings, authorities) {
     put('/tasks/' + row.targetId, sourceUrl(mapping));
     put('/issues/' + row.code, sourceUrl(mapping));
   }
-  return { urls, ambiguous: [...ambiguous].sort() };
+  return { urls, ambiguous: [...ambiguous].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
 }
 export async function addRestoredAssetUrls(tx, workspace, input, graph, urls) {
   const proofs = [];

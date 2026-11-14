@@ -37,7 +37,7 @@ function safeOriginalFilename(value) {
     typeof value === 'string' &&
     value.length > 0 &&
     value.length <= 180 &&
-    [...value].every(
+    Array.from(value).every(
       (char) => char.charCodeAt(0) > 31 && char.charCodeAt(0) !== 127 && !'/\\'.includes(char),
     )
   );
