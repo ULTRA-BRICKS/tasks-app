@@ -1,20 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { login } from './session-fixture';
 
-let cookies: Awaited<ReturnType<import('@playwright/test').BrowserContext['cookies']>> | undefined;
-test.beforeEach(async ({ page }) => {
-  if (cookies) {
-    await page.context().addCookies(cookies);
-    await page.goto('/issues');
-    await expect(page.getByTestId('issue-row').first()).toBeVisible();
-    return;
-  }
-  await page.goto('/login');
-  await page.getByRole('textbox', { name: 'Email', exact: true }).fill('demo@example.test');
-  await page.getByLabel('Password', { exact: true }).fill('local-demo-password');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByTestId('issue-row').first()).toBeVisible();
-  cookies = await page.context().cookies();
-});
+test.beforeEach(({ page }) => login(page));
 
 test('mobile dock navigates and creates a document without horizontal overflow', async ({
   page,

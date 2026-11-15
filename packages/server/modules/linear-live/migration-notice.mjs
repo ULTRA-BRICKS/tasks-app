@@ -1,17 +1,18 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { assert } from '../../core/errors.mjs';
+import { AppError, assert } from '../../core/errors.mjs';
 import { canonical, uuid } from '../../../imports/linear-source.mjs';
 import { parseMarkdown } from '../../../generated/server-markdown.mjs';
 
+export const MIGRATION_NOTICE_LINK_FORMAT = 'linear-source-identity-v1';
+export const LEGACY_MIGRATION_NOTICE_LINK_FORMAT = 'task-code-v1';
 const PREFIX = '> **Managed in Tasks-app**';
 const RECORD = 'tasks-linear-migration-v1.';
 const KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]*$/;
 const failure = (condition, message) =>
   assert(condition, 409, 'SYNC_MIGRATION_NOTICE_INVALID', message);
-function context(value) {
-  let origin;
+export function migrationNoticeOrigin(value, originName = 'Migration origin') {
   try {
-    const url = new URL(value.appOrigin);
+    const url = new URL(value);
     failure(
       url.protocol === 'https:' &&
         !url.username &&
@@ -19,13 +20,16 @@ function context(value) {
         url.pathname === '/' &&
         !url.search &&
         !url.hash,
-      'Migration origin must be a canonical HTTPS origin',
+      originName + ' must be a canonical HTTPS origin',
     );
-    origin = url.origin;
+    return url.origin;
   } catch (error) {
-    if (error.code) throw error;
-    failure(false, 'Migration origin is unavailable');
+    if (error instanceof AppError) throw error;
+    failure(false, originName + ' is unavailable');
   }
+}
+function context(value, originName = 'Migration origin') {
+  const origin = migrationNoticeOrigin(value.appOrigin, originName);
   failure(
     uuid(value.organizationId) &&
       uuid(value.sourceId) &&
@@ -54,8 +58,12 @@ function signature(value) {
     )
     .digest('hex');
 }
-function header(value) {
-  const url = value.appOrigin + '/tasks/' + value.code;
+function header(value, legacyCodeLink = false) {
+  const url =
+    value.appOrigin +
+    (legacyCodeLink
+      ? '/tasks/' + value.code
+      : '/tasks/source/linear/' + value.organizationId + '/' + value.sourceId);
   const marker = [
     value.organizationId,
     value.sourceId,
@@ -63,7 +71,9 @@ function header(value) {
     value.code,
     signature(value),
   ].join('.');
-  return `${PREFIX} — [${value.code}](${url})\n>\n> Continue work in Tasks-app. [Migration record](${url}#${RECORD}${marker})`;
+  // The signed code identifies the Linear source. Its current Tasks key may differ.
+  const label = legacyCodeLink ? value.code : 'Open task in Tasks-app';
+  return `${PREFIX} — [${label}](${url})\n>\n> Continue work in Tasks-app. [Migration record](${url}#${RECORD}${marker})`;
 }
 function semantic(value) {
   if (Array.isArray(value)) return value.map(semantic);
@@ -110,28 +120,27 @@ export function readMigrationNotice(body, expected = {}) {
   failure(parts.length === 5, 'Migration record has unexpected fields');
   const [organizationId, sourceId, targetId, code, mac] = parts;
   let notice = context({ ...expected, organizationId, sourceId, targetId, code });
-  // A domain cutover may retain exactly one explicitly configured predecessor.
-  // Signature, business-body boundaries and source/native mapping checks remain mandatory.
-  if (expected.legacyAppOrigin) {
-    const previous = context({
-      ...expected,
-      appOrigin: expected.legacyAppOrigin,
-      organizationId,
-      sourceId,
-      targetId,
-      code,
-    });
-    let linkedOrigin;
-    try {
-      linkedOrigin = new URL(found[0].url).origin;
-    } catch {
-      failure(false, 'Migration link origin is malformed');
-    }
-    failure(
-      linkedOrigin === notice.appOrigin || linkedOrigin === previous.appOrigin,
-      'Migration link belongs to an unconfigured origin',
+  let linkedOrigin;
+  try {
+    linkedOrigin = new URL(found[0].url).origin;
+  } catch {
+    failure(false, 'Migration link origin is malformed');
+  }
+  if (linkedOrigin !== notice.appOrigin) {
+    failure(expected.legacyAppOrigin, 'Migration link belongs to an unconfigured origin');
+    const legacy = context(
+      {
+        ...expected,
+        appOrigin: expected.legacyAppOrigin,
+        organizationId,
+        sourceId,
+        targetId,
+        code,
+      },
+      'Legacy migration origin',
     );
-    if (linkedOrigin === previous.appOrigin) notice = previous;
+    failure(linkedOrigin === legacy.appOrigin, 'Migration link belongs to an unconfigured origin');
+    notice = legacy;
   }
   for (const key of ['organizationId', 'sourceId', 'targetId'])
     if (expected[key] !== undefined)
@@ -144,10 +153,17 @@ export function readMigrationNotice(body, expected = {}) {
     timingSafeEqual(Buffer.from(mac, 'hex'), Buffer.from(signature(notice), 'hex')),
     'Migration record signature was not verified',
   );
-  failure(
-    canonical(semantic(parsed)) === canonical(semantic(parseMarkdown(header(notice)))),
-    'Managed block contains unrecognized user changes',
-  );
+  // Accept the one explicitly configured predecessor and both signed link forms.
+  // Older writers also emitted code links at the current origin; preserve that
+  // distinction so an unchanged legacy block cannot become a canonical receipt.
+  const observedHeader = canonical(semantic(parsed));
+  const linkFormat =
+    observedHeader === canonical(semantic(parseMarkdown(header(notice))))
+      ? MIGRATION_NOTICE_LINK_FORMAT
+      : observedHeader === canonical(semantic(parseMarkdown(header(notice, true))))
+        ? LEGACY_MIGRATION_NOTICE_LINK_FORMAT
+        : null;
+  failure(linkFormat, 'Managed block contains unrecognized user changes');
   const rest = body.slice(divider.index + divider[0].length);
   failure(
     !(rest.startsWith(PREFIX) && rest.slice(0, 8192).includes('#' + RECORD)),
@@ -156,7 +172,7 @@ export function readMigrationNotice(body, expected = {}) {
   // Never return the signing secret or include it in audit records or source payloads.
   return {
     body: rest,
-    notice: { appOrigin: notice.appOrigin, organizationId, sourceId, targetId, code },
+    notice: { appOrigin: notice.appOrigin, organizationId, sourceId, targetId, code, linkFormat },
   };
 }
 export function retainMigrationNotice(body, previous, expected) {
@@ -218,11 +234,7 @@ export async function normalizeMigrationNotices(data, env, verifyIdentities) {
   return output;
 }
 
-export function mappedNoticeVerifier(
-  db,
-  config,
-  { allowStaleCode = false, allowSourceTeamMove = false } = {},
-) {
+export function mappedNoticeVerifier(db, config, { allowSourceTeamMove = false } = {}) {
   return async (entries) => {
     failure(entries.length <= 250, 'Too many migration records in one response');
     const ids = [...new Set(entries.map(({ record }) => record.id))];
@@ -286,10 +298,7 @@ export function mappedNoticeVerifier(
         continue;
       }
       failure(record.identifier === mapping.key, 'Source and native task codes differ');
-      failure(
-        allowStaleCode || notice.code === record.identifier,
-        'Migration notice code is stale',
-      );
+      failure(notice.code === record.identifier, 'Migration notice code is stale');
     }
   };
 }

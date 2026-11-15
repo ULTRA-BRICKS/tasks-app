@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "tasks-app API",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "description": "Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL."
   },
   "servers": [
@@ -19,6 +19,71 @@
     }
   ],
   "paths": {
+    "/v1/task-references/linear/{organizationId}/{sourceId}": {
+      "get": {
+        "summary": "Resolve an exact Linear identity in the authenticated workspace to its current task",
+        "operationId": "get_v1_task_references_linear__organizationId___sourceId_",
+        "x-required-scope": "read",
+        "tags": [
+          "task-references"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202."
+          },
+          "202": {
+            "description": "Accepted for background processing; not a delivery receipt"
+          },
+          "400": {
+            "description": "Malformed request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Insufficient scope, role, or CSRF protection"
+          },
+          "404": {
+            "description": "Resource not found in this workspace"
+          },
+          "409": {
+            "description": "Version conflict (error.details.current), dependency conflict, or duplicate"
+          },
+          "410": {
+            "description": "Expired or already-used account link"
+          },
+          "422": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limit"
+          },
+          "503": {
+            "description": "Provider or production configuration missing"
+          }
+        },
+        "parameters": [
+          {
+            "name": "organizationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "sourceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
     "/v1/sync/linear/migration-notices": {
       "post": {
         "summary": "Preview or enqueue signed migration notices without changing business descriptions",
@@ -289,6 +354,65 @@
           }
         },
         "parameters": []
+      }
+    },
+    "/v1/sync/linear/origin-maintenance": {
+      "post": {
+        "summary": "Preview or apply canonical-origin references with source and version guards",
+        "operationId": "post_v1_sync_linear_origin_maintenance",
+        "x-required-scope": "admin",
+        "tags": [
+          "sync"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202."
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted for background processing; not a delivery receipt"
+          },
+          "400": {
+            "description": "Malformed request"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "description": "Insufficient scope, role, or CSRF protection"
+          },
+          "404": {
+            "description": "Resource not found in this workspace"
+          },
+          "409": {
+            "description": "Version conflict (error.details.current), dependency conflict, or duplicate"
+          },
+          "410": {
+            "description": "Expired or already-used account link"
+          },
+          "422": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limit"
+          },
+          "503": {
+            "description": "Provider or production configuration missing"
+          }
+        },
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OriginMaintenance"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/sync/linear/numbering/graph": {
@@ -5865,6 +5989,107 @@
         ],
         "additionalProperties": false
       },
+      "OriginMaintenance": {
+        "type": "object",
+        "properties": {
+          "source_workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "authority_sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "runtime_proof_sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "records": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string",
+                  "enum": [
+                    "issues",
+                    "comments",
+                    "external_links"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "required": [
+                "table",
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "original_identities": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "object",
+              "properties": {
+                "organizationId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "sourceId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "targetId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "code": {
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 40
+                }
+              },
+              "required": [
+                "organizationId",
+                "sourceId",
+                "targetId",
+                "code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "asset_receipts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 50,
+            "uniqueItems": true
+          },
+          "plan_hash": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "source_workspace_id",
+          "authority_sha256",
+          "runtime_proof_sha256",
+          "records",
+          "original_identities"
+        ],
+        "additionalProperties": false
+      },
       "LinearNumbering": {
         "type": "object",
         "properties": {
@@ -6009,6 +6234,13 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "nativeExportMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "mapped-only"
+            ]
           },
           "teamIds": {
             "type": "array",

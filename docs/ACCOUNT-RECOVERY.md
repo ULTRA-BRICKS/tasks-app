@@ -1,6 +1,9 @@
 # Account email and self-service password recovery
 
-Status: implementation in the current worktree; NOT a deployed or live-mail acceptance claim.
+Scope: implementation and acceptance history from September 2026. The current canonical
+origin is **https://tasks.glide.vc**; use [Operations](OPERATIONS.md) and fresh release
+receipts for current deployment, schema and mail configuration. The dated observations
+below are not current live-mail acceptance claims.
 
 ## Backend contract
 
@@ -19,7 +22,7 @@ The worker leases a job before network I/O and never holds a transaction across 
 
 Links put their proof in a URL fragment. The UI reads it only into component memory and removes it from browser history. Passwords and account-link proofs never use the draft journal. Reset emails contain a link, not a password; the confirmation email contains no password. Old query-string invitations remain readable for compatibility.
 
-## Deployment prerequisites
+## Historical deployment prerequisites — September 2026
 
 Apply migration 0004 explicitly before routing traffic to the new build. It adds password_reset_tokens and account_email_jobs without changing an existing account or membership. Readiness uses the new exact schema version.
 
@@ -38,7 +41,7 @@ Three attempted reset-specific fixture test-file writes were rejected by the too
 OWASP Forgot Password guidance: https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html
 Resend send API and idempotency: https://resend.com/docs/api-reference/emails/send-email and https://resend.com/docs/dashboard/emails/idempotency-keys . Resend keys deduplicate within 24 hours; each job in this implementation expires within 12 hours (reset jobs within 30 minutes).
 
-Current canonical origin: https://tasks-ultrabricks.vercel.app . Resend sending-only key was created, but the tool denied writing backend environment variables. MAIL_FROM and RESEND_API_KEY are not claimed configured. No real email was sent.
+Origin used for these September release observations: https://tasks-ultrabricks.vercel.app . Resend sending-only key was created, but the tool denied writing backend environment variables. MAIL_FROM and RESEND_API_KEY are not claimed configured. No real email was sent.
 
 ## Follow-up correctness review
 
@@ -48,22 +51,36 @@ Delivery semantics remain explicit: `sent` counts Resend API acceptance, not mai
 
 The reset transaction remains fail-closed if its confirmation cannot be durably queued: no password/session mutation is committed in that case. This deliberate atomic-outbox policy is not a claim that recovery works while mail configuration is missing.
 
-Current live configuration check: RESEND_API_KEY and MAIL_FROM are absent; the requested ultra@glide.vc account has no membership. A forgot-password form does not create an account. No real message was sent. These are release dependencies, not hidden successful actions.
+Historical configuration check during the September implementation: RESEND_API_KEY and
+MAIL_FROM were absent; the requested ultra@glide.vc account had no membership at that
+checkpoint. A forgot-password form does not create an account. No real message was sent.
+These observations are not evidence of today's configuration or membership.
 
-Migration4 was prepared and verified only on a temporary Neon branch. It adds two empty tables plus indexes/constraints; production is still version3. Applying or discarding the prepared migration requires the user's confirmation through the migration tool. Exact context is recorded in account-migration-prepared.json.
+At that checkpoint, migration4 had been prepared and verified only on a temporary Neon
+branch. It adds two empty tables plus indexes/constraints; production was still version3.
+Applying or discarding that prepared migration required confirmation through the migration
+tool. The historical context is recorded in account-migration-prepared.json; inspect the
+current schema before proposing any migration today.
 
 ## Reviewed release evidence — 15 September 2026
 
 Application commit: `1dc8432b8d59f3a04daa4b1e1b0431c0f9e8b9a9`. Normal TASKS-ACCOUNT-ORIGIN review gate passed two completed iterations across security, correctness and performance roles; the final review found no blocking defect. An intermediate OpenCode database-lock failure was not counted as approval. No hook or quota override was used.
 
-Latest checks:165 unit tests and source/type/build checks;92 Chromium/WebKit scenarios;87 isolated PostgreSQL cases, including successful request/mock-delivery/consume/session-revocation/replay/new-password-login and mail-queue cancellation/expiry tests. Secret scan passed. No real emails or production password changes were executed.
+Checks recorded on 15 September:165 unit tests and source/type/build checks;92 Chromium/WebKit scenarios;87 isolated PostgreSQL cases, including successful request/mock-delivery/consume/session-revocation/replay/new-password-login and mail-queue cancellation/expiry tests. Secret scan passed. No real emails or production password changes were executed.
 
 Storybook's normal concurrent run had17passed/1failed in the existing capsule-menu Escape interaction; the subsequent explicitly sequential run passed18/18. The untouched test is timing-sensitive under concurrent stories; this is recorded, not described as a fixed application bug or a disabled accessibility rule.
 
-This is committed/reviewed source, NOT a completed live recovery service. Production schema is still3; migration4 is prepared and checked on a temporary Neon branch and requires user confirmation to apply. Production MAIL_FROM and RESEND_API_KEY remain absent. The current public tasks-ultrabricks domain serves the renamed main application until the authorized migration/configuration/promotion gates complete.
+This September receipt established committed/reviewed source, not a completed live
+recovery service. At that point production schema was 3, migration4 was prepared on a
+temporary Neon branch awaiting confirmation, and production MAIL_FROM and RESEND_API_KEY
+were absent. The public `tasks-ultrabricks.vercel.app` domain then served the renamed
+main application while those release gates remained open. That address and configuration
+describe the historical checkpoint; the current canonical address is `https://tasks.glide.vc`.
 
 ## Actual hosting-plan compatibility — 16 September 2026
 
 Vercel rejected the minute cron at deployment because this project uses the Hobby plan. The release now schedules the existing authenticated account-email route once daily at 00:00 UTC. User-triggered account messages continue to dispatch immediately through waitUntil. The daily tick is cleanup/maintenance, not a promise to retry a 30-minute reset link every minute. The explicit worker/API drain remains available; during a provider outage the user may need to request another link once service recovers. No paid-plan upgrade or external scheduler was installed.
 
-The prepared migration is additive; it must be completed before promoting this version. No real reset request is sent during publication.
+For that release, the prepared additive migration had to complete before promotion. Do
+not replay the historical migration without checking the current schema. No real reset
+request is sent during publication.

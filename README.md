@@ -2,9 +2,11 @@
 
 Modular, keyboard-first issue tracking for a small team. React + Base UI, Bun, Oxc, PostgreSQL, private attachments, a CLI and a schema-checked subset of Linear GraphQL.
 
-**[Open Tasks](https://tasks-ultrabricks.vercel.app)** · **[Release verification](docs/RELEASE-2026-09-13.md)** · **[Source: Forgejo](https://git.hyperide.ai/ultrabricks/tasks-app)** · **[Operations](docs/OPERATIONS.md)** · **[Design](DESIGN.md)** · **[GraphQL schema](packages/linear/schema.graphql)**
+**[Open Tasks](https://tasks.glide.vc)** · **[Release verification](docs/RELEASE-2026-09-13.md)** · **[Source: Forgejo](https://git.hyperide.ai/ultrabricks/tasks-app)** · **[Operations](docs/OPERATIONS.md)** · **[Design](DESIGN.md)** · **[GraphQL schema](packages/linear/schema.graphql)**
 
-**Release status (13 September 2026):** deployed to the existing Vercel project, with production PostgreSQL schema/owner readiness confirmed and anonymous workspace access denied. Local browser and PostgreSQL acceptance pass. Authenticated production browser and live private-Blob acceptance are still explicitly pending; see the [current release report](docs/RELEASE-2026-09-13.md). Public application access never makes workspace data public.
+The current service runs on bread; deployment and synchronization routing are described in [Operations](docs/OPERATIONS.md).
+
+**Historical release status (13 September 2026):** deployed to the existing Vercel project, with production PostgreSQL schema/owner readiness confirmed and anonymous workspace access denied. Local browser and PostgreSQL acceptance pass. Authenticated production browser and live private-Blob acceptance are still explicitly pending; see the [historical release report](docs/RELEASE-2026-09-13.md). Public application access never makes workspace data public.
 
 ## Latest review — 13 September 2026
 
@@ -155,9 +157,9 @@ The scanner rejects private runtime files even if force-added to Git. Keep `.env
 
 ## Deployment and remaining acceptance
 
-Use the existing Vercel project and native CLI authorization, not the retired GitHub publication workflow. The [operations runbook](docs/OPERATIONS.md) separates deployment, migrations, first owner, private Blob/S3 and live provider installations. A private Blob store needs `STORAGE_DRIVER=blob` and `BLOB_READ_WRITE_TOKEN`; S3/R2 uses its own server-only variables. Defaults are 3 MiB per file and 500 MiB per workspace. No antivirus, full media pipeline or physical-object garbage collector is claimed.
+Deploy the canonical service at `https://tasks.glide.vc` through the reviewed glide-infra source pin on Bread. The [operations runbook](docs/OPERATIONS.md) covers deployment, migrations, owner access, storage and provider installations. A private Blob store needs `STORAGE_DRIVER=blob` and `BLOB_READ_WRITE_TOKEN`; S3/R2 uses its own server-only variables. Defaults are 3 MiB per file and 500 MiB per workspace. No antivirus, full media pipeline or physical-object garbage collector is claimed.
 
-The production schema/owner readiness is confirmed. Authenticated live acceptance and actual GitHub/Slack installations remain separately recorded checks. Missing provider credentials are not inherited from the assistant. `bun run worker` processes one inbox/outbox batch; hosting must schedule it for continuous integration delivery.
+Record fresh authenticated readiness and live acceptance for the actual deployed revision. Provider installation and delivery checks are separate from application health. `bun run worker` processes one integration/account-email batch and accepts only `TASKS_WORKER_SCOPE=all`. The production worker runs continuously and supports `TASKS_WORKER_SCOPE=linear` for Linear scheduling and processing. During the [canonical Linear writer handover](docs/CANONICAL-ORIGIN-OPERATOR.md), keep the production worker disabled until the original writer is fenced, migration is verified and the first reconciliation plan is accepted.
 
 ## License
 

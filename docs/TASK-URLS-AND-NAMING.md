@@ -6,6 +6,8 @@ Spec: user feedback item feedback-20260925-13, current Tasks record918fee26-649a
 
 Architecture: frontend routes normalize only the address format. Existing getIssue already resolves UUID/code with workspace scoping; no database renumbering, identity migration or new lookup precedence is added. Canonical UI routes are /tasks and /my-tasks. Legacy /issues and /my-issues redirect with replace, preserving query/hash/history state. Optional stale slugs never become identity keys.
 
+Managed Linear source links use `/tasks/source/linear/<organizationId>/<sourceId>`. The authenticated resolver requires an exact source mapping in the current workspace and opens the mapped immutable task UUID. It refetches on every source-route mount before navigating. Missing/deleted mappings fail closed with a way back to tasks; there is no fallback to a reused code.
+
 Files: src/shared/lib/task-reference.ts (pure bounded parser), src/pages/issues/route.tsx (route guard/legacy redirect), app routes, existing frontend navigation/copy labels, public worker route allowlist. Public /api/v1/issues and Linear GraphQL Issue names remain unchanged.
 
 - [x] Write and run red browser checks: current /tasks paths fail to load and names remain Issues.

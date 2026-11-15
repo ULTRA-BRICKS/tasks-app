@@ -37,7 +37,7 @@ Do not describe this design contract or the old green screenshots as a completed
 
 Active source: `https://git.hyperide.ai/ultrabricks/tasks-app`. Use the authorized `fj` account and normal Git credentials; never extract stored tokens or bypass a git review hook. The GitHub publisher and source-recovery workflows are retired. `scripts/configure-deploy.mjs` now refuses CLI writes; its pure legacy functions remain only for regression compatibility.
 
-Read `docs/OPERATIONS.md` for the exact existing Vercel project and explicit Neon initialization boundary. Do not create a second project or publish an old GitHub snapshot. `health` is liveness; `ready` requires the exact schema and an owner. Never claim a successful build or candidate URL is an authenticated working service. Production migrations/bootstrap await explicit operator approval; no demo accounts or user-data resets in production.
+Read `docs/OPERATIONS.md` and glide-infra `specs/tasks.md` for the canonical bread deployment and explicit schema boundary. `docs/CANONICAL-ORIGIN-OPERATOR.md` governs retirement of the separate original Linear writer; its database does not replace canonical data. Do not create a second project or publish an old GitHub snapshot. `health` is liveness; `ready` requires the exact schema and an owner. Never claim a successful build or candidate URL is an authenticated working service. Production migrations/bootstrap await explicit operator approval; no demo accounts or user-data resets in production.
 
 ## Mandatory session continuity
 

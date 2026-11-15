@@ -88,6 +88,12 @@ function createInput(collection, row, resolver) {
   };
 }
 export async function exportNativeMetadata(db, env, job, options = {}) {
+  assert(
+    job.config.nativeExportMode !== 'mapped-only',
+    403,
+    'SYNC_NATIVE_EXPORT_DISABLED',
+    'Automatic creation of source records is disabled for this writer',
+  );
   const collection = job.data.collection,
     type = TYPES[collection];
   assert(type, 422, 'SYNC_EXPORT_UNSUPPORTED', 'This native model has no export contract');

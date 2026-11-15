@@ -339,7 +339,12 @@ test.describe('touch phone', () => {
   }) => {
     await login(page);
     const sent = requests(page, 'PATCH', /^\/api\/v1\/issues\//);
-    const row = page.getByTestId('issue-row').first();
+    // A demo task: a Linear import from an earlier spec may group first in the list, and its
+    // team can have a single workflow state, leaving the Status picker no other option to tap.
+    const row = page
+      .getByTestId('issue-row')
+      .filter({ has: page.getByRole('button', { name: /^TKT-\d+ / }) })
+      .first();
     const assignee = row.getByRole('combobox', { name: /^Assignee for / });
     await assignee.tap();
     // The popup's listbox shares the trigger's label.
@@ -353,7 +358,7 @@ test.describe('touch phone', () => {
     await expect(page.getByRole('listbox')).toHaveCount(0);
     await expectSaves(page, sent, 1);
 
-    await page.locator('.issue-open').first().click();
+    await row.getByRole('button', { name: /^TKT-\d+ / }).click();
     const status = page.getByRole('combobox', { name: 'Status', exact: true });
     await expect(status).toBeEnabled();
     await status.tap();

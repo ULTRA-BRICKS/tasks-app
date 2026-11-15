@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import {
   createMigrationNotice,
+  migrationNoticeOrigin,
   readMigrationNotice,
   retainMigrationNotice,
 } from '../../packages/server/modules/linear-live/migration-notice.mjs';
@@ -14,15 +15,16 @@ const context = {
 };
 const body =
   '## Actual task\n\n> Preserve this user quote.\n\n- [ ] This checkbox is not migration metadata.\n\n---\n\n```md\n> Managed elsewhere\n```\n';
-test('managed migration notice links by code and strips without changing any business-body bytes', () => {
+test('managed migration notice links by source identity and strips without changing any business-body bytes', () => {
   const text = createMigrationNotice(body, context);
-  expect(text).toContain('/tasks/HYP-1482');
+  expect(text).toContain('/tasks/source/linear/' + context.organizationId + '/' + context.sourceId);
   expect(text).not.toContain(context.secret);
   const parsed = readMigrationNotice(text, context);
   expect(parsed.body).toBe(body);
   expect(parsed.notice.targetId).toBe(context.targetId);
   expect(parsed.notice.sourceId).toBe(context.sourceId);
   expect(parsed.notice.code).toBe(context.code);
+  expect(parsed.notice.linkFormat).toBe('linear-source-identity-v1');
 });
 test('ordinary Tasks links and user quotes are never removed as managed metadata', () => {
   for (const input of [
@@ -219,7 +221,9 @@ test('an explicit legacy origin survives the canonical domain change without tru
   expect(() => readMigrationNotice(foreign, next)).toThrow();
   expect(() => readMigrationNotice(old, { ...next, secret: 'another-synthetic-secret' })).toThrow();
   const updated = retainMigrationNotice('Genuine edit', old, next);
-  expect(updated).toContain('https://tasks.glide.vc/tasks/HYP-1482');
+  expect(updated).toContain(
+    'https://tasks.glide.vc/tasks/source/linear/' + context.organizationId + '/' + context.sourceId,
+  );
   expect(readMigrationNotice(updated, next).body).toBe('Genuine edit');
 });
 
@@ -251,4 +255,62 @@ test('legacy domain normalization still verifies the exact task mapping before s
   expect(checked).toBe(true);
   expect(result.issue.description).toBe(body);
   expect(data.issue.description).toContain('Managed in Tasks-app');
+});
+
+test('new notice links identify the exact source while the signed original tuple stays intact', () => {
+  const text = createMigrationNotice(body, context);
+  const path = '/tasks/source/linear/' + context.organizationId + '/' + context.sourceId;
+  expect(text).toContain(context.appOrigin + path);
+  expect(text).not.toContain('/tasks/' + context.code);
+  const parsed = readMigrationNotice(text, context);
+  expect(parsed.notice.code).toBe(context.code);
+  expect(parsed.notice.targetId).toBe(context.targetId);
+  expect(parsed.body).toBe(body);
+  const foreign = text.replaceAll(
+    path,
+    '/tasks/source/linear/' + context.organizationId + '/' + crypto.randomUUID(),
+  );
+  expect(() => readMigrationNotice(foreign, context)).toThrow();
+});
+test('legacy code links remain verifiable and canonical reads ignore an unused malformed legacy origin', () => {
+  const sourcePath = '/tasks/source/linear/' + context.organizationId + '/' + context.sourceId;
+  const legacy = createMigrationNotice(body, context)
+    .replace('[Open task in Tasks-app]', '[' + context.code + ']')
+    .replaceAll(sourcePath, '/tasks/' + context.code);
+  const next = {
+    ...context,
+    appOrigin: 'https://tasks.glide.vc',
+    legacyAppOrigin: context.appOrigin,
+  };
+  expect(readMigrationNotice(legacy, next).body).toBe(body);
+  expect(readMigrationNotice(legacy, next).notice.linkFormat).toBe('task-code-v1');
+  const current = createMigrationNotice(body, next);
+  expect(
+    readMigrationNotice(current, { ...next, legacyAppOrigin: 'http://invalid.example/path' }).body,
+  ).toBe(body);
+  expect(() =>
+    readMigrationNotice(legacy, { ...next, legacyAppOrigin: 'http://invalid.example/path' }),
+  ).toThrow();
+});
+
+test('migration origins require an explicit HTTPS origin and normalize its trailing slash', () => {
+  expect(migrationNoticeOrigin('https://tasks.glide.vc/')).toBe('https://tasks.glide.vc');
+  for (const appOrigin of [
+    undefined,
+    '',
+    'not-a-url',
+    'http://tasks.glide.vc',
+    'https://tasks.glide.vc/path',
+    'https://user:password@tasks.glide.vc',
+    'https://tasks.glide.vc?query=1',
+    'https://tasks.glide.vc#fragment',
+  ]) {
+    try {
+      createMigrationNotice(body, { ...context, appOrigin });
+      throw new Error('Expected origin validation to reject');
+    } catch (error) {
+      expect(error.status).toBe(409);
+      expect(error.code).toBe('SYNC_MIGRATION_NOTICE_INVALID');
+    }
+  }
 });

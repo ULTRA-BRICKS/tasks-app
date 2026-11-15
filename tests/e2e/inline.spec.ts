@@ -1,20 +1,5 @@
-import { test, expect, type Page, type BrowserContext } from '@playwright/test';
-let savedCookies: Awaited<ReturnType<BrowserContext['cookies']>> | undefined;
-async function login(page: Page) {
-  // One real sign-in per worker; production rate limits stay unchanged.
-  if (savedCookies) {
-    await page.context().addCookies(savedCookies);
-    await page.goto('/issues');
-    await expect(page.getByRole('heading', { name: 'All tasks', exact: true })).toBeVisible();
-    return;
-  }
-  await page.goto('/issues');
-  await page.getByLabel('Email', { exact: true }).fill('demo@example.test');
-  await page.getByLabel('Password', { exact: true }).fill('local-demo-password');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'All tasks', exact: true })).toBeVisible();
-  savedCookies = await page.context().cookies();
-}
+import { test, expect, type Page } from '@playwright/test';
+import { login, signIn } from './session-fixture';
 async function newIssue(page: Page, title: string) {
   await page.getByRole('button', { name: 'New task', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/new$/);
@@ -370,7 +355,8 @@ test('planning conflict can be resolved explicitly without trapping a persisted 
   await expect(title).toHaveValue('Now reconciled');
 });
 test('logout clears planning drafts as well as issue drafts', async ({ page }) => {
-  await login(page);
+  // Signing out deletes this session on the server, so it must not be the run's shared one.
+  await signIn(page);
   await page.goto('/projects/new');
   await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Private project draft');
   expect(
@@ -384,7 +370,6 @@ test('logout clears planning drafts as well as issue drafts', async ({ page }) =
       Object.keys(sessionStorage).some((k) => /^(plan-draft:|ticket-new:|ticket-draft:)/.test(k)),
     ),
   ).toBe(false);
-  savedCookies = undefined;
 });
 
 test('command menu works inside text editors without treating ordinary letters as commands', async ({

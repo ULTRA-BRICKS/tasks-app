@@ -74,6 +74,41 @@ export const schemas = {
   LinearFileUnavailable: object({ source_status: { type: 'integer', enum: [404, 410] } }, [
     'source_status',
   ]),
+  OriginMaintenance: object(
+    {
+      source_workspace_id: uuid,
+      authority_sha256: text(64, 64),
+      runtime_proof_sha256: text(64, 64),
+      records: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 500,
+        items: object({ table: enumeration('issues', 'comments', 'external_links'), id: uuid }, [
+          'table',
+          'id',
+        ]),
+      },
+      original_identities: {
+        type: 'array',
+        maxItems: 2000,
+        items: object({ organizationId: uuid, sourceId: uuid, targetId: uuid, code: text(40, 3) }, [
+          'organizationId',
+          'sourceId',
+          'targetId',
+          'code',
+        ]),
+      },
+      asset_receipts: stringArray(uuid, 50),
+      plan_hash: text(64, 64),
+    },
+    [
+      'source_workspace_id',
+      'authority_sha256',
+      'runtime_proof_sha256',
+      'records',
+      'original_identities',
+    ],
+  ),
   LinearNumbering: object(
     {
       source_workspace_id: uuid,
@@ -114,6 +149,7 @@ export const schemas = {
     {
       organizationId: uuid,
       enabled: { type: 'boolean' },
+      nativeExportMode: enumeration('all', 'mapped-only'),
       teamIds: { type: 'array', maxItems: 100, items: uuid },
     },
     ['organizationId', 'enabled'],

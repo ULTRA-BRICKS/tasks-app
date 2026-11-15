@@ -4,7 +4,7 @@ The Tasks connector uses the existing workspace identity and task services. Publ
 
 ## Connect
 
-The existing canonical OAuth MCP endpoint is `https://tasks-ultrabricks.vercel.app/api/mcp`.
+The existing canonical OAuth MCP endpoint is `https://tasks.glide.vc/api/mcp`.
 
 1. Open ChatGPT **Plugins** → **plus** → **Add custom MCP server**.
 2. Name the connection Tasks, enter the canonical endpoint and choose OAuth/dynamic client registration.

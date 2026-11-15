@@ -27,6 +27,13 @@ export function toType(schema) {
 }
 const operations = [
   [
+    '/v1/task-references/linear/{organizationId}/{sourceId}',
+    'get',
+    null,
+    'Resolve an exact Linear identity in the authenticated workspace to its current task',
+    'read',
+  ],
+  [
     '/v1/sync/linear/migration-notices',
     'post',
     'LinearNoticeBackfill',
@@ -49,6 +56,13 @@ const operations = [
     'admin',
   ],
   ['/v1/sync/linear/reconcile', 'post', null, 'Schedule bounded durable catch-up', 'admin'],
+  [
+    '/v1/sync/linear/origin-maintenance',
+    'post',
+    'OriginMaintenance',
+    'Preview or apply canonical-origin references with source and version guards',
+    'admin',
+  ],
   [
     '/v1/sync/linear/numbering/graph',
     'get',
@@ -435,163 +449,188 @@ const operations = [
     'worker',
   ],
 ];
-export function generateOpenAPI() {
-  const paths = {};
-  for (const [path, method, schema, summary, scope] of operations) {
-    const operation = {
-      summary,
-      operationId: method + path.replace(/[^a-z0-9]/gi, '_'),
-      'x-required-scope': scope,
-      tags: [path.split('/')[path.startsWith('/v1/') ? 2 : 1]],
-      responses: {
-        200: {
-          description:
-            'Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202.',
-        },
-        400: { description: 'Malformed request' },
-        401: { description: 'Unauthenticated' },
-        403: { description: 'Insufficient scope, role, or CSRF protection' },
-        404: { description: 'Resource not found in this workspace' },
-        409: {
-          description:
-            'Version conflict (error.details.current), dependency conflict, or duplicate',
-        },
-        410: { description: 'Expired or already-used account link' },
-        202: { description: 'Accepted for background processing; not a delivery receipt' },
-        422: { description: 'Validation error' },
-        429: { description: 'Rate limit' },
-        503: { description: 'Provider or production configuration missing' },
-      },
-    };
-    if (path === '/ready') {
-      operation.responses[200] = {
-        description: 'Exact schema and workspace owner are ready',
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              required: ['status'],
-              additionalProperties: false,
-              properties: { status: { const: 'ready' } },
-            },
+function setOperationResponses(operation, path) {
+  if (path === '/ready') {
+    operation.responses[200] = {
+      description: 'Exact schema and workspace owner are ready',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            required: ['status'],
+            additionalProperties: false,
+            properties: { status: { const: 'ready' } },
           },
         },
-      };
-      operation.responses[503] = {
-        description:
-          'Database, migrations, or first owner still require setup; no initialization is performed',
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              required: ['status', 'code'],
-              additionalProperties: false,
-              properties: {
-                status: { const: 'not_ready' },
-                code: {
-                  enum: [
-                    'MIGRATION_REQUIRED',
-                    'OWNER_SETUP_REQUIRED',
-                    'DATABASE_SETUP_REQUIRED',
-                    'PRODUCTION_CONFIG_REQUIRED',
-                  ],
-                },
+      },
+    };
+    operation.responses[503] = {
+      description:
+        'Database, migrations, or first owner still require setup; no initialization is performed',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            required: ['status', 'code'],
+            additionalProperties: false,
+            properties: {
+              status: { const: 'not_ready' },
+              code: {
+                enum: [
+                  'MIGRATION_REQUIRED',
+                  'OWNER_SETUP_REQUIRED',
+                  'DATABASE_SETUP_REQUIRED',
+                  'PRODUCTION_CONFIG_REQUIRED',
+                ],
               },
             },
           },
         },
-      };
-    }
-    if (path === '/v1/integrations/slack/profiles/sync')
-      operation.responses[502] = {
-        description:
-          'Slack refused users.list or could not be reached: SLACK_MISSING_SCOPE, SLACK_AUTH_FAILED, SLACK_REQUEST_FAILED or SLACK_UNREACHABLE (docs/SLACK-PROFILES.md)',
-      };
-    if (path === '/auth/slack/start' || path === '/auth/slack/callback') {
-      // Browser navigations: every outcome is a redirect, never a JSON body.
-      operation.responses[302] = {
-        description:
-          path === '/auth/slack/start'
-            ? 'Redirect to Slack with the tickets_slack_oauth state cookie'
-            : 'Redirect to the app: with a tickets_session cookie on success, otherwise to /?slack_signin=<code> (docs/SLACK-SIGNIN.md)',
-      };
-      delete operation.responses[200];
-    }
-    if (['public', 'webhook'].includes(scope)) operation.security = [];
-    if (scope === 'worker') operation.security = [{ workerSecret: [] }];
-    operation.parameters = [];
-    if (path === '/auth/slack/callback')
-      for (const name of ['code', 'state', 'error'])
-        operation.parameters.push({
-          name,
-          in: 'query',
-          required: name === 'state',
-          schema: { type: 'string' },
-          description:
-            name === 'state'
-              ? 'The state returned by Slack; must match the signed tickets_slack_oauth cookie'
-              : name === 'code'
-                ? 'One-time authorization code from Slack'
-                : 'Set instead of code when the user denied access',
-        });
-    if (path.includes('{id}'))
+      },
+    };
+  }
+  if (path === '/v1/integrations/slack/profiles/sync')
+    operation.responses[502] = {
+      description:
+        'Slack refused users.list or could not be reached: SLACK_MISSING_SCOPE, SLACK_AUTH_FAILED, SLACK_REQUEST_FAILED or SLACK_UNREACHABLE (docs/SLACK-PROFILES.md)',
+    };
+  if (path === '/auth/slack/start' || path === '/auth/slack/callback') {
+    // Browser navigations: every outcome is a redirect, never a JSON body.
+    operation.responses[302] = {
+      description:
+        path === '/auth/slack/start'
+          ? 'Redirect to Slack with the tickets_slack_oauth state cookie'
+          : 'Redirect to the app: with a tickets_session cookie on success, otherwise to /?slack_signin=<code> (docs/SLACK-SIGNIN.md)',
+    };
+    delete operation.responses[200];
+  }
+}
+function addCallbackParameters(operation, path) {
+  if (path === '/auth/slack/callback')
+    for (const name of ['code', 'state', 'error'])
       operation.parameters.push({
-        name: 'id',
-        in: 'path',
-        required: true,
+        name,
+        in: 'query',
+        required: name === 'state',
         schema: { type: 'string' },
-        description: path.startsWith('/v1/issues/')
-          ? 'Issue UUID or human-readable key, e.g. TKT-42'
-          : 'Resource identifier',
+        description:
+          name === 'state'
+            ? 'The state returned by Slack; must match the signed tickets_slack_oauth cookie'
+            : name === 'code'
+              ? 'One-time authorization code from Slack'
+              : 'Set instead of code when the user denied access',
       });
-    if (path.includes('{code}'))
+}
+function addPathParameters(operation, path) {
+  for (const name of ['organizationId', 'sourceId'])
+    if (path.includes('{' + name + '}'))
       operation.parameters.push({
-        name: 'code',
+        name,
         in: 'path',
         required: true,
-        schema: { type: 'string', pattern: TASK_CODE_PATTERN },
-        description: 'Task code as it was before canonical renumbering, e.g. UB-27',
+        schema: { type: 'string', format: 'uuid' },
       });
-    if (path === '/v1/issues' && method === 'get')
-      for (const [name, schema] of Object.entries({
-        ...filters.properties,
-        limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
-        cursor: { type: 'string' },
-      }))
-        operation.parameters.push({ name, in: 'query', schema });
-    if (['/v1/issues', '/v1/labels', '/v1/milestones'].includes(path) && method === 'post')
-      operation.parameters.push({
-        name: 'Idempotency-Key',
-        in: 'header',
-        schema: { type: 'string', maxLength: 160 },
-        description: 'Optional stable key. Reusing with a different body returns 409.',
-      });
-    if (schema) {
-      const contentType =
-        schema === 'binary'
-          ? 'application/octet-stream'
-          : schema === 'slack'
-            ? 'application/x-www-form-urlencoded'
-            : 'application/json';
-      operation.requestBody = {
-        required: schema !== 'CliDeviceStart',
-        content: {
-          [contentType]: {
-            schema: ['binary', 'slack', 'webhook'].includes(schema)
-              ? { type: 'string', ...(schema === 'binary' ? { format: 'binary' } : {}) }
-              : { $ref: '#/components/schemas/' + schema },
-          },
+  if (path.includes('{id}'))
+    operation.parameters.push({
+      name: 'id',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: path.startsWith('/v1/issues/')
+        ? 'Issue UUID or human-readable key, e.g. TKT-42'
+        : 'Resource identifier',
+    });
+  if (path.includes('{code}'))
+    operation.parameters.push({
+      name: 'code',
+      in: 'path',
+      required: true,
+      schema: { type: 'string', pattern: TASK_CODE_PATTERN },
+      description: 'Task code as it was before canonical renumbering, e.g. UB-27',
+    });
+}
+function addCollectionParameters(operation, path, method) {
+  if (path === '/v1/issues' && method === 'get')
+    for (const [name, schema] of Object.entries({
+      ...filters.properties,
+      limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
+      cursor: { type: 'string' },
+    }))
+      operation.parameters.push({ name, in: 'query', schema });
+  if (['/v1/issues', '/v1/labels', '/v1/milestones'].includes(path) && method === 'post')
+    operation.parameters.push({
+      name: 'Idempotency-Key',
+      in: 'header',
+      schema: { type: 'string', maxLength: 160 },
+      description: 'Optional stable key. Reusing with a different body returns 409.',
+    });
+}
+function setOperationBody(operation, path, method, schema) {
+  if (schema) {
+    const contentType =
+      schema === 'binary'
+        ? 'application/octet-stream'
+        : schema === 'slack'
+          ? 'application/x-www-form-urlencoded'
+          : 'application/json';
+    operation.requestBody = {
+      required: schema !== 'CliDeviceStart',
+      content: {
+        [contentType]: {
+          schema: ['binary', 'slack', 'webhook'].includes(schema)
+            ? { type: 'string', ...(schema === 'binary' ? { format: 'binary' } : {}) }
+            : { $ref: '#/components/schemas/' + schema },
         },
-      };
-    }
-    if (schema === 'binary')
-      operation.responses['413'] = {
-        description: 'Maximum 3 MiB; reservation byte count must match',
-      };
-    if (method === 'post' && !['/auth/login', '/auth/logout'].includes(path))
-      operation.responses['201'] = { description: 'Created' };
+      },
+    };
+  }
+  if (schema === 'binary')
+    operation.responses['413'] = {
+      description: 'Maximum 3 MiB; reservation byte count must match',
+    };
+  if (method === 'post' && !['/auth/login', '/auth/logout'].includes(path))
+    operation.responses['201'] = { description: 'Created' };
+}
+function operationFor(path, method, schema, summary, scope) {
+  const operation = {
+    summary,
+    operationId: method + path.replace(/[^a-z0-9]/gi, '_'),
+    'x-required-scope': scope,
+    tags: [path.split('/')[path.startsWith('/v1/') ? 2 : 1]],
+    responses: {
+      200: {
+        description:
+          'Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202.',
+      },
+      400: { description: 'Malformed request' },
+      401: { description: 'Unauthenticated' },
+      403: { description: 'Insufficient scope, role, or CSRF protection' },
+      404: { description: 'Resource not found in this workspace' },
+      409: {
+        description: 'Version conflict (error.details.current), dependency conflict, or duplicate',
+      },
+      410: { description: 'Expired or already-used account link' },
+      202: { description: 'Accepted for background processing; not a delivery receipt' },
+      422: { description: 'Validation error' },
+      429: { description: 'Rate limit' },
+      503: { description: 'Provider or production configuration missing' },
+    },
+  };
+  setOperationResponses(operation, path);
+  if (['public', 'webhook'].includes(scope)) operation.security = [];
+  if (scope === 'worker') operation.security = [{ workerSecret: [] }];
+  operation.parameters = [];
+  addCallbackParameters(operation, path);
+  addPathParameters(operation, path);
+  addCollectionParameters(operation, path, method);
+  setOperationBody(operation, path, method, schema);
+  return operation;
+}
+export function generateOpenAPI() {
+  const paths = {};
+  for (const [path, method, schema, summary, scope] of operations) {
     paths[path] ??= {};
-    paths[path][method] = operation;
+    paths[path][method] = operationFor(path, method, schema, summary, scope);
   }
   return {
     openapi: '3.1.0',

@@ -1,6 +1,6 @@
 {
   "name": "tasks-app",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Modular, API-first issue tracking for small teams. React + Base UI; PostgreSQL in production.",
   "license": "MIT",

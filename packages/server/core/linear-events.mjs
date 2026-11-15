@@ -12,6 +12,8 @@ export async function queueNativeLinearChange(tx, actor, collection, targetIdVal
     'SELECT source_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection=? AND target_id=?',
     [actor.workspace_id, organization, collection, targetIdValue],
   );
+  // New native work stays in Tasks when the configured writer only updates mapped records.
+  if (settings.nativeExportMode === 'mapped-only' && mapped.length === 0) return;
   const payload = {
     kind: 'entity',
     collection,
