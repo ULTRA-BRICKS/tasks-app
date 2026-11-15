@@ -50,8 +50,16 @@ jobs:
         uses: https://github.com/actions/upload-artifact@v3
         with:
           name: source-task-link
-          path: test-results/**/source-task-link.png
+          path: |
+            test-results/**/source-task-link.png
+            test-results/**/signed-notice-*.png
+            test-results/**/signed-notice-provenance.json
           if-no-files-found: error
           retention-days: 7
+      # One matching glob satisfies the upload, so require each browser's source-task-link.png and
+      # a complete signed-notice bundle whose provenance is bound to this commit.
+      - name: Require signed-notice and per-browser source-task-link evidence
+        if: ${{ !cancelled() }}
+        run: bun tests/unit/signed-notice-evidence.mjs check-artifacts test-results "$(git rev-parse HEAD)"
       - run: bun run test:visual
       - run: git diff --exit-code
