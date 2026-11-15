@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { browserHistoryFixture } from '../unit/activity-browser-fixture.mjs';
 import { targetId } from '../../packages/imports/linear-source.mjs';
 import { expectOneLine, lineTexts } from './activity-lines';
+import { login } from './session-fixture';
 
 test('imported history uses source names and readable events on desktop and mobile', async ({
   page,
@@ -9,11 +10,7 @@ test('imported history uses source names and readable events on desktop and mobi
 }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/login');
-  await page.getByLabel('Email', { exact: true }).fill('demo@example.test');
-  await page.getByLabel('Password', { exact: true }).fill('local-demo-password');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByTestId('issue-row').first()).toBeVisible();
+  await login(page);
   const { source, done } = browserHistoryFixture(browserName === 'webkit' ? 'HSW' : 'HSC');
   const headers = { Origin: new URL(page.url()).origin, 'x-tickets-csrf': '1' };
   const create = await page.request.post('/api/v1/imports/linear', {

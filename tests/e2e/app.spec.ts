@@ -1,19 +1,5 @@
-import { test, expect, type Page, type BrowserContext } from '@playwright/test';
-let cookies: Awaited<ReturnType<BrowserContext['cookies']>> | undefined;
-async function login(page: Page) {
-  if (cookies) {
-    await page.context().addCookies(cookies);
-    await page.goto('/issues');
-    await expect(page.getByRole('heading', { name: 'All tasks', exact: true })).toBeVisible();
-    return;
-  }
-  await page.goto('/issues');
-  await page.getByLabel('Email', { exact: true }).fill('demo@example.test');
-  await page.getByLabel('Password', { exact: true }).fill('local-demo-password');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'All tasks', exact: true })).toBeVisible();
-  cookies = await page.context().cookies();
-}
+import { test, expect } from '@playwright/test';
+import { login } from './session-fixture';
 test('create issue, edit Markdown, change status, filter list', async ({ page }, testInfo) => {
   const title = `Browser acceptance test ${testInfo.project.name} ${Date.now()}`;
   await login(page);
