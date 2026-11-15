@@ -96,8 +96,12 @@ test('Slack names and photos show in task rows, previews, pickers, the board, Pe
   await page.keyboard.press('Escape');
   await expect(page.locator('.drag-preview')).toHaveCount(0);
   await page.getByRole('button', { name: 'List view', exact: true }).click();
-  // Activity names the person from the projection; the card shows the Slack photo.
-  await page.locator('.issue-open').first().click();
+  // Activity names the person from the projection; the card shows the Slack photo. A demo task:
+  // a Linear import from an earlier spec may group first, and its creator is the source author.
+  await page
+    .getByRole('button', { name: /^TKT-\d+ / })
+    .first()
+    .click();
   const created = page
     .locator('.activity-section')
     .getByTestId('activity-entry')
