@@ -527,7 +527,7 @@ test('readback corruption rolls back the entire Resource identity handoff', asyn
   const f = fixture(),
     plan = await preview(f);
   const nativeUpdate =
-    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear_attachment' AND external_id=?";
+    'UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider=? AND external_id=?';
   const exec = f.tx.exec;
   const corruptions = [];
   f.tx.exec = async (sql, args) => {
@@ -550,7 +550,14 @@ test('readback corruption rolls back the entire Resource identity handoff', asyn
   expect(corruptions).toEqual([
     {
       changes: 1,
-      args: [f.newSource.id, 'Open task in Tasks-app', workspace, f.native.id, f.oldSource.id],
+      args: [
+        f.newSource.id,
+        'Open task in Tasks-app',
+        workspace,
+        f.native.id,
+        'linear_attachment',
+        f.oldSource.id,
+      ],
       row: { ...f.native, external_id: f.newSource.id, title: 'unexpected' },
     },
   ]);
@@ -575,31 +582,62 @@ function snapshotTables(db) {
     tables.map((table) => [table, db.query('SELECT * FROM ' + table + ' ORDER BY rowid').all()]),
   );
 }
-test('the genuine projected linear_attachment row passes preview and apply with only intended changes', async () => {
-  const f = fixture();
-  expect(f.db.query('SELECT provider FROM external_links').get().provider).toBe(
-    'linear_attachment',
+// Bulk import writes 'linear_attachment'; deployed live sync writes 'linear-attachment'.
+const knownProviders = ['linear_attachment', 'linear-attachment'];
+function useProvider(f, provider) {
+  f.native.provider = provider;
+  f.db.query('UPDATE external_links SET provider=? WHERE id=?').run(provider, f.native.id);
+}
+for (const provider of knownProviders)
+  test(
+    'a genuine ' + provider + ' row passes preview and apply with only intended changes',
+    async () => {
+      const f = fixture();
+      useProvider(f, provider);
+      const before = snapshotTables(f.db);
+      const plan = await preview(f);
+      expect(plan.applied).toBe(false);
+      expect(snapshotTables(f.db)).toEqual(before);
+      f.input.plan_hash = plan.plan_hash;
+      expect((await f.run()).applied).toBe(true);
+      const after = snapshotTables(f.db);
+      expect(after.issues).toEqual(before.issues);
+      expect(after.outbox).toEqual(before.outbox);
+      expect(after.external_links).toEqual([
+        { ...f.native, provider, external_id: f.newSource.id, title: 'Open task in Tasks-app' },
+      ]);
+      expect(after.linear_source_map).toHaveLength(2);
+      expect(after.linear_imports).toHaveLength(2);
+      expect(after.linear_import_records).toHaveLength(2);
+      expect(after.linear_import_records.slice(0, 1)).toEqual(before.linear_import_records);
+    },
   );
-  const before = snapshotTables(f.db);
-  const plan = await preview(f);
-  expect(plan.applied).toBe(false);
-  expect(snapshotTables(f.db)).toEqual(before);
-  f.input.plan_hash = plan.plan_hash;
-  expect((await f.run()).applied).toBe(true);
-  const after = snapshotTables(f.db);
-  expect(after.issues).toEqual(before.issues);
-  expect(after.outbox).toEqual(before.outbox);
-  expect(after.external_links).toEqual([
-    { ...f.native, external_id: f.newSource.id, title: 'Open task in Tasks-app' },
-  ]);
-  expect(after.linear_source_map).toHaveLength(2);
-  expect(after.linear_imports).toHaveLength(2);
-  expect(after.linear_import_records).toHaveLength(2);
-  expect(after.linear_import_records.slice(0, 1)).toEqual(before.linear_import_records);
-});
+for (const provider of knownProviders)
+  test(
+    'vacancy refuses an unmapped replacement row with the other known spelling: ' + provider,
+    async () => {
+      const f = fixture();
+      useProvider(f, provider);
+      const plan = await preview(f);
+      f.put('external_links', {
+        ...f.native,
+        id: uuid(31),
+        provider: knownProviders.find((other) => other !== provider),
+        external_id: f.newSource.id,
+      });
+      const before = snapshotTables(f.db);
+      f.input.plan_hash = plan.plan_hash;
+      await refuses(
+        f.run(),
+        'Replacement Resource already has a different native external-link row',
+      );
+      expect(snapshotTables(f.db)).toEqual(before);
+    },
+  );
 const nonGenuineNative = [
-  ['hyphenated provider', 'provider', 'linear-attachment'],
   ['unrelated provider', 'provider', 'github'],
+  ['spaced provider', 'provider', 'linear attachment'],
+  ['differently cased provider', 'provider', 'Linear_Attachment'],
   ['wrong issue', 'issue_id', uuid(77)],
   ['wrong external_id', 'external_id', uuid(78)],
   ['wrong workspace', 'workspace_id', oldWorkspace],
@@ -623,7 +661,10 @@ for (const [label, field, value] of nonGenuineNative)
       expect(snapshotTables(f.db)).toEqual(before);
     },
   );
-for (const [label, field, value] of nonGenuineNative)
+for (const [label, field, value] of [
+  ...nonGenuineNative,
+  ['other known spelling than the evidence', 'provider', 'linear-attachment'],
+])
   test(
     'refuses a non-genuine stored native row after fresh proof and rolls back: ' + label,
     async () => {
