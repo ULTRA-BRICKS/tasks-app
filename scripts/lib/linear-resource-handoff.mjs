@@ -171,7 +171,7 @@ function validateCanonical(row, published) {
     native.workspace_id === WORKSPACE &&
       UUID.test(native.id) &&
       native.issue_id === parent.id &&
-      native.provider === 'linear-attachment' &&
+      native.provider === 'linear_attachment' &&
       native.external_id === old.id &&
       native.title === old.title,
     'Native external-link identity or presentation does not match the source Resource',
@@ -382,7 +382,7 @@ async function verifyVacancy(tx, row, published) {
   insist(maps.length === 1, 'Replacement source or native Resource target is already claimed');
   same(maps[0], row.sourceMapBefore, published, 'Replacement source or target mapping conflicts');
   const duplicate = await tx.one(
-    "SELECT id FROM external_links WHERE workspace_id=? AND provider='linear-attachment' AND external_id=? LIMIT 1",
+    "SELECT id FROM external_links WHERE workspace_id=? AND provider='linear_attachment' AND external_id=? LIMIT 1",
     [WORKSPACE, row.newSource.id],
   );
   insist(!duplicate, 'Replacement Resource already has a different native external-link row');
@@ -523,7 +523,7 @@ async function insertProvenance(tx, actor, input, result, published) {
 }
 async function persistIdentity(tx, change) {
   const native = await tx.exec(
-    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear-attachment' AND external_id=?",
+    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear_attachment' AND external_id=?",
     [change.newSource.id, RESOURCE_TITLE, WORKSPACE, change.nativeBefore.id, change.oldSource.id],
   );
   insist(Number(native.changes) === 1, 'Native Resource CAS failed');

@@ -121,7 +121,7 @@ function fixture() {
     id: uuid(8),
     workspace_id: workspace,
     issue_id: parent.id,
-    provider: 'linear-attachment',
+    provider: 'linear_attachment',
     external_id: oldSource.id,
     url: newSource.url,
     title: oldSource.title,
@@ -527,7 +527,7 @@ test('readback corruption rolls back the entire Resource identity handoff', asyn
   const f = fixture(),
     plan = await preview(f);
   const nativeUpdate =
-    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear-attachment' AND external_id=?";
+    "UPDATE external_links SET external_id=?,title=? WHERE workspace_id=? AND id=? AND provider='linear_attachment' AND external_id=?";
   const exec = f.tx.exec;
   const corruptions = [];
   f.tx.exec = async (sql, args) => {
@@ -562,6 +562,85 @@ test('readback corruption rolls back the entire Resource identity handoff', asyn
       .source_id,
   ).toBe(f.oldSource.id);
 });
+function snapshotTables(db) {
+  const tables = [
+    'issues',
+    'external_links',
+    'linear_source_map',
+    'linear_imports',
+    'linear_import_records',
+    'outbox',
+  ];
+  return Object.fromEntries(
+    tables.map((table) => [table, db.query('SELECT * FROM ' + table + ' ORDER BY rowid').all()]),
+  );
+}
+test('the genuine projected linear_attachment row passes preview and apply with only intended changes', async () => {
+  const f = fixture();
+  expect(f.db.query('SELECT provider FROM external_links').get().provider).toBe(
+    'linear_attachment',
+  );
+  const before = snapshotTables(f.db);
+  const plan = await preview(f);
+  expect(plan.applied).toBe(false);
+  expect(snapshotTables(f.db)).toEqual(before);
+  f.input.plan_hash = plan.plan_hash;
+  expect((await f.run()).applied).toBe(true);
+  const after = snapshotTables(f.db);
+  expect(after.issues).toEqual(before.issues);
+  expect(after.outbox).toEqual(before.outbox);
+  expect(after.external_links).toEqual([
+    { ...f.native, external_id: f.newSource.id, title: 'Open task in Tasks-app' },
+  ]);
+  expect(after.linear_source_map).toHaveLength(2);
+  expect(after.linear_imports).toHaveLength(2);
+  expect(after.linear_import_records).toHaveLength(2);
+  expect(after.linear_import_records.slice(0, 1)).toEqual(before.linear_import_records);
+});
+const nonGenuineNative = [
+  ['hyphenated provider', 'provider', 'linear-attachment'],
+  ['unrelated provider', 'provider', 'github'],
+  ['wrong issue', 'issue_id', uuid(77)],
+  ['wrong external_id', 'external_id', uuid(78)],
+  ['wrong workspace', 'workspace_id', oldWorkspace],
+];
+for (const [label, field, value] of nonGenuineNative)
+  test(
+    'refuses non-genuine native Resource evidence before provider or database access: ' + label,
+    async () => {
+      const f = fixture();
+      f.input.handoffs[0].nativeBefore = { ...f.native, [field]: value };
+      const before = snapshotTables(f.db);
+      await refuses(
+        f.verify(),
+        'Native external-link identity or presentation does not match the source Resource',
+      );
+      expect(f.providerCalls).toHaveLength(0);
+      await refuses(
+        f.run(),
+        'Native external-link identity or presentation does not match the source Resource',
+      );
+      expect(snapshotTables(f.db)).toEqual(before);
+    },
+  );
+for (const [label, field, value] of nonGenuineNative)
+  test(
+    'refuses a non-genuine stored native row after fresh proof and rolls back: ' + label,
+    async () => {
+      const f = fixture(),
+        plan = await preview(f);
+      f.db.query('UPDATE external_links SET ' + field + '=? WHERE id=?').run(value, f.native.id);
+      const before = snapshotTables(f.db);
+      f.input.plan_hash = plan.plan_hash;
+      await refuses(
+        f.run(),
+        field === 'workspace_id'
+          ? 'A selected Resource authority row disappeared'
+          : 'Native external-link row changed',
+      );
+      expect(snapshotTables(f.db)).toEqual(before);
+    },
+  );
 test('requires admin scope and the exact canonical workspace even with valid provider proof', async () => {
   const f = fixture();
   await f.verify();
