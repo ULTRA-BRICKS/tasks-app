@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test, expect } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { fixture as migratedFixture } from './helpers.mjs';
@@ -828,3 +829,371 @@ test('Resource handoff runs against the migrated database with real foreign-key 
     await native.close();
   }
 });
+
+// Synthetic stand-ins for the immutable 'state' receipts the linear-origin module records after a
+// completed origin-maintenance or origin-assets operation (schema from its outbox writers).
+const largeFiller = 4100000;
+const boundedError = 'Use a bounded reviewed runtime state';
+const ceilingError = 'Linear outbox payloads exceed the reviewed parse ceiling';
+const staleError = 'Resource plan changed after preview';
+const runtimeError = 'Resource handoff changed runtime configuration or outbox';
+const claimedError = 'A Linear job is currently claimed';
+const selectedError = 'Selected Resource has a pending job, intent or conflict';
+const sha = (text) => createHash('sha256').update(text).digest('hex');
+function receiptBody(event, id, planHash, filler) {
+  const result = { actor_id: actor.id, applied: true, appliedAt: stamp, plan_hash: planHash };
+  if (event === 'origin-maintenance') {
+    const changes = [
+      {
+        table: 'comments',
+        id: uuid(40),
+        field: 'body',
+        version: null,
+        before: 'Earlier body',
+        after: filler,
+        rowHash: sha('row'),
+        beforeHash: sha('earlier'),
+        afterHash: sha('later'),
+        primaryRemoved: false,
+        businessBeforeHash: sha('business earlier'),
+        businessAfterHash: sha('business later'),
+        changedTuples: [],
+        businessReplacements: [],
+      },
+    ];
+    return {
+      requestHash: sha('maintenance-request'),
+      authoritySha256: 'a'.repeat(64),
+      runtimeProofSha256: 'b'.repeat(64),
+      mappingDigest: sha('mapping'),
+      beforeRowsHash: sha('before'),
+      afterRowsHash: sha('after'),
+      changes,
+      assetProofs: [{ id: uuid(42), proofHash: sha('proof'), rows: [{ id: uuid(41) }] }],
+      result: {
+        ...result,
+        changes,
+        mapping_digest: sha('mapping'),
+        recordsChanged: 1,
+        recordsChecked: 2,
+      },
+    };
+  }
+  const files = [
+    {
+      id: uuid(41),
+      sourceAssetId: uuid(41),
+      sourceIssueId: uuid(43),
+      sourceOwnerId: uuid(44),
+      sourceOwnerEmail: 'owner@example.test',
+      canonicalOwnerId: actor.id,
+      targetIssueId: uuid(3),
+      filename: 'synthetic-' + filler + '.bin',
+      mime: 'application/octet-stream',
+      bytes: 3,
+      sha256: sha('file'),
+      createdAt: stamp,
+      objectKey: workspace + '/origin-restored/' + uuid(41) + '/' + sha('file'),
+    },
+  ];
+  return {
+    requestHash: sha('assets-request'),
+    source_workspace_id: organization,
+    source_native_workspace_id: oldWorkspace,
+    authoritySha256: 'a'.repeat(64),
+    runtimeProofSha256: 'b'.repeat(64),
+    files,
+    afterGraphHash: sha('graph'),
+    result: { ...result, files, receipt_id: id, source_workspace_id: organization },
+  };
+}
+function receipt(
+  event,
+  fillerLength,
+  { seed = event, fill = 'r', status = 'state', shape = (body) => body, encode = canonical } = {},
+) {
+  const planHash = sha(seed);
+  const id = targetId(workspace, organization, event, planHash);
+  const body = shape(receiptBody(event, id, planHash, fill.repeat(fillerLength)));
+  return { id, workspace_id: workspace, provider: 'linear', event, status, payload: encode(body) };
+}
+function putReceipts(f, sizes = { 'origin-maintenance': largeFiller, 'origin-assets': 6400 }) {
+  const rows = Object.entries(sizes).map(([event, size]) => receipt(event, size));
+  for (const row of rows) f.put('outbox', row);
+  return rows;
+}
+// Byte-exact outbox comparison without multi-megabyte assertion diffs.
+function outboxFingerprint(db) {
+  return db
+    .query('SELECT * FROM outbox ORDER BY id')
+    .all()
+    .map((row) => ({ ...row, payload: sha(row.payload), bytes: Buffer.byteLength(row.payload) }));
+}
+function expectNotApplied(f) {
+  expect(f.db.query('SELECT COUNT(*) AS n FROM linear_imports').get().n).toBe(1);
+  expect(f.db.query('SELECT * FROM external_links').all()).toEqual([f.native]);
+}
+function mutateReceipt(f, row, mutation, size) {
+  const update = (sql, ...args) => f.db.query(sql).run(...args);
+  if (mutation === 'content')
+    update(
+      'UPDATE outbox SET payload=? WHERE id=?',
+      receipt(row.event, size, { fill: 's' }).payload,
+      row.id,
+    );
+  if (mutation === 'identity') {
+    update('DELETE FROM outbox WHERE id=?', row.id);
+    f.put('outbox', receipt(row.event, size, { seed: 'another completed plan' }));
+  }
+  if (mutation === 'whitespace')
+    update('UPDATE outbox SET payload=? WHERE id=?', row.payload.replace('{"', '{ "'), row.id);
+  if (mutation === 'event') update("UPDATE outbox SET event='origin-assets' WHERE id=?", row.id);
+  if (mutation === 'status') update("UPDATE outbox SET status='done' WHERE id=?", row.id);
+}
+for (const [label, sizes] of [
+  ['both receipt kinds', { 'origin-maintenance': largeFiller, 'origin-assets': 6400 }],
+  ['an oversized origin-assets receipt', { 'origin-assets': largeFiller }],
+  ['two oversized receipts', { 'origin-maintenance': largeFiller, 'origin-assets': largeFiller }],
+])
+  test('completed immutable origin receipts do not block Resource handoff: ' + label, async () => {
+    const f = fixture();
+    putReceipts(f, sizes);
+    const before = outboxFingerprint(f.db);
+    const rows = f.db.query('SELECT id,event,status,payload FROM outbox ORDER BY id').all();
+    expect(canonical(rows).length).toBeGreaterThan(4000000);
+    const plan = await preview(f);
+    expect(plan.applied).toBe(false);
+    f.input.plan_hash = plan.plan_hash;
+    expect((await f.run()).applied).toBe(true);
+    expect(outboxFingerprint(f.db)).toEqual(before);
+    expect(
+      f.db.query('SELECT external_id FROM external_links WHERE id=?').get(f.native.id).external_id,
+    ).toBe(f.newSource.id);
+  });
+for (const size of [largeFiller, 64])
+  for (const [mutation, largeMessage] of [
+    ['content', staleError],
+    ['identity', staleError],
+    ['whitespace', boundedError],
+    ['event', boundedError],
+    ['status', boundedError],
+  ])
+    test(
+      'a ' + size + '-character receipt ' + mutation + ' change after preview refuses the plan',
+      async () => {
+        const f = fixture();
+        const [maintenance] = putReceipts(f, { 'origin-maintenance': size, 'origin-assets': 64 });
+        const plan = await preview(f);
+        mutateReceipt(f, maintenance, mutation, size);
+        f.input.plan_hash = plan.plan_hash;
+        const message = size === largeFiller ? largeMessage : staleError;
+        await refuses(f.run(), message);
+        expectNotApplied(f);
+        if (message !== staleError) return;
+        delete f.input.plan_hash;
+        expect((await f.run()).plan_hash).not.toBe(plan.plan_hash);
+      },
+    );
+for (const [mutation, message] of [
+  ['content', runtimeError],
+  ['identity', runtimeError],
+  ['whitespace', boundedError],
+  ['status', boundedError],
+])
+  test(
+    'a receipt changed during apply fails runtime readback and rolls back: ' + mutation,
+    async () => {
+      const f = fixture();
+      const [maintenance] = putReceipts(f);
+      const before = outboxFingerprint(f.db);
+      const plan = await preview(f);
+      const exec = f.tx.exec;
+      let mutated = false;
+      f.tx.exec = async (sql, args) => {
+        const result = await exec(sql, args);
+        if (mutated || !sql.startsWith('UPDATE external_links')) return result;
+        // Bun counts trigger writes; preserve the actual UPDATE result first.
+        const captured = { ...result, changes: result.changes };
+        mutateReceipt(f, maintenance, mutation, largeFiller);
+        mutated = true;
+        return captured;
+      };
+      f.input.plan_hash = plan.plan_hash;
+      await refuses(f.run(), message);
+      expect(mutated).toBe(true);
+      expect(outboxFingerprint(f.db)).toEqual(before);
+      expectNotApplied(f);
+    },
+  );
+const M = 'origin-maintenance';
+const A = 'origin-assets';
+const unprovenReceipts = {
+  'unknown event': () => ({ ...receipt(M, largeFiller), event: 'origin-other' }),
+  'pending status': () => receipt(M, largeFiller, { status: 'pending' }),
+  'other terminal status': () => receipt(A, largeFiller, { status: 'done' }),
+  'non-canonical encoding': () =>
+    receipt(M, largeFiller, { encode: (body) => JSON.stringify(body, null, 1) }),
+  'unbound receipt id': () => ({ ...receipt(M, largeFiller), id: uuid(60) }),
+};
+test('an oversized receipt whose text is lossy in UTF-8 keeps the runtime bound', async () => {
+  const { id, event, status, payload } = receipt(M, largeFiller);
+  // SQLite cannot store a lone surrogate, so serve the driver row directly. Both receipt copies
+  // change, so only the text encoding separates it from the accepted control.
+  const serve = (text) => {
+    const f = fixture();
+    const row = { id, event, status, payload: payload.replaceAll('Earlier body', text) };
+    const all = f.tx.all;
+    f.tx.all = async (sql, args) => (sql.includes('FROM outbox') ? [row] : all(sql, args));
+    return f;
+  };
+  expect((await preview(serve('Xarlier body'))).applied).toBe(false);
+  const f = serve('\ud800arlier body');
+  await refuses(preview(f), boundedError);
+  expectNotApplied(f);
+});
+// Writer-like keys, proofs, ID and encoding with contents the receipt writers never produce.
+const withChanges = (body, changes) => ({ ...body, changes, result: { ...body.result, changes } });
+const withFiles = (body, files) => ({ ...body, files, result: { ...body.result, files } });
+const withResult = (body, fields) => ({ ...body, result: { ...body.result, ...fields } });
+const malformedReceipts = {
+  'array payload': [M, (body) => [body]],
+  'extra key': [M, (body) => ({ ...body, note: 'x' })],
+  'missing key': [A, ({ afterGraphHash: _omitted, ...body }) => body],
+  intent: [M, (body) => ({ ...body, intent: { phase: 'writing' } })],
+  conflicts: [A, (body) => ({ ...body, conflicts: { title: 1 } })],
+  collection: [M, (body) => ({ ...body, collection: 'issues' })],
+  'non-hash proof': [A, (body) => ({ ...body, requestHash: 'pending' })],
+  'foreign source workspace': [A, (body) => ({ ...body, source_workspace_id: oldWorkspace })],
+  'non-UUID native source': [A, (body) => ({ ...body, source_native_workspace_id: 'everywhere' })],
+  'string changes and null asset proofs': [
+    M,
+    (body) => ({ ...withChanges(body, 'x'.repeat(largeFiller)), assetProofs: null }),
+  ],
+  'string files': [A, (body) => withFiles(body, 'x'.repeat(largeFiller))],
+  'non-object change': [M, (body) => withChanges(body, [body.changes[0].after])],
+  'change with an extra field': [M, (body) => withChanges(body, [{ ...body.changes[0], x: 1 }])],
+  'change without earlier text': [
+    M,
+    (body) => withChanges(body, [{ ...body.changes[0], before: 1 }]),
+  ],
+  'non-object asset proof': [M, (body) => ({ ...body, assetProofs: [null] })],
+  'asset proof with string rows': [
+    M,
+    (body) => ({ ...body, assetProofs: [{ ...body.assetProofs[0], rows: 'x' }] }),
+  ],
+  'file with an extra field': [A, (body) => withFiles(body, [{ ...body.files[0], x: 1 }])],
+  'non-object file': [A, (body) => withFiles(body, [body.files[0].filename])],
+  'result with an extra field': [M, (body) => withResult(body, { collection: 'attachments' })],
+  'incomplete result': [M, (body) => withResult(body, { applied: false })],
+  'foreign receipt id': [A, (body) => withResult(body, { receipt_id: uuid(61) })],
+  'result changes differ': [M, (body) => withResult(body, { changes: [] })],
+  'result files differ': [A, (body) => withResult(body, { files: [] })],
+  'miscounted changes': [M, (body) => withResult(body, { recordsChanged: 2 })],
+  'fewer records checked': [M, (body) => withResult(body, { recordsChecked: 0 })],
+  'mismatched mapping digest': [M, (body) => withResult(body, { mapping_digest: sha('other') })],
+  'invalid completion time': [A, (body) => withResult(body, { appliedAt: 'soon' })],
+  'non-string actor': [M, (body) => withResult(body, { actor_id: 7 })],
+  'result from another source': [A, (body) => withResult(body, { source_workspace_id: M })],
+};
+for (const [label, [event, shape]] of Object.entries(malformedReceipts))
+  test('an oversized malformed receipt keeps the runtime bound: ' + label, async () => {
+    const f = fixture();
+    f.put('outbox', receipt(event, largeFiller, { shape }));
+    await refuses(preview(f), boundedError);
+    expectNotApplied(f);
+  });
+for (const [label, row] of Object.entries(unprovenReceipts))
+  test('an oversized unproven receipt keeps the runtime bound: ' + label, async () => {
+    const f = fixture();
+    f.put('outbox', row());
+    await refuses(preview(f), boundedError);
+    expectNotApplied(f);
+  });
+for (const size of [largeFiller, 64])
+  test('a malformed ' + size + '-character receipt payload is refused', async () => {
+    const f = fixture();
+    f.put(
+      'outbox',
+      receipt('origin-maintenance', size, { encode: (body) => canonical(body).slice(0, -1) }),
+    );
+    await assert.rejects(preview(f));
+    expectNotApplied(f);
+  });
+const guards = {
+  'claimed job': () => [
+    { event: 'entity-state', status: 'processing', payload: canonical({ collection: 'issues' }) },
+    claimedError,
+  ],
+  'claimed receipt-shaped job': () => [
+    receipt('origin-assets', 64, { seed: 'claimed', status: 'processing' }),
+    claimedError,
+  ],
+  'selected pending job': (f) => [
+    {
+      event: 'entity-state',
+      status: 'pending',
+      payload: canonical({ collection: 'attachments', sourceId: f.newSource.id }),
+    },
+    selectedError,
+  ],
+  'selected conflict': (f) => [
+    {
+      event: 'entity-state',
+      status: 'state',
+      payload: canonical({ collection: 'attachments', targetId: f.native.id, conflicts: { a: 1 } }),
+    },
+    selectedError,
+  ],
+  'selected intent on a receipt event': (f) => [
+    {
+      event: 'origin-maintenance',
+      status: 'state',
+      payload: canonical({
+        collection: 'attachments',
+        sourceId: f.oldSource.id,
+        intent: { phase: 'writing' },
+      }),
+    },
+    selectedError,
+  ],
+};
+for (const withReceipts of [false, true])
+  for (const stage of ['preview', 'apply'])
+    for (const [label, guard] of Object.entries(guards))
+      test(
+        'runtime guard refuses at ' +
+          stage +
+          (withReceipts ? ' beside completed receipts: ' : ': ') +
+          label,
+        async () => {
+          const f = fixture();
+          if (withReceipts) putReceipts(f);
+          const [row, message] = guard(f);
+          const put = () =>
+            f.put('outbox', { id: uuid(70), workspace_id: workspace, provider: 'linear', ...row });
+          if (stage === 'preview') {
+            put();
+            await refuses(preview(f), message);
+          } else {
+            const plan = await preview(f);
+            put();
+            f.input.plan_hash = plan.plan_hash;
+            await refuses(f.run(), message);
+          }
+          expectNotApplied(f);
+        },
+      );
+const unparseable = () => ({ ...receipt(M, 0), status: 'done', payload: 'x'.repeat(35000000) });
+for (const [label, rows] of [
+  [
+    'many completed receipts',
+    () => Array.from({ length: 5 }, (_, n) => receipt(M, largeFiller, { seed: 'ceiling ' + n })),
+  ],
+  ['one unparseable payload', () => [unparseable()]],
+])
+  test('refuses outbox payloads beyond the raw parse ceiling: ' + label, async () => {
+    const f = fixture();
+    for (const row of rows()) f.put('outbox', row);
+    await refuses(preview(f), ceilingError);
+    expectNotApplied(f);
+  });

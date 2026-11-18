@@ -8,6 +8,7 @@ import {
   PROVIDER_VIEWER,
   RESOURCE_BATCH_LIMIT,
   assertProviderPrincipal,
+  hash,
 } from './selected-import-common.mjs';
 
 const OLD_ORIGIN = 'https://tasks-ultrabricks.vercel.app';
@@ -33,6 +34,71 @@ const requestFields = new Set([
 ]);
 const rawMapFields =
   'collection,import_id,payload_hash,source_id,source_workspace_id,target_id,workspace_id';
+// Caps parse memory for the whole outbox read; ~8x the largest completed receipt seen (4.16 MB).
+const OUTBOX_PARSE_LIMIT = 32 * 1024 * 1024;
+// Immutable 'state' receipts the deployed origin-maintenance release writes after a completed
+// operation: packages/server/modules/linear-origin/service.mjs persistOriginChanges and
+// asset-plan.mjs recordAssetReceipt (branch fix/UB-132-test-fixture-20261114, not in this tree).
+// Every container and result field is checked so only writer-shaped receipts are fingerprinted.
+const changeFields =
+  'after,afterHash,before,beforeHash,businessAfterHash,businessBeforeHash,businessReplacements,changedTuples,field,id,primaryRemoved,rowHash,table,version';
+const fileFields =
+  'bytes,canonicalOwnerId,createdAt,filename,id,mime,objectKey,sha256,sourceAssetId,sourceIssueId,sourceOwnerEmail,sourceOwnerId,targetIssueId';
+const COMPLETED_RECEIPTS = new Map([
+  [
+    'origin-maintenance',
+    {
+      keys: 'afterRowsHash,assetProofs,authoritySha256,beforeRowsHash,changes,mappingDigest,requestHash,result,runtimeProofSha256',
+      result:
+        'actor_id,applied,appliedAt,changes,mapping_digest,plan_hash,recordsChanged,recordsChecked',
+      hashes: [
+        'afterRowsHash',
+        'authoritySha256',
+        'beforeRowsHash',
+        'mappingDigest',
+        'requestHash',
+        'runtimeProofSha256',
+      ],
+      contents: ({ changes, assetProofs, mappingDigest, result }, published) =>
+        listOf(
+          changes,
+          (change) =>
+            keyed(change, changeFields) &&
+            ['table', 'id', 'field', 'before', 'after'].every(
+              (key) => typeof change[key] === 'string',
+            ),
+        ) &&
+        listOf(
+          assetProofs,
+          (proof) =>
+            keyed(proof, 'id,proofHash,rows') &&
+            hex(proof.proofHash) &&
+            listOf(proof.rows, plainObject),
+        ) &&
+        result.mapping_digest === mappingDigest &&
+        result.recordsChanged === changes.length &&
+        Number.isSafeInteger(result.recordsChecked) &&
+        result.recordsChecked >= changes.length &&
+        published.digest(result.changes) === published.digest(changes),
+    },
+  ],
+  [
+    'origin-assets',
+    {
+      keys: 'afterGraphHash,authoritySha256,files,requestHash,result,runtimeProofSha256,source_native_workspace_id,source_workspace_id',
+      result: 'actor_id,applied,appliedAt,files,plan_hash,receipt_id,source_workspace_id',
+      hashes: ['afterGraphHash', 'authoritySha256', 'requestHash', 'runtimeProofSha256'],
+      contents: (payload, published, id) =>
+        listOf(payload.files, (file) => keyed(file, fileFields)) &&
+        typeof payload.source_native_workspace_id === 'string' &&
+        UUID.test(payload.source_native_workspace_id) &&
+        payload.source_workspace_id === ORGANIZATION &&
+        payload.result.source_workspace_id === ORGANIZATION &&
+        payload.result.receipt_id === id &&
+        published.digest(payload.result.files) === published.digest(payload.files),
+    },
+  ],
+]);
 
 function same(actual, expected, published, message) {
   insist(published.digest(actual) === published.digest(expected), message);
@@ -42,6 +108,38 @@ function requestHash(input, published) {
 }
 function validTime(value) {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+function plainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function keyed(value, keys) {
+  return plainObject(value) && Object.keys(value).sort().join(',') === keys;
+}
+function listOf(value, check) {
+  return Array.isArray(value) && value.every(check);
+}
+function hex(value) {
+  return typeof value === 'string' && HASH.test(value);
+}
+function completedReceipt(job, payload, published) {
+  const schema = COMPLETED_RECEIPTS.get(job.event);
+  if (!schema || job.status !== 'state' || !keyed(payload, schema.keys)) return false;
+  const { result } = payload;
+  return (
+    keyed(result, schema.result) &&
+    schema.hashes.every((key) => hex(payload[key])) &&
+    result.applied === true &&
+    hex(result.plan_hash) &&
+    typeof result.actor_id === 'string' &&
+    validTime(result.appliedAt) &&
+    // The writer derives the receipt ID from its own completed plan.
+    job.id === published.targetId(WORKSPACE, ORGANIZATION, job.event, result.plan_hash) &&
+    schema.contents(payload, published, job.id) &&
+    // Only the writer's exact canonical text may be pinned by its UTF-8 digest; canonical output
+    // escapes lone surrogates, so equality also rules out text whose UTF-8 encoding is lossy.
+    typeof job.payload === 'string' &&
+    job.payload === published.canonical(payload)
+  );
 }
 function resourceShape(record) {
   insist(
@@ -326,18 +424,19 @@ async function runtimeFrame(tx, actor, input, published) {
     !config || (!config.enabled && JSON.parse(config.config).enabled !== true),
     'Canonical Linear writer must be disabled',
   );
-  const outbox = await tx.all(
+  const rows = await tx.all(
     "SELECT id,event,status,payload FROM outbox WHERE workspace_id=? AND provider='linear' ORDER BY id LIMIT 10001",
     [WORKSPACE],
   );
+  insist(rows.length <= 10000, 'Use a bounded reviewed runtime state');
   insist(
-    outbox.length <= 10000 && published.canonical(outbox).length <= 4000000,
-    'Use a bounded reviewed runtime state',
+    rows.reduce((total, job) => total + Buffer.byteLength(job.payload), 0) <= OUTBOX_PARSE_LIMIT,
+    'Linear outbox payloads exceed the reviewed parse ceiling',
   );
   const ids = new Set(
     input.handoffs.flatMap((row) => [row.oldSource.id, row.newSource.id, row.nativeBefore.id]),
   );
-  for (const job of outbox) {
+  const outbox = rows.map((job) => {
     insist(job.status !== 'processing', 'A Linear job is currently claimed');
     const payload = JSON.parse(job.payload);
     const selected =
@@ -350,7 +449,18 @@ async function runtimeFrame(tx, actor, input, published) {
           !['pending', 'processing'].includes(job.status),
         'Selected Resource has a pending job, intent or conflict',
       );
-  }
+    // A completed receipt is an immutable multi-megabyte proof: its digest still pins every byte
+    // in planHash and readback without spending the bounded runtime frame on its contents.
+    if (!completedReceipt(job, payload, published)) return job;
+    return {
+      id: job.id,
+      event: job.event,
+      status: job.status,
+      payload_sha256: hash(job.payload),
+      payload_bytes: Buffer.byteLength(job.payload),
+    };
+  });
+  insist(published.canonical(outbox).length <= 4000000, 'Use a bounded reviewed runtime state');
   return { config, outbox, membership };
 }
 async function mapRow(tx, collection, sourceId) {
