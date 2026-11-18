@@ -950,11 +950,11 @@ function mutateReceipt(f, row, mutation, size) {
   if (mutation === 'event') update("UPDATE outbox SET event='origin-assets' WHERE id=?", row.id);
   if (mutation === 'status') update("UPDATE outbox SET status='done' WHERE id=?", row.id);
 }
-for (const [label, sizes] of [
-  ['both receipt kinds', { 'origin-maintenance': largeFiller, 'origin-assets': 6400 }],
-  ['an oversized origin-assets receipt', { 'origin-assets': largeFiller }],
-  ['two oversized receipts', { 'origin-maintenance': largeFiller, 'origin-assets': largeFiller }],
-])
+for (const [label, sizes] of Object.entries({
+  'both receipt kinds': { 'origin-maintenance': largeFiller, 'origin-assets': 6400 },
+  'an oversized origin-assets receipt': { 'origin-assets': largeFiller },
+  'two oversized receipts': { 'origin-maintenance': largeFiller, 'origin-assets': largeFiller },
+}))
   test('completed immutable origin receipts do not block Resource handoff: ' + label, async () => {
     const f = fixture();
     putReceipts(f, sizes);
