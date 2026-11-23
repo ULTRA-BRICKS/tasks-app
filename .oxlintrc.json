@@ -5,7 +5,7 @@
     "correctness": "error"
   },
   "ignorePatterns": [
-    "dist/**",
+    "**/dist/**",
     "storybook-static/**",
     "vendor/**",
     "node_modules/**",

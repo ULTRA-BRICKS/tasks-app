@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 import { resolveDevelopment } from './packages/config/development.mjs';
+import { fixedStateBackend } from './scripts/fixed-state-backend.mjs';
 const config = resolveDevelopment({ ...loadEnv('development', process.cwd(), ''), ...process.env });
 const proxy: ProxyOptions = {
   target: config.apiTarget,
@@ -22,7 +23,7 @@ const proxy: ProxyOptions = {
   },
 };
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [fixedStateBackend(), react(), tailwindcss()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

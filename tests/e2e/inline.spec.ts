@@ -569,3 +569,54 @@ test('older project acknowledgement cannot overwrite a refetched newer server ve
   );
   expect(final.description).toBe('Remote body must survive');
 });
+
+for (const kind of ['projects', 'cycles'] as const) {
+  test(`a late ${kind} creation cannot navigate an editor that has already left`, async ({ page }, info) => {
+    await login(page);
+    const name = `Revoked ${kind} creation ${info.project.name} ${Date.now()}`;
+    await page.goto('/' + kind + '/new');
+    await page.getByRole('textbox', { name: 'Title', exact: true }).fill(name);
+    if (kind === 'cycles') {
+      for (const [label, value] of [['Start date', '2026-10-26'], ['End date', '2026-11-02']]) {
+        await page.getByRole('button', { name: label, exact: true }).click();
+        await page.getByLabel(label + ' value', { exact: true }).fill(value);
+        await page.getByRole('button', { name: 'Apply', exact: true }).click();
+      }
+    }
+    let release!: () => void;
+    let received!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const dispatched = new Promise<void>((resolve) => { received = resolve; });
+    await page.route('**/api/v1/' + kind, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      received();
+      await held;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.getByRole('button', {
+        name: 'Create ' + (kind === 'projects' ? 'project' : 'cycle'), exact: true,
+      }).click();
+      await dispatched;
+      await page.getByRole('button', { name: 'Back to ' + kind, exact: true }).click();
+      await expect(page).toHaveURL(new RegExp('/' + kind + '$'));
+      const settled = page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/' + kind) && response.request().method() === 'POST',
+      );
+      release();
+      await settled;
+      // Observe the completed response and its React publication, not only the click.
+      await page.evaluate(() => new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ));
+      expect(new URL(page.url()).pathname).toBe('/' + kind);
+      const rows = await (await page.request.get('/api/v1/' + kind)).json();
+      expect(rows.filter((row: { name: string }) => row.name === name)).toHaveLength(1);
+    } finally {
+      release();
+      await page.unroute('**/api/v1/' + kind);
+    }
+  });
+}

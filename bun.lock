@@ -22,12 +22,14 @@
         "@tiptap/react": "3.30.3",
         "@tiptap/starter-kit": "3.30.3",
         "@ultrabricks/state-lib": "file:packages/state-lib",
+        "@ultrabricks/state-toolkit-async": "file:packages/state-toolkit",
         "@vercel/blob": "^2.8.0",
         "@vercel/functions": "^2.0.0",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
         "graphql": "16.11.0",
         "lucide-react": "^0.468.0",
+        "marked": "^17.0.6",
         "pg": "^8.16.0",
         "react": "^19.2.0",
         "react-dom": "^19.2.0",
@@ -60,6 +62,9 @@
         "vitest": "4.1.10",
       },
     },
+  },
+  "overrides": {
+    "@ultrabricks/state-lib": "file:packages/state-lib",
   },
   "packages": {
     "@adobe/css-tools": ["@adobe/css-tools@4.5.0", "", {}, "sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q=="],
@@ -625,6 +630,8 @@
     "@types/use-sync-external-store": ["@types/use-sync-external-store@0.0.6", "", {}, "sha512-zFDAD+tlpf2r4asuHEj0XH6pY6i0g5NeAHPn+15wk3BV6JA69eERFXC1gyGThDkVa1zCyKr5jox1+2LbV/AMLg=="],
 
     "@ultrabricks/state-lib": ["@ultrabricks/state-lib@file:packages/state-lib", {}],
+
+    "@ultrabricks/state-toolkit-async": ["@ultrabricks/state-toolkit-async@file:packages/state-toolkit", { "peerDependencies": { "@ultrabricks/state-lib": "0.1.0-pilot.3" } }],
 
     "@ungap/structured-clone": ["@ungap/structured-clone@1.4.0", "", {}, "sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ=="],
 

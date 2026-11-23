@@ -1,26 +1,27 @@
 {
   "package": "@ultrabricks/state-lib",
-  "version": "0.1.0-pilot.1",
+  "version": "0.1.0-pilot.3",
   "sourceRepository": "hyperide/hyper-saas",
-  "sourceBase": "5f2790d8f0ee88c9b303a506b4a766e1d2c4f420",
-  "sourceIsUncommittedCandidate": true,
+  "sourceBase": "7fbba5c10e04e47a39a2a6cbbff314596ba5af29",
+  "sourceIsUncommittedCandidate": false,
   "sourceFiles": {
-    "package.json": "b124416bfa436e472c6f921e3ba3f924ae7b87e170c93f4abe5643e622d3ca8d",
-    "src/index.ts": "c66d347a1d4ffcd9f7f8ef9eb7c5c5175962c43b3c83686a44981121fb5cd0db",
-    "src/core.ts": "52c63aaaa59353d42bf7d295c3cdcbaebb7a3c67587a72c618bfc30ac000b82b",
+    "package.json": "50336a4b9859c31adf198509bc2ef7b202828ecc9d695e26aebc8be2c4fab5a6",
+    "src/index.ts": "46f35b9b1fe6167f42eb17906fe8637b20080f2bb3462c318b6d9e7272501eeb",
+    "src/core.ts": "42adffe4b3b91c0026acb83ec1af4b2904c7abfb9017cc9ce3af10eac10d0241",
     "src/latest-task.ts": "026f458af5faf9f66877af08b0220791d3b55b7ebb11c84d91170c5b0d00ac7b",
     "src/external-store.ts": "b7455c5b6b6cc2312ec75765d2c7f356198033d98b28ccee6daddbfcbad87e57",
-    "tsconfig.build.json": "aae9d2739688b029b939309290383f010b63c642aebcaf73dd046dfb8f0ffb70"
+    "tsconfig.build.json": "aae9d2739688b029b939309290383f010b63c642aebcaf73dd046dfb8f0ffb70",
+    "tools/export-pilot.mjs": "fca397864cf52d9a01d49535a07d3372f56f2cede52d70b0e906dc08cc8779cf"
   },
   "builtFiles": {
-    "dist/core.d.ts": "950fe95e889836db830bcd41ed7bd8e93b3c9ba8c99c4f5e80b60d3856c67101",
-    "dist/core.js": "786b3ca1d1f17667409f71588adcfe3c571aa42c7c014fc6a18ed17b89b69fe0",
+    "dist/core.d.ts": "e735bac8609fbd26f937456daf608231c0f8caccb8c288c8efe94d740d12d042",
+    "dist/core.js": "c48513a1323c4093917d4e4bba22f94eb1c2829638fbe6a20c9a4fb9a8f1effc",
     "dist/external-store.d.ts": "cd2e6541f07b66627c8191d529289c44321b00874e12ab9569b60fca3e65eafd",
     "dist/external-store.js": "7742fb0b3007b2506c28c49e219a3268a9a9a62c50cb651ff0b90fd6f868ee48",
-    "dist/index.d.ts": "c66d347a1d4ffcd9f7f8ef9eb7c5c5175962c43b3c83686a44981121fb5cd0db",
-    "dist/index.js": "fb30c11aaffdab27822d2fca100accc352fabd7218548d8a553af1e50631bb11",
+    "dist/index.d.ts": "46f35b9b1fe6167f42eb17906fe8637b20080f2bb3462c318b6d9e7272501eeb",
+    "dist/index.js": "03052ef27a9bfc861d2f6f4ca7257972a2cc60c7c422e27a7c6a6037941edc75",
     "dist/latest-task.d.ts": "36cd64be0517c16c99348e6897c5673275046b9ff1df40ff2e82207c961d2115",
     "dist/latest-task.js": "08689b0a444ce16329df0e41ea94288faada6921570b04d2aca7977f896a4167"
   },
-  "scope": "Synchronous TS runtime, latest-result task and framework-neutral snapshot adapters. No normalized structural-store, distributed undo, query cache, FSM or Wasm equivalence claim."
+  "scope": "Pilot synchronous runtime, latest-result task and external-store selectors; no stable v1, normalized-store or Wasm equivalence claim."
 }

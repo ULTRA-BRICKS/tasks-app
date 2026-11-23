@@ -1,0 +1,3 @@
+# Keep the source-pinned runtime in consumer Git checkouts.
+!dist/
+!dist/**

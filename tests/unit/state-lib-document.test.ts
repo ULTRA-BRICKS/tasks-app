@@ -117,7 +117,7 @@ test('storage failures are observable without discarding in-memory edits', () =>
     storage: {
       getItem: () => null,
       setItem: () => {
-        throw Error('quota');
+        throw new DOMException('quota', 'QuotaExceededError');
       },
       removeItem: () => {},
     },
