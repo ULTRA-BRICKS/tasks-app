@@ -15,6 +15,10 @@ import { createUiRegistry, type UiRegistry } from './ui-registry';
 
 const Context = createContext<UiRegistry | null>(null);
 const baseline = import.meta.env.VITE_STATE_BACKEND === 'baseline';
+/** Optional borrowing point for account-owned projections under the application owner. */
+export function useUiRuntime() {
+  return useContext(Context)?.runtime;
+}
 function OwnedProvider({ children, registry }: { children: ReactNode; registry?: UiRegistry }) {
   const [created] = useState(() => registry ?? createUiRegistry());
   const root = registry ?? created;

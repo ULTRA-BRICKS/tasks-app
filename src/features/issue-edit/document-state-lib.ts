@@ -5,24 +5,8 @@ import { createDocumentController } from './document-controller';
 import { mergeVersioned } from '@/shared/lib/versioned';
 import { ApiError, errorMessage } from '@/shared/api/client';
 import type { ServerDocument } from '@/shared/lib/draft';
-function storagePort() {
-  if (typeof window === 'undefined') return undefined;
-  try {
-    return window.sessionStorage;
-  } catch (failure) {
-    return {
-      getItem: () => {
-        throw failure;
-      },
-      setItem: () => {
-        throw failure;
-      },
-      removeItem: () => {
-        throw failure;
-      },
-    };
-  }
-}
+import { sessionStoragePort } from '@/shared/lib/state/storage';
+import { useUiRuntime } from '@/shared/lib/state';
 function conflictFrom(failure: unknown): ServerDocument | undefined {
   if (!(failure instanceof ApiError)) return undefined;
   const current: unknown = failure.details?.current;
@@ -44,13 +28,15 @@ function conflictFrom(failure: unknown): ServerDocument | undefined {
 }
 export function useInlineDocument(issue: IssueDetail, storageKey: string) {
   const { mutateAsync } = useIssueUpdate();
+  const runtime = useUiRuntime();
   // The caller keys the editor by account/workspace/issue, so ownership changes
   // remount this initializer rather than mutating refs during React rendering.
   const [controller] = useState(() =>
     createDocumentController({
+      ...(runtime ? { runtime } : {}),
       initial: issue,
       storageKey,
-      storage: storagePort(),
+      storage: sessionStoragePort(),
       conflictFrom,
       describeError: errorMessage,
       save: async (sent, latest) => {

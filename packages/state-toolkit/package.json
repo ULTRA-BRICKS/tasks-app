@@ -1,0 +1,49 @@
+{
+  "name": "@ultrabricks/state-toolkit-async",
+  "version": "0.0.0-pilot.0",
+  "private": true,
+  "description": "Unpublished pre-release of the framework-neutral async-resource contract (HYP-1507). Universal toolkit, not internal-only; private:true is a temporary no-npm-publish guard for this unfinished pre-release. Not a stable API.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./editable-document": {
+      "types": "./dist/editable-document.d.ts",
+      "import": "./dist/editable-document.js",
+      "default": "./dist/editable-document.js"
+    },
+    "./draft-persistence": {
+      "types": "./dist/draft-persistence.d.ts",
+      "import": "./dist/draft-persistence.js",
+      "default": "./dist/draft-persistence.js"
+    },
+    "./draft-version": {
+      "types": "./dist/draft-version.d.ts",
+      "import": "./dist/draft-version.js",
+      "default": "./dist/draft-version.js"
+    },
+    "./draft-receipt": {
+      "types": "./dist/draft-receipt.d.ts",
+      "import": "./dist/draft-receipt.js",
+      "default": "./dist/draft-receipt.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    }
+  },
+  "peerDependencies": {
+    "@ultrabricks/state-lib": "0.1.0-pilot.1"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "DRAFT-PERSISTENCE.md",
+    "PROVENANCE.json"
+  ]
+}
