@@ -1,0 +1,464 @@
+diff --git a/docs/COMMENT-IDENTITY-REPAIR.md b/docs/COMMENT-IDENTITY-REPAIR.md
+index 241c277..d115a70 100644
+--- a/docs/COMMENT-IDENTITY-REPAIR.md
++++ b/docs/COMMENT-IDENTITY-REPAIR.md
+@@ -26,9 +26,11 @@ Preview is read-only and returns a `plan_hash`, proven `pairs`, unresolved `ambi
+ 
+ ## Explicit audited apply
+ 
+-After the operator approves the exact preview, repeat the same arguments with `--apply-plan EXACT_PLAN_HASH`. Apply runs transactionally (serializable on PostgreSQL), rechecks the evidence, retains the canonical comment, and archives the removed legacy row and its current version together with provenance and historical references in the completed `linear_imports` receipt. Existing audit/outbox/source-map records remain unchanged; an additional audit event links the repair to its receipt.
++After the operator approves the exact preview, repeat the same arguments with `--apply-plan EXACT_PLAN_HASH`. Apply runs transactionally (READ COMMITTED on PostgreSQL), rechecks the evidence, retains the canonical comment, and archives the removed legacy row and its current version together with provenance and historical references in the completed `linear_imports` receipt. Existing audit/outbox/source-map records remain unchanged; an additional audit event links the repair to its receipt.
+ 
+-A stale plan or serialization failure refuses the operation. Preview again instead of forcing it. On an uncertain connection outcome, inspect the receipt or retry the original hash: a completed receipt returns the same result without another deletion. Do not create a new plan blindly after losing the response.
++The PostgreSQL operator explicitly selects READ COMMITTED before statements, acquires the workspace transaction advisory lock before reading membership or evidence, and holds it through final version-checked deletion, audit and receipt commit. Bind/append apply, bulk-import native writes, and live-sync job fences use the same `pg_advisory_xact_lock(hashtext(workspace_id))` contract. Each statement after a lock wait sees the preceding writer's committed state. Merely moving the lock earlier under SERIALIZABLE or REPEATABLE READ is insufficient: the advisory-lock SELECT itself can establish a snapshot before waiting. Direct apply rejects those higher isolation levels; callers must also resolve authorization under the workspace lock. Read-only operator preview retains REPEATABLE READ.
++
++A stale plan or transaction failure refuses the operation. Preview again instead of forcing it. On an uncertain connection outcome, inspect the receipt or retry the original hash: a completed receipt returns the same result without another deletion. Do not create a new plan blindly after losing the response.
+ 
+ The archive preserves the version that actually existed. It cannot reconstruct earlier versions absent from the database. Historical references are resolvable through the receipt; no public comment-alias API is introduced. Restoring an archived row is a separate operator-reviewed operation.
+ 
+@@ -36,7 +38,7 @@ The archive preserves the version that actually existed. It cannot reconstruct e
+ 
+ Creation timestamps with more than millisecond precision must have identical stored representations. Differing high-precision strings remain unresolved rather than being rounded to the same JavaScript timestamp. Equivalent timestamps within millisecond precision retain the ordinary comparison behavior. This may require manual review of differently formatted high-precision values, but cannot turn lost precision into deletion evidence.
+ 
+-Reference discovery scans each workspace history table once after a size preflight, independent of the number of requested candidates. A table above 100,000 rows or 8,000,000 stored-field bytes refuses the operation before loading its history. More than 1,000 reverse source bindings also refuses the operation. Individual candidates exceeding 1,000 references per history table or the 2 MB archive budget remain unresolved; their evidence is never silently truncated and accepted. Pending, processing, failed and blocked native export jobs prevent deletion because they can still run or retry. Terminal history is retained in the archive.
++Reference discovery scans each workspace history table once after a size preflight, independent of the number of requested candidates. Preflight limits each table to at most 100,001 workspace rows in a derived query before byte aggregation. A count above 100,000 or 8,000,000 stored-field bytes refuses the operation before loading its history; truncated evidence is never accepted. Comment rows (at most 100 IDs), issue source mappings (50 IDs), source people (50 IDs), and native authors (100 IDs) are read in exact-key batches, alongside the existing source/reverse mapping batches. More than 1,000 reverse source bindings also refuses the operation. Individual candidates exceeding 1,000 references per history table or the 2 MB archive budget remain unresolved; their evidence is never silently truncated and accepted. Pending, processing, failed and blocked native export jobs prevent deletion because they can still run or retry. Terminal history is retained in the archive.
+ 
+ ## Verification
+ 
+diff --git a/packages/server/modules/linear-import/reconcile-comments.mjs b/packages/server/modules/linear-import/reconcile-comments.mjs
+index 7c82205..8614353 100644
+--- a/packages/server/modules/linear-import/reconcile-comments.mjs
++++ b/packages/server/modules/linear-import/reconcile-comments.mjs
+@@ -1,4 +1,7 @@
+-/** Explicit provenance reconciliation. Call inside one transaction; no automatic sync repair. */
++/** Explicit provenance reconciliation, reached only by the operator or transactional callers.
++ * PostgreSQL apply requires READ COMMITTED and the workspace lock before evidence reads;
++ * a higher-isolation snapshot taken by a waiting lock SELECT can miss committed bindings.
++ */
+ import { assert, requirePermission } from '../../core/errors.mjs';
+ import { assertModule } from '../../core/modules.mjs';
+ import { canonical, digest, targetId, uuid } from '../../../imports/linear-source.mjs';
+@@ -62,8 +65,8 @@ async function discoverReferences(tx, workspace, sourceIds) {
+     },
+   ]) {
+     // Preflight bounds the complete fetch, including a single oversized row.
+-    // These are two workspace-scoped linear passes per table, independent of
+-    // candidate count; no per-candidate wildcard scans or silent truncation.
++    // Limit rows before byte aggregation, so oversized workspaces cannot force
++    // unbounded length scans. A truncated inventory always refuses the repair.
+     const size = columns
+       .map((column) =>
+         tx.dialect === 'postgres'
+@@ -72,7 +75,7 @@ async function discoverReferences(tx, workspace, sourceIds) {
+       )
+       .join('+');
+     const budget = await tx.one(
+-      `SELECT COUNT(*) AS count, COALESCE(SUM(${size}),0) AS bytes FROM ${table} WHERE workspace_id=?`,
++      `SELECT COUNT(*) AS count, COALESCE(SUM(${size}),0) AS bytes FROM (SELECT ${columns.join(',')} FROM ${table} WHERE workspace_id=? LIMIT 100001) AS bounded_history`,
+       [workspace],
+     );
+     assert(
+@@ -119,7 +122,6 @@ async function discoverReferences(tx, workspace, sourceIds) {
+ 
+ export async function reconcileLinearComments(tx, actor, input) {
+   requirePermission(actor, 'admin');
+-  await assertModule(tx, actor.workspace_id, 'tickets');
+   const workspace = actor.workspace_id,
+     source = input.source_workspace_id;
+   assert(
+@@ -141,7 +143,19 @@ export async function reconcileLinearComments(tx, actor, input) {
+       'INVALID_PLAN',
+       'Provide a preview plan hash',
+     );
++    if (tx.dialect === 'postgres') {
++      const isolation = await tx.one('SHOW transaction_isolation');
++      assert(
++        isolation.transaction_isolation === 'read committed',
++        409,
++        'UNSUPPORTED_RECONCILIATION_ISOLATION',
++        'Apply requires READ COMMITTED with the workspace transaction lock',
++      );
++    }
+     await tx.lock(workspace);
++  }
++  await assertModule(tx, workspace, 'tickets');
++  if (input.plan_hash) {
+     const previous = await tx.one(
+       'SELECT manifest,result FROM linear_imports WHERE workspace_id=? AND id=? AND status=?',
+       [workspace, targetId(workspace, source, operation, input.plan_hash), 'completed'],
+@@ -187,19 +201,58 @@ export async function reconcileLinearComments(tx, actor, input) {
+     if (!bindingsByTarget.has(binding.target_id)) bindingsByTarget.set(binding.target_id, []);
+     bindingsByTarget.get(binding.target_id).push(binding);
+   }
++  const comments = await tx.all(
++    `SELECT * FROM comments WHERE workspace_id=? AND id IN (${targets.map(() => '?').join(',')})`,
++    [workspace, ...targets],
++  );
++  const commentsById = new Map(comments.map((comment) => [comment.id, comment]));
++  const records = new Map();
++  for (const mapping of selectedMappings) {
++    if (
++      mapping.target_id !== mapping.source_id &&
++      commentsById.has(mapping.source_id) &&
++      commentsById.has(mapping.target_id)
++    ) {
++      const record = JSON.parse(mapping.payload);
++      const issueReference = record.issueId ?? record.issue;
++      records.set(mapping.source_id, {
++        record,
++        issueSource: typeof issueReference === 'string' ? issueReference : issueReference?.id,
++        authorSource: typeof record.user === 'string' ? record.user : record.user?.id,
++      });
++    }
++  }
++  const issueIds = [
++    ...new Set([...records.values()].map((item) => item.issueSource).filter((id) => id != null)),
++  ];
++  const personIds = [
++    ...new Set([...records.values()].map((item) => item.authorSource).filter((id) => id != null)),
++  ];
++  const authorIds = [
++    ...new Set(comments.map((comment) => comment.author_id).filter((id) => id != null)),
++  ];
++  const issues = await tx.all(
++    `SELECT source_id,target_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection='issues' AND source_id IN (${issueIds.map(() => '?').join(',') || 'NULL'})`,
++    [workspace, source, ...issueIds],
++  );
++  const people = await tx.all(
++    `SELECT p.* FROM source_people p JOIN linear_source_map m ON m.workspace_id=p.workspace_id AND m.target_id=p.id AND m.collection='users' WHERE m.workspace_id=? AND m.source_workspace_id=? AND m.source_id IN (${personIds.map(() => '?').join(',') || 'NULL'}) AND p.provider='linear' AND p.source_id=m.source_id`,
++    [workspace, source, ...personIds],
++  );
++  const authors = await tx.all(
++    `SELECT u.id,u.email FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.workspace_id=? AND u.id IN (${authorIds.map(() => '?').join(',') || 'NULL'})`,
++    [workspace, ...authorIds],
++  );
++  const issuesBySource = new Map(
++    issues.map((issue) => [issue.source_id, { target_id: issue.target_id }]),
++  );
++  const peopleBySource = new Map(people.map((person) => [person.source_id, person]));
++  const authorsById = new Map(authors.map((author) => [author.id, { email: author.email }]));
+   for (const sourceId of sourceIds) {
+     const mapping = mappingsBySource.get(sourceId);
+     const mappings = mapping ? [mapping] : [];
+-    const legacy = await tx.one('SELECT * FROM comments WHERE workspace_id=? AND id=?', [
+-      workspace,
+-      sourceId,
+-    ]);
+-    const current = mapping
+-      ? await tx.one('SELECT * FROM comments WHERE workspace_id=? AND id=?', [
+-          workspace,
+-          mapping.target_id,
+-        ])
+-      : null;
++    const legacy = commentsById.get(sourceId) ?? null;
++    const current = mapping ? (commentsById.get(mapping.target_id) ?? null) : null;
+     evidence.push({ sourceId, mappings, legacy, current });
+     if (mapping?.target_id === sourceId) continue;
+     // Foreign records must be indistinguishable from missing records to this actor.
+@@ -211,22 +264,10 @@ export async function reconcileLinearComments(tx, actor, input) {
+       reject('missing-source-binding');
+       continue;
+     }
+-    const record = JSON.parse(mapping.payload);
+-    const issueReference = record.issueId ?? record.issue;
+-    const issueSource = typeof issueReference === 'string' ? issueReference : issueReference?.id;
+-    const authorSource = typeof record.user === 'string' ? record.user : record.user?.id;
+-    const issue = await tx.one(
+-      "SELECT target_id FROM linear_source_map WHERE workspace_id=? AND source_workspace_id=? AND collection='issues' AND source_id=?",
+-      [workspace, source, issueSource ?? null],
+-    );
+-    const person = await tx.one(
+-      "SELECT p.* FROM source_people p JOIN linear_source_map m ON m.workspace_id=p.workspace_id AND m.target_id=p.id AND m.collection='users' WHERE m.workspace_id=? AND m.source_workspace_id=? AND m.source_id=? AND p.provider='linear' AND p.source_id=?",
+-      [workspace, source, authorSource ?? null, authorSource ?? null],
+-    );
+-    const nativeAuthor = await tx.one(
+-      'SELECT u.email FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.workspace_id=? AND u.id=?',
+-      [workspace, legacy.author_id],
+-    );
++    const { record, issueSource, authorSource } = records.get(sourceId);
++    const issue = issuesBySource.get(issueSource) ?? null;
++    const person = peopleBySource.get(authorSource) ?? null;
++    const nativeAuthor = authorsById.get(legacy.author_id) ?? null;
+     const bindings = [
+       ...(bindingsByTarget.get(legacy.id) ?? []),
+       ...(bindingsByTarget.get(current.id) ?? []),
+diff --git a/scripts/reconcile-linear-comments.mjs b/scripts/reconcile-linear-comments.mjs
+index 3b35510..d519fcb 100644
+--- a/scripts/reconcile-linear-comments.mjs
++++ b/scripts/reconcile-linear-comments.mjs
+@@ -86,7 +86,10 @@ export async function runLocalCommentReconciliation(
+       try {
+         return await db.transaction(
+           async (tx) => {
+-            if (plan) await tx.exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
++            if (plan) {
++              await tx.exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
++              await tx.lock(values.get('--workspace'));
++            }
+             return reconcile(tx);
+           },
+           { readOnly: !plan },
+diff --git a/tests/postgres/comment-reconciliation.test.mjs b/tests/postgres/comment-reconciliation.test.mjs
+index 903ce05..7dac11d 100644
+--- a/tests/postgres/comment-reconciliation.test.mjs
++++ b/tests/postgres/comment-reconciliation.test.mjs
+@@ -1,6 +1,8 @@
+ /** Synthetic PostgreSQL acceptance only: isolated fixture schemas, never an operator migration. */
+ import { test, expect } from 'bun:test';
+ import assert from 'node:assert/strict';
++import { bindLinearSources } from '../../packages/server/modules/linear-import/bind.mjs';
++import { reconcileLinearComments } from '../../packages/server/modules/linear-import/reconcile-comments.mjs';
+ import { createDatabase } from '../../packages/db/index.mjs';
+ import { runLocalCommentReconciliation } from '../../scripts/reconcile-linear-comments.mjs';
+ 
+@@ -11,7 +13,7 @@ if (!process.env.TEST_DATABASE_URL)
+ // Reuse all relational, privacy, audit rollback and signed replay assertions on PostgreSQL.
+ const { duplicated } = await import('../unit/linear-comment-reconciliation.test.mjs');
+ 
+-test('PostgreSQL operator previews read-only, applies serializably and replays the preserved receipt', async () => {
++test('PostgreSQL operator previews read-only, applies at read committed and replays the preserved receipt', async () => {
+   const { f, source, actor, canonical, legacy } = await duplicated();
+   try {
+     expect(f.db.dialect).toBe('postgres');
+@@ -74,7 +76,7 @@ test('PostgreSQL operator previews read-only, applies serializably and replays t
+       [...args, '--apply-plan', preview.plan_hash],
+       options,
+     );
+-    expect(observed.splice(0)).toEqual([{ readonly: 'off' }, { isolation: 'serializable' }]);
++    expect(observed.splice(0)).toEqual([{ readonly: 'off' }, { isolation: 'read committed' }]);
+     expect(applied.archived[0].legacy).toEqual(legacy);
+     expect(applied.archived[0].canonical).toEqual(canonical);
+     expect(applied.after_count).toBe(1);
+@@ -95,3 +97,103 @@ test('PostgreSQL operator previews read-only, applies serializably and replays t
+     await f.close();
+   }
+ });
++
++for (const change of ['binding', 'membership'])
++  test(`two connections: apply sees ${change} committed while waiting for workspace lock`, async () => {
++    const { f, source, actor, legacy, run } = await duplicated();
++    let applying;
++    try {
++      const preview = await run();
++      const schema = await f.db.transaction((tx) => tx.one('SELECT current_schema() AS name'));
++      const url = new URL(process.env.TEST_DATABASE_URL);
++      url.searchParams.set('options', `-c search_path=${schema.name}`);
++      const args = [
++        '--postgres-env',
++        'SYNTHETIC_REPAIR_URL',
++        '--workspace',
++        actor.workspace_id,
++        '--actor',
++        actor.id,
++        '--source',
++        source.ids.org,
++        '--comment',
++        source.ids.comment,
++        '--apply-plan',
++        preview.plan_hash,
++      ];
++      const snapshot = async (tx) => ({
++        comments: await tx.all('SELECT * FROM comments ORDER BY id'),
++        mappings: await tx.all('SELECT * FROM linear_source_map ORDER BY collection,source_id'),
++        receipts: await tx.all('SELECT * FROM linear_imports ORDER BY id'),
++        activity: await tx.all('SELECT * FROM activity ORDER BY id'),
++      });
++      const committed = await f.db.transaction(async (holder) => {
++        await holder.exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
++        await holder.lock(actor.workspace_id);
++        applying = runLocalCommentReconciliation(args, {
++          env: { SYNTHETIC_REPAIR_URL: url.toString() },
++        }).then(
++          (result) => ({ result }),
++          (error) => ({ error }),
++        );
++        const deadline = Date.now() + 3000;
++        let waiting = false;
++        while (Date.now() < deadline) {
++          const row = await holder.one(
++            "SELECT COUNT(*) AS count FROM pg_locks WHERE locktype='advisory' AND objid=CAST(CAST(hashtext(?) AS bigint) & 4294967295 AS oid) AND NOT granted",
++            [actor.workspace_id],
++          );
++          if (Number(row.count) === 1) {
++            waiting = true;
++            break;
++          }
++        }
++        expect(waiting).toBe(true);
++        if (change === 'binding') {
++          const binding = {
++            source_workspace_id: source.ids.org,
++            bindings: [
++              {
++                collection: 'comments',
++                record: { ...source.data.comments[0], id: crypto.randomUUID() },
++                target_id: legacy.id,
++              },
++            ],
++          };
++          const plan = await bindLinearSources(holder, actor, binding);
++          await bindLinearSources(holder, actor, { ...binding, plan_hash: plan.plan_hash });
++        } else {
++          await holder.exec(
++            "UPDATE memberships SET role='member' WHERE workspace_id=? AND user_id=?",
++            [actor.workspace_id, actor.id],
++          );
++        }
++        return snapshot(holder);
++      });
++      const outcome = await applying;
++      expect(outcome.error?.code).toBe(change === 'binding' ? 'PLAN_CHANGED' : 'FORBIDDEN');
++      expect(await f.db.transaction(snapshot)).toEqual(committed);
++      expect(committed.comments.some((row) => row.id === legacy.id)).toBe(true);
++    } finally {
++      if (applying) await applying;
++      await f.close();
++    }
++  });
++
++for (const isolation of ['REPEATABLE READ', 'SERIALIZABLE'])
++  test(`direct apply rejects unsupported ${isolation} snapshot`, async () => {
++    const { f, actor, input, run } = await duplicated();
++    try {
++      const preview = await run();
++      await assert.rejects(
++        f.db.transaction(async (tx) => {
++          await tx.exec(`SET TRANSACTION ISOLATION LEVEL ${isolation}`);
++          await tx.one('SELECT COUNT(*) FROM comments');
++          return reconcileLinearComments(tx, actor, { ...input, plan_hash: preview.plan_hash });
++        }),
++        { code: 'UNSUPPORTED_RECONCILIATION_ISOLATION' },
++      );
++    } finally {
++      await f.close();
++    }
++  });
+diff --git a/tests/unit/linear-comment-reconciliation-postgres-cli.test.mjs b/tests/unit/linear-comment-reconciliation-postgres-cli.test.mjs
+index 6586f9f..e821a3a 100644
+--- a/tests/unit/linear-comment-reconciliation-postgres-cli.test.mjs
++++ b/tests/unit/linear-comment-reconciliation-postgres-cli.test.mjs
+@@ -23,6 +23,7 @@ function harness({ role = 'owner', fail = false } = {}) {
+     one: async (sql) => {
+       calls.push(sql);
+       if (fail) throw Error(url);
++      if (sql === 'SHOW transaction_isolation') return { transaction_isolation: 'read committed' };
+       if (sql.includes('FROM memberships')) return role ? { role } : null;
+       if (sql.includes('FROM module_settings')) return { enabled: 1 };
+       if (sql.includes('COUNT(*)')) return { count: '0', bytes: '0' };
+@@ -31,7 +32,7 @@ function harness({ role = 'owner', fail = false } = {}) {
+     all: async () => [],
+     exec: async (sql) => {
+       calls.push(sql);
+-      if (sql !== 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE') throw Error('Unexpected write');
++      if (sql !== 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED') throw Error('Unexpected write');
+       return { changes: 0 };
+     },
+     lock: async () => {
+@@ -74,7 +75,10 @@ test('PostgreSQL apply requests write transaction and validates the actual plan'
+   );
+   expect(h.calls[1]).toEqual({ readOnly: false });
+   expect(h.calls).toContain('lock');
+-  expect(h.calls[2]).toBe('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
++  expect(h.calls[2]).toBe('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
++  expect(h.calls.indexOf('lock')).toBeLessThan(
++    h.calls.findIndex((sql) => typeof sql === 'string' && sql.includes('FROM memberships')),
++  );
+   expect(h.calls.at(-1)).toBe('closed');
+ });
+ test('operator rejects mixed modes, credential arguments and invalid or missing environment selection before opening', async () => {
+diff --git a/tests/unit/linear-comment-reconciliation.test.mjs b/tests/unit/linear-comment-reconciliation.test.mjs
+index 8c6d741..6ee2d5d 100644
+--- a/tests/unit/linear-comment-reconciliation.test.mjs
++++ b/tests/unit/linear-comment-reconciliation.test.mjs
+@@ -544,12 +544,12 @@ test('final review: fifty candidates scan sparse history once with exact substri
+         {
+           ...tx,
+           all: async (sql, params) => {
+-            if (/FROM (activity|outbox) WHERE/.test(sql)) queries.push(sql);
++            queries.push(sql);
+             if (/SELECT \* FROM linear_source_map WHERE/.test(sql)) reverseMappings.push(sql);
+             return tx.all(sql, params);
+           },
+           one: async (sql, params) => {
+-            if (/FROM (activity|outbox) WHERE/.test(sql)) queries.push(sql);
++            queries.push(sql);
+             return tx.one(sql, params);
+           },
+         },
+@@ -557,6 +557,7 @@ test('final review: fifty candidates scan sparse history once with exact substri
+         input,
+       ),
+     );
++    expect(queries).toHaveLength(12);
+     expect(reverseMappings).toHaveLength(1);
+     expect(reverseMappings[0]).toContain('workspace_id=?');
+     expect(queries.filter((sql) => /FROM activity /.test(sql))).toHaveLength(2);
+@@ -761,3 +762,68 @@ for (const [canonicalTime, legacyTime, matches] of [
+       await f.close();
+     }
+   });
++
++for (const table of ['activity', 'outbox'])
++  test(`bounded preflight refuses oversized row count in ${table} before history fetch`, async () => {
++    const { f, actor, input, run, legacy } = await duplicated();
++    try {
++      const plan = await run();
++      await f.db.transaction((tx) =>
++        tx.exec(
++          table === 'activity'
++            ? "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001) INSERT INTO activity(id,workspace_id,issue_id,actor_id,action,data,created_at) SELECT 'budget-' || i,?,?,?,'x','{}','x' FROM n"
++            : "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001) INSERT INTO outbox(id,workspace_id,provider,event,payload,status,next_attempt_at,created_at) SELECT 'budget-' || i,?,'x','x','{}','done','x','x' FROM n",
++          table === 'activity'
++            ? [actor.workspace_id, legacy.issue_id, actor.id]
++            : [actor.workspace_id],
++        ),
++      );
++      const before = await f.db.transaction(async (tx) => ({
++        comments: await tx.all('SELECT * FROM comments ORDER BY id'),
++        mappings: await tx.all('SELECT * FROM linear_source_map ORDER BY collection,source_id'),
++        receipts: await tx.all('SELECT * FROM linear_imports ORDER BY id'),
++      }));
++      for (const extra of [{}, { plan_hash: plan.plan_hash }]) {
++        const queries = [];
++        let budget;
++        await assert.rejects(
++          f.db.transaction((tx) =>
++            reconcileLinearComments(
++              {
++                ...tx,
++                one: async (sql, params) => {
++                  queries.push(sql);
++                  const row = await tx.one(sql, params);
++                  if (sql.includes(`FROM ${table} WHERE`) && sql.includes('COUNT(*)')) budget = row;
++                  return row;
++                },
++                all: async (sql, params) => {
++                  queries.push(sql);
++                  return tx.all(sql, params);
++                },
++              },
++              actor,
++              { ...input, ...extra },
++            ),
++          ),
++          { code: 'REFERENCE_SCAN_BUDGET_EXCEEDED' },
++        );
++        expect(Number(budget.count)).toBeGreaterThan(100000);
++        if (table === 'outbox') expect(Number(budget.bytes)).toBeLessThan(8000000);
++        const scans = queries.filter((sql) => sql.includes(`FROM ${table} WHERE`));
++        expect(scans).toHaveLength(1);
++        expect(scans[0]).toMatch(
++          /FROM \(SELECT .+ WHERE workspace_id=\? LIMIT 100001\) AS bounded_history/,
++        );
++      }
++      expect(
++        await f.db.transaction(async (tx) => ({
++          comments: await tx.all('SELECT * FROM comments ORDER BY id'),
++          mappings: await tx.all('SELECT * FROM linear_source_map ORDER BY collection,source_id'),
++          receipts: await tx.all('SELECT * FROM linear_imports ORDER BY id'),
++        })),
++      ).toEqual(before);
++    } finally {
++      await f.close();
++    }
++  });

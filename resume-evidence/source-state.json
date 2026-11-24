@@ -1,0 +1,19 @@
+{
+  "head": "646f09718cb47b055cc14688e761fe9a957aa236",
+  "source_sha256": {
+    "packages/server/modules/linear-import/reconcile-comments.mjs": "078c987b80c0acfac544e8d826df671171d848b2d4e69d3bb7ca50d2c65ed18e",
+    "scripts/reconcile-linear-comments.mjs": "481e36726b86b282dfc0750158647223e23250a598ed77de7204b5e13fe2c6a3",
+    "tests/unit/linear-comment-reconciliation-cli.test.mjs": "2eb5a2cb913bc0f2ae34a99e71fbce770af87c50d15ca949f8146fd934526255",
+    "tests/unit/linear-comment-reconciliation.test.mjs": "b49bae7ecf6694c987fa76aee17af6b5b0e9cbf9fb82cb9a56e8d452306714f1",
+    "tests/unit/linear-comment-reconciliation-postgres-cli.test.mjs": "aed7f3c6897ad5ba3ac01becb454cb2e474f0dfbad266e497b8f1755b3da9f0e",
+    "tests/postgres/comment-reconciliation.test.mjs": "ea2b0c4927ff3ffdd023726c2c421ba7a7056cdd2bcf4f8494c69ac4ae5e0843"
+  },
+  "preserved_index_entries": [
+    "100644 340c28849ebb2c3b4401f36eb55425d0bb7e297d 0\tpackages/server/modules/linear-import/reconcile-comments.mjs",
+    "100644 519f6b1e41c4a1a99c02b76f22518b808d357d9c 0\tscripts/reconcile-linear-comments.mjs",
+    "100644 1e4ea3d094f3afd8abc77826f037d0d76c6f50dd 0\ttests/unit/linear-comment-reconciliation-cli.test.mjs",
+    "100644 effd52c96915c3a0d387c934f2b366a9863ad0ce 0\ttests/unit/linear-comment-reconciliation.test.mjs"
+  ],
+  "runtime_status": "blocked: guarded wrapper cache outside writable roots; synthetic PostgreSQL URL absent",
+  "active_processes": []
+}
