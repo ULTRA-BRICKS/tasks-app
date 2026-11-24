@@ -1,9 +1,9 @@
 import { useLocalState } from '../../shared/lib/state';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api, ApiError, errorMessage } from '@/shared/api/client';
-import { draftPersistence } from '@/shared/lib/draft-persistence';
+import { useKnowledgeRecovery, type Recovery, type Choice } from '@/shared/lib/knowledge-recovery';
 export type Kind = 'documents' | 'initiatives';
 export type Knowledge = {
   id: string;
@@ -47,9 +47,9 @@ const fromServer = (row?: Knowledge): KnowledgeDraft => ({
   version: row?.version ?? 0,
   revision: crypto.randomUUID(),
 });
-function restore(key: string, row?: Knowledge) {
+function restore(persistence: Recovery, key: string, row?: Knowledge) {
   try {
-    const value = JSON.parse(draftPersistence.getItem(key) ?? 'null');
+    const value = JSON.parse(persistence.getItem(key) ?? 'null');
     if (
       value &&
       typeof value.title === 'string' &&
@@ -65,7 +65,13 @@ function restore(key: string, row?: Knowledge) {
   return fromServer(row);
 }
 export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
-  const [draft, setDraft] = useLocalState(() => restore(key, row)),
+  const draftPersistence = useKnowledgeRecovery();
+  useSyncExternalStore(
+    draftPersistence.subscribe,
+    draftPersistence.getSnapshot,
+    draftPersistence.getSnapshot,
+  );
+  const [draft, setDraft] = useLocalState(() => restore(draftPersistence, key, row)),
     [dirty, setDirty] = useLocalState(() => draftPersistence.getItem(key) !== null);
   const [archiving, setArchiving] = useLocalState(false);
   const [busy, setBusy] = useLocalState(false),
@@ -99,7 +105,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
         setStorageError(true);
       }
     },
-    [key, setDraft, setDirty, setStorageError],
+    [draftPersistence, key, setDraft, setDirty, setStorageError],
   );
   useEffect(() => {
     if (row && !dirtyRef.current && !locked.current && !editing.current) {
@@ -167,7 +173,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
           });
           if (proof) {
             try {
-              draftPersistence.acknowledge(proof);
+              proof.acknowledge();
             } catch {
               if (mounted.current) setStorageError(true);
             }
@@ -240,6 +246,20 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     }
   }
   return {
+    recovery: draftPersistence.choices(key),
+    storageWarnings: draftPersistence.warnings(),
+    retryStorage: () => {
+      draftPersistence.retry(key);
+      setStorageError(draftPersistence.warnings().length > 0);
+    },
+    recover: (choice: Choice) => {
+      choice.restore();
+      const next = restore(draftPersistence, key, row);
+      current.current = next;
+      dirtyRef.current = true;
+      setDraft(next);
+      setDirty(true);
+    },
     archive,
     archiving,
     draft,

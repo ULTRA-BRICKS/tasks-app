@@ -126,7 +126,8 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
     return pending;
   }
   return {
-    draft,
+    text: { title: draft.title, description: draft.description },
+    version: draft.version,
     beginEdit: () => {
       editing.current = true;
     },

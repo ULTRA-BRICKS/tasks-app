@@ -1,28 +1,15 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+/** React subscriptions project document feedback and independent text sections.
+ * The account owner supplies the only Runtime; actions retain controller identity. */
+import { useEffect, useState } from 'react';
+import { selectExternalStore } from '@ultrabricks/state-lib';
 import type { IssueDetail } from '@tickets/contracts';
 import { useIssueUpdate } from './model';
 import { createDocumentController } from './document-controller';
 import { mergeVersioned } from '@/shared/lib/versioned';
 import { ApiError, errorMessage } from '@/shared/api/client';
 import type { ServerDocument } from '@/shared/lib/draft';
-function storagePort() {
-  if (typeof window === 'undefined') return undefined;
-  try {
-    return window.sessionStorage;
-  } catch (failure) {
-    return {
-      getItem: () => {
-        throw failure;
-      },
-      setItem: () => {
-        throw failure;
-      },
-      removeItem: () => {
-        throw failure;
-      },
-    };
-  }
-}
+import { sessionStoragePort } from '@/shared/lib/state/storage';
+import { useUiRuntime, useExternalValue } from '@/shared/lib/state';
 function conflictFrom(failure: unknown): ServerDocument | undefined {
   if (!(failure instanceof ApiError)) return undefined;
   const current: unknown = failure.details?.current;
@@ -44,13 +31,15 @@ function conflictFrom(failure: unknown): ServerDocument | undefined {
 }
 export function useInlineDocument(issue: IssueDetail, storageKey: string) {
   const { mutateAsync } = useIssueUpdate();
+  const runtime = useUiRuntime();
   // The caller keys the editor by account/workspace/issue, so ownership changes
   // remount this initializer rather than mutating refs during React rendering.
-  const [controller] = useState(() =>
-    createDocumentController({
+  const [held] = useState(() => {
+    const controller = createDocumentController({
+      ...(runtime ? { runtime } : {}),
       initial: issue,
       storageKey,
-      storage: storagePort(),
+      storage: sessionStoragePort(),
       conflictFrom,
       describeError: errorMessage,
       save: async (sent, latest) => {
@@ -60,13 +49,47 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
         });
         return mergeVersioned(latest, result);
       },
-    }),
-  );
-  const snapshot = useSyncExternalStore(
-    controller.subscribe,
-    controller.getSnapshot,
-    controller.getSnapshot,
-  );
+    });
+    const feedback = selectExternalStore(
+      controller,
+      ({ draft, ...status }) => ({ ...status, version: draft.version }),
+      (a, b) =>
+        a.version === b.version &&
+        a.dirty === b.dirty &&
+        a.busy === b.busy &&
+        a.error === b.error &&
+        a.conflict === b.conflict &&
+        a.storageError === b.storageError,
+    );
+    return {
+      controller,
+      feedback,
+      text: {
+        fields: {
+          title: selectExternalStore(controller, (snapshot) => snapshot.draft.title),
+          description: selectExternalStore(controller, (snapshot) => snapshot.draft.description),
+        },
+      },
+      actions: {
+        beginEdit: controller.beginEdit,
+        endEdit: controller.endEdit,
+        change: controller.change,
+        commit: () => {
+          void controller.commit();
+        },
+        flush: controller.flush,
+        resolveConflict: () => {
+          void controller.resolveConflict();
+        },
+        retry: () => {
+          void controller.retry();
+        },
+        discard: controller.discard,
+      },
+    };
+  });
+  const { controller, feedback } = held;
+  const snapshot = useExternalValue(feedback);
   useEffect(() => {
     controller.activate();
     return () => controller.deactivate();
@@ -86,19 +109,7 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
   }, [controller]);
   return {
     ...snapshot,
-    beginEdit: controller.beginEdit,
-    endEdit: controller.endEdit,
-    change: controller.change,
-    commit: () => {
-      void controller.commit();
-    },
-    flush: controller.flush,
-    resolveConflict: () => {
-      void controller.resolveConflict();
-    },
-    retry: () => {
-      void controller.retry();
-    },
-    discard: controller.discard,
+    text: held.text,
+    ...held.actions,
   };
 }

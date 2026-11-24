@@ -1,7 +1,3 @@
-> Vendored private pilot build. Provenance and compiled-file hashes are recorded in `PROVENANCE.json`.
-> The upstream development/verification paths below refer to the source repository, not this application checkout.
-> For this app, use `../../docs/STATE-LIB-PILOT.md` and its local verification commands.
-
 # State reference runtime
 
 This is a standalone synchronous TypeScript reference kernel, extracted from the site
@@ -162,3 +158,25 @@ Run the complete controlled availability example from `../site` with
 `node --import tsx ../runtime/examples/availability.ts`, or run
 `node --import tsx tools/real-app-runtime.check.mts` for app-derived tests and types.
 Source-pinned corpus and known normalized-store failures: `../docs/api/REAL-APP-CORPUS.md`.
+
+## Installable private pilot — tasks-app and boards-app
+
+`package.json` and `tsconfig.build.json` define `@ultrabricks/state-lib@0.1.0-pilot.1`.
+Export a new self-contained package directory with
+`node tools/export-pilot.mjs /absolute/new/directory` from this runtime directory.
+The exporter compiles ESM/declarations and records source/output SHA256 provenance;
+it refuses to overwrite an existing destination. This is not an npm publication.
+
+`toExternalStore` adapts a real Runtime signal/derive for UI snapshot subscriptions.
+`selectExternalStore` caches derived snapshot identity and suppresses notifications
+for equal selected values. React consumers use the official useSyncExternalStore;
+the core has no React dependency. Snapshot values follow the immutable-update
+convention: direct deep mutation is not intercepted by this adapter.
+
+The initial app pilots deliberately cover real but bounded paths: tasks-app UI
+preferences (baseline Zustand remains selectable), and boards-app workspace loading
+(baseline epoch guard remains selectable). They do not replace TanStack Query,
+server authorization, durable drafts, document history or all application state.
+Each pilot includes actual HTTP/browser A/B tests, not just a synthetic showcase.
+The normalized experiment's membership/cache fixes are separately tested and are
+not silently presented as an integrated structural store in this package.

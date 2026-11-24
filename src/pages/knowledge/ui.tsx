@@ -1,3 +1,4 @@
+import { KnowledgeRecoveryProvider } from '@/shared/lib/knowledge-recovery';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Flag } from 'lucide-react';
@@ -72,11 +73,13 @@ export function KnowledgePage({ kind }: { kind: Kind }) {
   if (!me || (id !== 'new' && query.isPending)) return <Loading />;
   if (query.error) return <ErrorState message={errorMessage(query.error)} />;
   return (
-    <KnowledgeEditor
-      key={me.workspace_id + ':' + me.id + ':' + kind + ':' + id}
-      kind={kind}
-      row={query.data}
-    />
+    <KnowledgeRecoveryProvider key={me.workspace_id + ':' + me.id} owner={me}>
+      <KnowledgeEditor
+        key={me.workspace_id + ':' + me.id + ':' + kind + ':' + id}
+        kind={kind}
+        row={query.data}
+      />
+    </KnowledgeRecoveryProvider>
   );
 }
 function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
@@ -137,6 +140,27 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
       </header>
       <div className="issue-detail-scroll">
         <div className="knowledge-document">
+          {(model.storageWarnings.length > 0 || model.storageError) && (
+            <section className="draft-banner" aria-label="Draft storage warning">
+              <p>
+                {model.storageWarnings.join(', ') || 'Draft storage needs attention'}. Keep this tab
+                open.
+              </p>
+              <Button onClick={model.retryStorage}>Retry draft storage</Button>
+            </section>
+          )}
+          {model.recovery.length > 0 && (
+            <details className="draft-banner">
+              <summary>Recover saved drafts ({model.recovery.length})</summary>
+              {model.recovery.map((choice) => (
+                <section key={choice.id}>
+                  <strong>{choice.title}</strong>
+                  <p>{choice.body.slice(0, 1000)}</p>
+                  <Button onClick={() => model.recover(choice)}>Recover this copy</Button>
+                </section>
+              ))}
+            </details>
+          )}
           {model.error && <ErrorState message={model.error} />}
           {model.storageError && (
             <ErrorState message="Local storage could not retain a copy. Keep this tab open and copy your text before leaving." />
