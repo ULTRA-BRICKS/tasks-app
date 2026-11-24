@@ -2,12 +2,30 @@ import { SourceEditor } from './source';
 import { useEffect, useRef } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Markdown } from '@tiptap/markdown';
+import { Markdown, MarkdownManager } from '@tiptap/markdown';
+import { createEditorMarked } from './editor-marked';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { TableKit } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
+// Tiptap binds this hook to each actual editor, including React-driven recreation.
+const EditorMarkdown = Markdown.extend({
+  addStorage() {
+    return {
+      manager: new MarkdownManager({
+        indentation: this.options.indentation,
+        marked: createEditorMarked(),
+        markedOptions: this.options.markedOptions,
+        extensions: [],
+      }),
+    };
+  },
+  onBeforeCreate(event) {
+    this.options.marked = this.storage.manager.instance;
+    this.parent?.(event);
+  },
+});
 const SafeImage = Image.extend({
   renderHTML({ HTMLAttributes }) {
     const src = String(HTMLAttributes.src ?? '');
@@ -72,7 +90,7 @@ function SupportedDescription({
       }),
       TableKit,
       SafeImage,
-      Markdown.configure({ markedOptions: { gfm: true } }),
+      EditorMarkdown.configure({ markedOptions: { gfm: true } }),
       Placeholder.configure({ placeholder }),
     ],
     content: value,

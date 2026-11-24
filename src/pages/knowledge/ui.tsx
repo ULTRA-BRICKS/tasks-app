@@ -1,3 +1,5 @@
+import { useKnowledgeRecovery, KnowledgeRecoveryProvider } from '@/shared/lib/knowledge-recovery';
+import { useExternalValue } from '@/shared/lib/state';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Flag } from 'lucide-react';
@@ -12,7 +14,7 @@ import {
   DocumentText,
 } from '@/shared/ui';
 import { useCatalog, useMe, useProjects } from '@/entities/workspace';
-import { useKnowledgeDraft, type Knowledge, type Kind } from './model';
+import { useKnowledgeDraft, useKnowledgeCreate, type Knowledge, type Kind } from './model';
 
 const noun = (kind: Kind) => (kind === 'documents' ? 'document' : 'initiative');
 export function KnowledgeListPage({ kind }: { kind: Kind }) {
@@ -72,27 +74,51 @@ export function KnowledgePage({ kind }: { kind: Kind }) {
   if (!me || (id !== 'new' && query.isPending)) return <Loading />;
   if (query.error) return <ErrorState message={errorMessage(query.error)} />;
   return (
-    <KnowledgeEditor
-      key={me.workspace_id + ':' + me.id + ':' + kind + ':' + id}
-      kind={kind}
-      row={query.data}
-    />
+    <KnowledgeRecoveryProvider key={me.workspace_id + ':' + me.id} owner={me}>
+      <KnowledgeEditor
+        key={me.workspace_id + ':' + me.id + ':' + kind + ':' + id}
+        kind={kind}
+        row={query.data}
+      />
+    </KnowledgeRecoveryProvider>
   );
 }
-function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
+function KnowledgeEditor(props: { kind: Kind; row?: Knowledge }) {
+  return props.row ? (
+    <ExistingKnowledgeEditor kind={props.kind} row={props.row} />
+  ) : (
+    <NewKnowledgeEditor kind={props.kind} />
+  );
+}
+function ExistingKnowledgeEditor({ kind, row }: { kind: Kind; row: Knowledge }) {
+  const key = useKnowledgeKey(kind, row);
+  const model = useKnowledgeDraft(kind, key, row);
+  return <KnowledgeContent kind={kind} row={row} model={model} />;
+}
+function NewKnowledgeEditor({ kind }: { kind: Kind }) {
+  const key = useKnowledgeKey(kind);
+  const model = useKnowledgeCreate(kind, key);
+  return <KnowledgeContent kind={kind} model={model} />;
+}
+function useKnowledgeKey(kind: Kind, row?: Knowledge) {
+  const { data: me } = useMe();
+  return ['input-draft', me?.workspace_id, me?.id, 'knowledge:' + kind + ':' + (row?.id ?? 'new')]
+    .map((value) => encodeURIComponent(value ?? ''))
+    .join(':');
+}
+function KnowledgeContent({
+  kind,
+  row,
+  model,
+}: {
+  kind: Kind;
+  row?: Knowledge;
+  model: ReturnType<typeof useKnowledgeDraft>;
+}) {
   const { data: me } = useMe(),
     { data: catalog } = useCatalog(),
     projects = useProjects();
-  const key = [
-    'input-draft',
-    me?.workspace_id,
-    me?.id,
-    'knowledge:' + kind + ':' + (row?.id ?? 'new'),
-  ]
-    .map((value) => encodeURIComponent(value ?? ''))
-    .join(':');
-  const model = useKnowledgeDraft(kind, key, row),
-    readOnly = me?.role === 'viewer';
+  const readOnly = me?.role === 'viewer';
   const disabled =
     readOnly || model.archiving || (!row && (model.busy || Boolean(model.draft.attempt)));
   const property = (patch: Parameters<typeof model.change>[0]) => {
@@ -111,7 +137,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
         {!row && (
           <Button
             variant="default"
-            disabled={readOnly || model.archiving || model.busy || !model.draft.title.trim()}
+            disabled={readOnly || model.archiving || model.busy || !model.hasTitle}
             onClick={() => void model.save()}
           >
             {model.draft.attempt ? 'Retry creating' : 'Create'} {noun(kind)}
@@ -137,6 +163,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
       </header>
       <div className="issue-detail-scroll">
         <div className="knowledge-document">
+          <KnowledgeRecoverySection kind={kind} row={row} model={model} />
           {model.error && <ErrorState message={model.error} />}
           {model.storageError && (
             <ErrorState message="Local storage could not retain a copy. Keep this tab open and copy your text before leaving." />
@@ -165,8 +192,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
             </Button>
           )}
           <DocumentText
-            title={model.draft.title}
-            description={model.draft.body}
+            {...model.text}
             titleMaxLength={kind === 'documents' ? 300 : 200}
             descriptionMaxLength={kind === 'documents' ? 500000 : 100000}
             titlePlaceholder={'Untitled ' + noun(kind)}
@@ -275,5 +301,49 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function KnowledgeRecoverySection({
+  kind,
+  row,
+  model,
+}: {
+  kind: Kind;
+  row?: Knowledge;
+  model: ReturnType<typeof useKnowledgeDraft>;
+}) {
+  const key = useKnowledgeKey(kind, row),
+    persistence = useKnowledgeRecovery();
+  useExternalValue(persistence);
+  const warnings = persistence.warnings(),
+    choices = persistence.choices(key);
+  return (
+    <>
+      {' '}
+      {(warnings.length > 0 || model.storageError) && (
+        <section className="draft-banner" aria-label="Draft storage warning">
+          <p>{warnings.join(', ') || 'Draft storage needs attention'}. Keep this tab open.</p>
+          <Button onClick={model.retryStorage}>Retry draft storage</Button>
+        </section>
+      )}
+      {choices.length > 0 && (
+        <details className="draft-banner">
+          <summary>Recover saved drafts ({choices.length})</summary>
+          {choices.map((choice) => (
+            <section key={choice.id}>
+              <strong>{choice.title}</strong>
+              <p>{choice.body.slice(0, 1000)}</p>
+              <Button
+                disabled={model.archiving || (!row && Boolean(model.draft.attempt))}
+                onClick={() => model.recover(choice)}
+              >
+                Recover this copy
+              </Button>
+            </section>
+          ))}
+        </details>
+      )}
+    </>
   );
 }

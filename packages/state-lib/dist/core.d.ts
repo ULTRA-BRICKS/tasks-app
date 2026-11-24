@@ -33,35 +33,19 @@ export declare class NotificationError extends AggregateError {
 export declare function assertSideEffectsAllowed(): void;
 /** Own one runtime per request/test/root when using server-side rendering. */
 export declare class Runtime {
-    private transactionDepth;
-    private pending;
-    private journal;
-    private observers;
-    private owned;
-    private notifying;
-    private disposing;
-    private closed;
-    private revision;
-    private reads;
-    private stagedMemo;
+    #private;
     get version(): number;
     get inTransaction(): boolean;
-    private assertOpen;
-    private assertWrite;
-    private assertAllocation;
-    private track;
-    private tracking;
+    /** @internal Read-only phase guard for toolkit ownership changes, not a transaction. */
+    assertOperationBoundary(): void;
     /** Reads are tracked only during synchronous derivations, never in listeners. */
     untrack<T>(fn: () => T): T;
-    private pure;
     /**
      * Atomic, synchronous transaction with nested savepoints. A callback failure
      * discards its writes. A notification failure occurs AFTER publication and is
      * reported as NotificationError, not as a rolled-back transaction.
      */
     transaction<T>(fn: () => T & Sync<T>): T;
-    private rollback;
-    private flush;
     /** Values are caller-owned; stores separately enforce immutable data boundaries. */
     signal<T>(initial: T, equals?: Equality<T>): Writable<T>;
     /**
@@ -72,6 +56,5 @@ export declare class Runtime {
     derive<T>(fn: () => T & Sync<T>): Derived<T>;
     /** Subscribe without an initial notification. The listener is deliberately untracked. */
     watch<T>(read: () => T & Sync<T>, listener: (value: T, previous: T) => void, equals?: Equality<T>): Dispose;
-    private observe;
     dispose(): void;
 }

@@ -39,58 +39,65 @@ function finishDependencies(node, previous) {
 }
 /** Own one runtime per request/test/root when using server-side rendering. */
 export class Runtime {
-    transactionDepth = 0;
-    pending = new Map();
-    journal = [];
-    observers = new Set();
-    owned = new Set();
-    notifying = false;
-    disposing = false;
-    closed = false;
-    revision = 0;
-    reads = new Set();
-    stagedMemo;
+    #transactionDepth = 0;
+    #pending = new Map();
+    #journal = [];
+    #observers = new Set();
+    #owned = new Set();
+    #notifying = false;
+    #disposing = false;
+    #closed = false;
+    #revision = 0;
+    #reads = new Set();
+    #stagedMemo;
     get version() {
-        return this.revision;
+        return this.#revision;
     }
     get inTransaction() {
-        return this.transactionDepth !== 0;
+        return this.#transactionDepth !== 0;
     }
-    assertOpen() {
-        if (this.closed)
+    #assertOpen() {
+        if (this.#closed)
             throw new StateError('STATE_DISPOSED', 'The runtime has been disposed');
     }
-    assertWrite() {
-        this.assertOpen();
+    #assertWrite() {
+        this.#assertOpen();
         assertSideEffectsAllowed();
-        if (this.notifying) {
+        if (this.#notifying) {
             throw new StateError('STATE_REENTRANT_WRITE', 'Schedule a new task instead of writing during notification delivery');
         }
     }
-    assertAllocation() {
-        this.assertOpen();
+    /** @internal Read-only phase guard for toolkit ownership changes, not a transaction. */
+    assertOperationBoundary() {
+        if (this.inTransaction) {
+            throw new StateError('STATE_OPERATION_BOUNDARY', 'Change operation authority outside transactions');
+        }
+        this.#assertWrite();
+    }
+    #assertAllocation() {
+        this.#assertOpen();
         if (this.inTransaction || pureDepth !== 0) {
             throw new StateError('STATE_GRAPH_BOUNDARY', 'Create signals and derivations outside transactions and pure callbacks');
         }
     }
-    track(source) {
+    #track(source) {
         if (activeRead && activeRead.runtime !== this) {
             throw new StateError('STATE_CROSS_RUNTIME_READ', 'Tracked reads must use one runtime; use peek or untrack for snapshots');
         }
         if (activeRead && activeRead.node !== source)
             activeRead.dependencies.add(source);
     }
-    tracking(node, fn, dependencies = node.dependencies) {
+    #tracking(node, fn, dependencies = node.dependencies) {
         const previous = activeRead;
         const frame = { runtime: this, node, dependencies };
         activeRead = frame;
-        this.reads.add(frame);
+        this.#reads.add(frame);
         try {
             return fn();
         }
         finally {
             activeRead = previous;
-            this.reads.delete(frame);
+            this.#reads.delete(frame);
         }
     }
     /** Reads are tracked only during synchronous derivations, never in listeners. */
@@ -104,10 +111,10 @@ export class Runtime {
             activeRead = previous;
         }
     }
-    pure(fn) {
-        const ownsMemo = this.inTransaction && !this.stagedMemo;
+    #pure(fn) {
+        const ownsMemo = this.inTransaction && !this.#stagedMemo;
         if (ownsMemo)
-            this.stagedMemo = new Map();
+            this.#stagedMemo = new Map();
         pureDepth++;
         try {
             const result = fn();
@@ -121,7 +128,7 @@ export class Runtime {
         finally {
             pureDepth--;
             if (ownsMemo)
-                this.stagedMemo = undefined;
+                this.#stagedMemo = undefined;
         }
     }
     /**
@@ -130,9 +137,9 @@ export class Runtime {
      * reported as NotificationError, not as a rolled-back transaction.
      */
     transaction(fn) {
-        this.assertWrite();
-        const savepoint = this.journal.length;
-        this.transactionDepth++;
+        this.#assertWrite();
+        const savepoint = this.#journal.length;
+        this.#transactionDepth++;
         let result;
         try {
             result = fn();
@@ -142,12 +149,12 @@ export class Runtime {
             }
         }
         catch (error) {
-            this.rollback(savepoint);
-            this.transactionDepth--;
+            this.#rollback(savepoint);
+            this.#transactionDepth--;
             throw error;
         }
-        if (this.transactionDepth > 1) {
-            this.transactionDepth--;
+        if (this.#transactionDepth > 1) {
+            this.#transactionDepth--;
             return result;
         }
         // Keep the staging read context alive through validation. Equality callbacks
@@ -156,29 +163,29 @@ export class Runtime {
         // A predicate that throws cannot leave a partly published transaction.
         const publications = [];
         try {
-            for (const value of this.pending.values()) {
+            for (const value of this.#pending.values()) {
                 const publication = value.prepare();
                 if (publication)
                     publications.push(publication);
             }
         }
         catch (error) {
-            this.rollback(savepoint);
+            this.#rollback(savepoint);
             throw error;
         }
         finally {
-            this.transactionDepth--;
+            this.#transactionDepth--;
         }
-        this.pending.clear();
-        this.journal.length = 0;
+        this.#pending.clear();
+        this.#journal.length = 0;
         if (publications.length === 0)
             return result;
-        if (!Number.isSafeInteger(this.revision + 1)) {
+        if (!Number.isSafeInteger(this.#revision + 1)) {
             throw new StateError('STATE_VERSION_OVERFLOW', 'The runtime revision cannot be represented exactly');
         }
         for (const publication of publications)
             publication.publish();
-        this.revision++;
+        this.#revision++;
         // No user callbacks occur in this phase. Invalidate the whole graph first.
         const visited = new Set();
         const stack = [];
@@ -195,26 +202,26 @@ export class Runtime {
             for (const subscriber of node.subscribers)
                 stack.push(subscriber);
         }
-        this.flush();
+        this.#flush();
         return result;
     }
-    rollback(savepoint) {
-        while (this.journal.length > savepoint) {
-            const entry = this.journal.pop();
+    #rollback(savepoint) {
+        while (this.#journal.length > savepoint) {
+            const entry = this.#journal.pop();
             if (!entry)
                 break;
             if (entry.previous)
-                this.pending.set(entry.source, entry.previous);
+                this.#pending.set(entry.source, entry.previous);
             else
-                this.pending.delete(entry.source);
+                this.#pending.delete(entry.source);
         }
     }
-    flush() {
+    #flush() {
         const errors = [];
         const deliveries = [];
-        const current = Array.from(this.observers);
-        this.observers.clear();
-        this.notifying = true;
+        const current = Array.from(this.#observers);
+        this.#observers.clear();
+        this.#notifying = true;
         try {
             // Pull every observed result before running a user notification.
             for (const observer of current) {
@@ -241,34 +248,34 @@ export class Runtime {
             });
         }
         finally {
-            this.notifying = false;
+            this.#notifying = false;
         }
         if (errors.length !== 0)
             throw new NotificationError(errors);
     }
     /** Values are caller-owned; stores separately enforce immutable data boundaries. */
     signal(initial, equals = Object.is) {
-        this.assertAllocation();
+        this.#assertAllocation();
         let value = initial;
         const source = { subscribers: new Set() };
         const get = () => {
-            this.assertOpen();
-            this.track(source);
-            const staged = this.pending.get(source);
+            this.#assertOpen();
+            this.#track(source);
+            const staged = this.#pending.get(source);
             // The map key uniquely identifies this signal; only set(T) populates it.
             return staged ? staged.value : value;
         };
         const set = (next) => {
-            this.assertWrite();
+            this.#assertWrite();
             if (!this.inTransaction) {
                 this.transaction(() => set(next));
                 return;
             }
-            this.journal.push({ source, previous: this.pending.get(source) });
-            this.pending.set(source, {
+            this.#journal.push({ source, previous: this.#pending.get(source) });
+            this.#pending.set(source, {
                 value: next,
                 prepare: () => {
-                    if (this.pure(() => equals(value, next)))
+                    if (this.#pure(() => equals(value, next)))
                         return undefined;
                     return {
                         source,
@@ -284,10 +291,10 @@ export class Runtime {
             peek: () => this.untrack(get),
             set,
             update: (fn) => {
-                this.assertWrite();
+                this.#assertWrite();
                 set(this.untrack(() => fn(get())));
             },
-            subscribe: (listener) => this.observe(get, listener),
+            subscribe: (listener) => this.#observe(get, listener),
         };
     }
     /**
@@ -296,7 +303,7 @@ export class Runtime {
      * Dispose a manually owned derivation, or dispose its runtime/root.
      */
     derive(fn) {
-        this.assertAllocation();
+        this.#assertAllocation();
         let evaluating = false;
         let outcome;
         let previousDependencies;
@@ -319,33 +326,33 @@ export class Runtime {
                 throw new StateError('STATE_CYCLE', 'A derivation recursively depends on itself');
             evaluating = true;
             try {
-                return this.pure(fn);
+                return this.#pure(fn);
             }
             finally {
                 evaluating = false;
             }
         };
         const get = () => {
-            this.assertOpen();
+            this.#assertOpen();
             if (node.disposed)
                 throw new StateError('STATE_DISPOSED', 'The derivation has been disposed');
-            this.track(node);
+            this.#track(node);
             // Uncommitted reads never replace a committed cache or dependency graph.
             if (this.inTransaction) {
-                return this.pure(() => {
+                return this.#pure(() => {
                     // The node identity fixes T; this memo contains only this node's outcomes.
-                    const cached = this.stagedMemo?.get(node)?.outcome;
+                    const cached = this.#stagedMemo?.get(node)?.outcome;
                     if (cached)
                         return unwrap(cached);
                     const dependencies = new Set();
                     let staged;
                     try {
-                        staged = { ok: true, value: this.tracking(node, evaluate, dependencies) };
+                        staged = { ok: true, value: this.#tracking(node, evaluate, dependencies) };
                     }
                     catch (error) {
                         staged = { ok: false, error };
                     }
-                    this.stagedMemo?.set(node, { outcome: staged, dependencies });
+                    this.#stagedMemo?.set(node, { outcome: staged, dependencies });
                     return unwrap(staged);
                 });
             }
@@ -358,7 +365,7 @@ export class Runtime {
             previousDependencies = oldDependencies;
             node.dependencies = new Set();
             try {
-                outcome = { ok: true, value: this.tracking(node, evaluate) };
+                outcome = { ok: true, value: this.#tracking(node, evaluate) };
             }
             catch (error) {
                 outcome = { ok: false, error };
@@ -374,15 +381,15 @@ export class Runtime {
                 return;
             // Active reads have not installed subscriber edges yet. Keep them visible
             // through untrack, while allowing disposed observers to release their reads.
-            let inFlight = Array.from(this.reads).some((frame) => frame.node !== node && !frame.node.disposed && frame.dependencies.has(node));
+            let inFlight = Array.from(this.#reads).some((frame) => frame.node !== node && !frame.node.disposed && frame.dependencies.has(node));
             // A completed staged consumer can still be reused by the active evaluation.
-            for (const [consumer, read] of this.stagedMemo ?? []) {
+            for (const [consumer, read] of this.#stagedMemo ?? []) {
                 if (consumer !== node && !consumer.disposed && read.dependencies.has(node)) {
                     inFlight = true;
                     break;
                 }
             }
-            if ((node.subscribers.size !== 0 || inFlight) && !this.disposing) {
+            if ((node.subscribers.size !== 0 || inFlight) && !this.#disposing) {
                 throw new StateError('STATE_OBSERVED_DISPOSE', 'Unsubscribe dependent observers before disposing this derivation');
             }
             node.disposed = true;
@@ -391,20 +398,20 @@ export class Runtime {
             for (const dependency of node.dependencies)
                 dependency.subscribers.delete(node);
             node.dependencies.clear();
-            this.owned.delete(dispose);
+            this.#owned.delete(dispose);
         };
         // Root disposal tears down the whole owned graph, including dynamic edges.
-        this.owned.add(dispose);
-        return { get, peek: () => this.untrack(get), subscribe: (listener) => this.observe(get, listener), dispose };
+        this.#owned.add(dispose);
+        return { get, peek: () => this.untrack(get), subscribe: (listener) => this.#observe(get, listener), dispose };
     }
     /** Subscribe without an initial notification. The listener is deliberately untracked. */
     watch(read, listener, equals = Object.is) {
-        return this.observe(read, listener, equals);
+        return this.#observe(read, listener, equals);
     }
     // Internal getters are generic in T; the synchronous guard is checked at the
     // public callback boundary and again by pure() when a value is evaluated.
-    observe(read, listener, equals = Object.is) {
-        this.assertOpen();
+    #observe(read, listener, equals = Object.is) {
+        this.#assertOpen();
         if (this.inTransaction || pureDepth !== 0) {
             throw new StateError('STATE_OBSERVER_BOUNDARY', 'Create observers outside transactions and derivations');
         }
@@ -416,13 +423,13 @@ export class Runtime {
             dirty: true,
             invalidate: () => {
                 node.dirty = true;
-                this.observers.add(node);
+                this.#observers.add(node);
             },
             prepare: () => {
                 if (node.disposed || !node.dirty)
                     return undefined;
                 const next = evaluate();
-                if (this.pure(() => equals(previous, next)))
+                if (this.#pure(() => equals(previous, next)))
                     return undefined;
                 const before = previous;
                 previous = next;
@@ -438,7 +445,7 @@ export class Runtime {
             previousDependencies = old;
             node.dependencies = new Set();
             try {
-                return this.tracking(node, () => this.pure(read));
+                return this.#tracking(node, () => this.#pure(read));
             }
             finally {
                 finishDependencies(node, old);
@@ -455,8 +462,8 @@ export class Runtime {
             for (const dependency of node.dependencies)
                 dependency.subscribers.delete(node);
             node.dependencies.clear();
-            this.observers.delete(node);
-            this.owned.delete(dispose);
+            this.#observers.delete(node);
+            this.#owned.delete(dispose);
         };
         try {
             previous = evaluate();
@@ -465,19 +472,19 @@ export class Runtime {
             dispose();
             throw error;
         }
-        this.owned.add(dispose);
+        this.#owned.add(dispose);
         return dispose;
     }
     dispose() {
-        if (this.closed)
+        if (this.#closed)
             return;
-        if (this.inTransaction || this.notifying || pureDepth !== 0) {
+        if (this.inTransaction || this.#notifying || pureDepth !== 0) {
             throw new StateError('STATE_DISPOSE_BOUNDARY', 'Dispose the runtime outside an active transaction or notification');
         }
         const errors = [];
-        this.disposing = true;
+        this.#disposing = true;
         try {
-            for (const dispose of Array.from(this.owned).reverse()) {
+            for (const dispose of Array.from(this.#owned).reverse()) {
                 try {
                     dispose();
                 }
@@ -487,12 +494,12 @@ export class Runtime {
             }
         }
         finally {
-            this.disposing = false;
+            this.#disposing = false;
         }
         if (errors.length !== 0)
             throw new AggregateError(errors, 'Runtime cleanup failed');
-        this.closed = true;
-        this.pending.clear();
-        this.observers.clear();
+        this.#closed = true;
+        this.#pending.clear();
+        this.#observers.clear();
     }
 }

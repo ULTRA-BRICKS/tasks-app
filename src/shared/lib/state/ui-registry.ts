@@ -8,6 +8,7 @@ export interface UiValue<T> {
   attach(): () => void;
 }
 export interface UiRegistry {
+  readonly runtime: Runtime;
   value<T>(id: string, initial: T): UiValue<T>;
   inspect(): Readonly<Record<string, unknown>>;
   transact(fn: () => void): void;
@@ -32,12 +33,15 @@ export function createUiRegistry(): UiRegistry {
     mounted.clear();
   };
   return {
+    runtime,
     value<T>(id: string, initial: T): UiValue<T> {
       open();
       // An abandoned memo may be recreated while the old owner is still attached.
       // Reuse its actual signal, not a value copied at render time; attachment remains exclusive.
       const existing = mounted.get(id);
-      const signal = existing ? (existing.source as ReturnType<typeof runtime.signal<T>>) : runtime.signal(initial),
+      const signal = existing
+          ? (existing.source as ReturnType<typeof runtime.signal<T>>)
+          : runtime.signal(initial),
         record = { read: () => signal.peek(), source: signal };
       let readers = 0,
         mountedOnce = false;

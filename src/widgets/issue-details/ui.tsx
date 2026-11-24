@@ -69,8 +69,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
   const draftKey = `ticket-draft:${me?.id}:${issue.workspace_id}:${issue.id}`;
 
   const document = useInlineDocument(issue, draftKey);
-  const draft = document.draft,
-    dirty = document.dirty;
+  const dirty = document.dirty;
   const [comment, setComment] = useLocalState(''),
     [relationOpen, setRelationOpen] = useLocalState(false),
     [target, setTarget] = useLocalState(''),
@@ -209,8 +208,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
       <div className="detail-layout">
         <div className="detail-main">
           <DocumentText
-            title={draft.title}
-            description={draft.description}
+            {...document.text}
             onChange={document.change}
             onCommit={document.commit}
             onEditStart={document.beginEdit}
@@ -220,7 +218,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
           {dirty && (
             <output className="draft-banner">
               Local draft preserved.
-              {draft.version !== issue.version
+              {document.version !== issue.version
                 ? ' A newer server version exists. Saving will require reconciliation.'
                 : ''}
               <Button size="sm" variant="ghost" onClick={discard}>

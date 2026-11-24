@@ -34,7 +34,7 @@ test('CLI traverses real HTTP API: create, get, update, conflict, list', async (
       await f.request('POST', '/api/v1/tokens', { name: 'CLI test', scopes: ['read', 'write'] })
     ).data.token;
   const server = createServer(nodeHandler(f.app));
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(7183, '127.0.0.1', resolve));
   const port = server.address().port,
     env = { TICKETS_URL: `http://127.0.0.1:${port}`, TICKETS_TOKEN: token };
   try {
