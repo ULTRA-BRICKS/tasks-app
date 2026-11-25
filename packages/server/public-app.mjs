@@ -31,12 +31,7 @@ export async function createPublicApp(app, directory) {
       } catch {
         return response('Not found', 404);
       }
-      if (
-        path === '/api' ||
-        path.startsWith('/api/') ||
-        path === '/graphql' ||
-        path.startsWith('/.well-known/')
-      )
+      if (path === '/api' || path.startsWith('/api/') || path.startsWith('/.well-known/'))
         return app.fetch(request);
       if (!['GET', 'HEAD'].includes(request.method)) return response('Method not allowed', 405);
       if (

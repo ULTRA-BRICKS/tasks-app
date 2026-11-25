@@ -1,7 +1,5 @@
 import { captureSlackNotification } from '../integrations/slack-notifications.mjs';
-import { withSourceState } from '../linear-live/presentation.mjs';
 import { presentActivity } from './activity.mjs';
-import { queueNativeLinearChange } from '../../core/linear-events.mjs';
 import { identityDirectory, personAliases, resolvePerson } from '../../core/source-people.mjs';
 import { id, now, sha256, hmac, constantEqual } from '../../core/crypto.mjs';
 import { assert, missing, conflict, requirePermission } from '../../core/errors.mjs';
@@ -13,7 +11,7 @@ export async function getIssue(tx, actor, key, { includeDeleted = false } = {}) 
     `SELECT i.*,s.name AS status_name,s.category AS status_category,s.color AS status_color,COALESCE(u.name,sp.name) AS assignee_name,p.name AS project_name,t.key AS team_key FROM issues i JOIN statuses s ON s.id=i.status_id LEFT JOIN users u ON u.id=i.assignee_id LEFT JOIN source_people sp ON sp.id=i.assignee_source_id AND sp.workspace_id=i.workspace_id LEFT JOIN projects p ON p.id=i.project_id JOIN teams t ON t.id=i.team_id WHERE i.workspace_id=? AND (i.id=? OR i.key=?) ${includeDeleted ? '' : 'AND i.deleted_at IS NULL'}`,
     [actor.workspace_id, key, key],
   );
-  if (!issue) throw missing('Task', 'Issue');
+  if (!issue) throw missing('Task');
   issue.labels = await tx.all(
     'SELECT l.* FROM labels l JOIN issue_labels il ON il.label_id=l.id WHERE il.workspace_id=? AND il.issue_id=? ORDER BY l.name',
     [actor.workspace_id, issue.id],
@@ -117,13 +115,6 @@ export async function validateReferences(tx, actor, issue, labelIds) {
 }
 export async function recordActivity(tx, actor, issue, action, data = {}) {
   const created = now();
-  await queueNativeLinearChange(
-    tx,
-    actor,
-    data.comment_id ? 'comments' : 'issues',
-    data.comment_id ?? issue.id,
-    id(),
-  );
   await tx.exec(
     'INSERT INTO activity(id,workspace_id,issue_id,actor_id,action,data,created_at) VALUES(?,?,?,?,?,?,?)',
     [id(), actor.workspace_id, issue.id, actor.id, action, JSON.stringify(data), created],
@@ -177,6 +168,14 @@ async function replaceLabels(tx, actor, issueId, labels) {
       label,
     ]);
 }
+// Teams that were numbered by the retired tracker can hold numbers at or above next_number.
+async function nextIssueNumber(tx, actor, team) {
+  const highest = await tx.one(
+    'SELECT MAX(number) AS value FROM issues WHERE workspace_id=? AND team_id=?',
+    [actor.workspace_id, team.id],
+  );
+  return Math.max(team.next_number, Number(highest?.value ?? 0) + 1);
+}
 export async function createIssue(tx, actor, input, { idempotencyKey } = {}) {
   requirePermission(actor, 'write');
   await assertModule(tx, actor.workspace_id, 'tickets');
@@ -211,24 +210,14 @@ export async function createIssue(tx, actor, input, { idempotencyKey } = {}) {
     "SELECT id FROM statuses WHERE workspace_id=? AND team_id=? ORDER BY CASE WHEN category='unstarted' THEN 0 ELSE 1 END,position LIMIT 1",
     [actor.workspace_id, team.id],
   );
-  const numbering = await tx.one(
-    "SELECT config FROM module_settings WHERE workspace_id=? AND module='linear-numbering' AND enabled=1",
-    [actor.workspace_id],
-  );
-  const pending = numbering && JSON.parse(numbering.config).teamIds.includes(team.id);
-  const lowest = pending
-    ? await tx.one('SELECT MIN(number) AS value FROM issues WHERE workspace_id=? AND team_id=?', [
-        actor.workspace_id,
-        team.id,
-      ])
-    : null;
+  const number = await nextIssueNumber(tx, actor, team);
   const created = now();
   const issue = {
     id: id(),
     workspace_id: actor.workspace_id,
     team_id: team.id,
-    number: team.next_number,
-    key: `${team.key}-${team.next_number}`,
+    number,
+    key: `${team.key}-${number}`,
     title: input.title.trim(),
     description: input.description ?? '',
     kind: input.kind ?? 'issue',
@@ -243,19 +232,15 @@ export async function createIssue(tx, actor, input, { idempotencyKey } = {}) {
     estimate: input.estimate ?? null,
     start_date: input.start_date ?? null,
     due_date: input.due_date ?? null,
-    position: team.next_number * 1024,
+    position: number * 1024,
     version: 1,
     created_at: created,
     updated_at: created,
     archived_at: null,
     deleted_at: null,
   };
-  if (pending) {
-    issue.number = Math.min(0, Number(lowest?.value ?? 0)) - 1;
-    issue.key = 'PENDING-' + issue.id;
-  }
   await validateReferences(tx, actor, issue, input.label_ids ?? []);
-  if (!pending) await tx.exec('UPDATE teams SET next_number=next_number+1 WHERE id=?', [team.id]);
+  await tx.exec('UPDATE teams SET next_number=? WHERE id=?', [number + 1, team.id]);
   const columns = Object.keys(issue);
   await tx.exec(
     `INSERT INTO issues(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`,
@@ -580,7 +565,7 @@ export async function issueDetails(tx, actor, key) {
     [actor.workspace_id, issue.id],
   );
   const activity = await tx.all(
-    "SELECT a.*,CASE WHEN a.action='linear_imported_change' THEN COALESCE(sp.name,'Linear automation') ELSE u.name END AS actor_name FROM activity a JOIN users u ON u.id=a.actor_id LEFT JOIN source_people sp ON sp.id=a.actor_source_id AND sp.workspace_id=a.workspace_id WHERE a.workspace_id=? AND a.issue_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 200",
+    "SELECT a.*,CASE WHEN a.action='linear_imported_change' THEN COALESCE(sp.name,'Automation') ELSE u.name END AS actor_name FROM activity a JOIN users u ON u.id=a.actor_id LEFT JOIN source_people sp ON sp.id=a.actor_source_id AND sp.workspace_id=a.workspace_id WHERE a.workspace_id=? AND a.issue_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT 200",
     [actor.workspace_id, issue.id],
   );
   const people = (await identityDirectory(tx, actor.workspace_id)).byAlias;
@@ -614,8 +599,8 @@ export async function issueDetails(tx, actor, key) {
     ),
   );
   return {
-    ...(await withSourceState(tx, actor.workspace_id, 'issues', [issue]))[0],
-    comments: await withSourceState(tx, actor.workspace_id, 'comments', comments),
+    ...issue,
+    comments,
     activity: await presentActivity(tx, actor.workspace_id, issue.id, activity, links),
     relations,
     children,

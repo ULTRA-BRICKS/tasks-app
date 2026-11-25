@@ -1,7 +1,7 @@
-import { uuid, targetId } from '../../../imports/linear-source.mjs';
+import { uuid, targetId } from '../imported-history/source-ids.mjs';
 import { identityDirectory } from '../../core/source-people.mjs';
 
-// Linear history suffix, display label, source collection, empty value, presented field.
+// Imported-history field suffix, display label, source collection, empty value, presented field.
 const fields = [
   ['StateId', 'Status', 'workflowStates', 'Not set', 'status'],
   ['AssigneeId', 'Assignee', 'users', 'Unassigned', 'assignee'],
@@ -82,8 +82,8 @@ const unavailable = {
 };
 
 const verbs = new Set([
-  'created the task in Linear',
-  'commented in Linear',
+  'created the task in the previous tracker',
+  'commented in the previous tracker',
   'archived the task',
   'restored the task from the archive',
   'moved the task to trash',
@@ -98,8 +98,8 @@ export function describeImportedChange(
   const event = payload(raw),
     notes = [],
     changes = [];
-  if (event.sourceCreated === true) notes.push('created the task in Linear');
-  if (event.sourceCommented === true) notes.push('commented in Linear');
+  if (event.sourceCreated === true) notes.push('created the task in the previous tracker');
+  if (event.sourceCommented === true) notes.push('commented in the previous tracker');
   for (const [suffix, label, collection, empty, field] of fields) {
     const before = valueAt(event, 'from' + suffix),
       after = valueAt(event, 'to' + suffix);
@@ -109,7 +109,7 @@ export function describeImportedChange(
       if (value === null) return empty;
       if (collection)
         return (
-          // A Linear user shown by its canonical Tasks name when the projection knows it.
+          // An imported user shown by its canonical Tasks name when the projection knows it.
           (collection === 'users' && person(key(value))?.name) ||
           (object(value) ? text(value.name) : '') ||
           resolve(collection, key(value))
@@ -117,14 +117,14 @@ export function describeImportedChange(
       return scalar(field, value);
     };
     const change = { kind: 'value', field, label, from: render(before), to: render(after) };
-    // The canonical person behind a Linear user, for the client's avatar and person card.
+    // The canonical person behind an imported user, for the client's avatar and person card.
     if (collection === 'users') {
       change.from_id = before === null ? null : (person(key(before))?.id ?? null);
       change.to_id = after === null ? null : (person(key(after))?.id ?? null);
     }
     changes.push(change);
   }
-  // Linear history records that the description changed, never its text.
+  // Imported history records that the description changed, never its text.
   if (event.updatedDescription === true || list(event.changes?.descriptionUpdatedByIds).length)
     changes.push({
       kind: 'text',
@@ -149,7 +149,7 @@ export function describeImportedChange(
         ),
     ),
   ];
-  // Linear's abbreviated relation operation codes are not an API contract: do not invent their meaning.
+  // The abbreviated relation operation codes in imported history are not an API contract: do not invent their meaning.
   if (list(event.relationChanges).length) {
     notes.push(
       'updated task links' +
@@ -167,7 +167,9 @@ export function describeImportedChange(
   const unique = [...new Set(notes)];
   const summary =
     unique.find((note) => verbs.has(note)) ??
-    (changes.length ? 'updated the task' : (unique[0] ?? 'updated the task in Linear'));
+    (changes.length
+      ? 'updated the task'
+      : (unique[0] ?? 'updated the task in the previous tracker'));
   return { summary, changes, details: unique.filter((note) => note !== summary) };
 }
 
@@ -274,7 +276,7 @@ async function nativeNames(tx, workspace, events) {
     for (const value of [...list(labels?.from), ...list(labels?.to)]) add('labels', value);
   }
   const found = new Map();
-  // A stored person ID (member, Linear or Slack alias) shows its canonical name from the identity
+  // A stored person ID (member, imported or Slack alias) shows its canonical name from the identity
   // projection, as elsewhere on the server; IDs it does not know fall back to their stored names.
   const people = groups.get('people');
   if (people) {
@@ -407,14 +409,14 @@ export async function presentActivity(tx, workspace, issueId, rows, links = []) 
     ),
   );
   const directory = mentionsPeople ? await identityDirectory(tx, workspace) : null;
-  // Payloads name Linear user IDs (source_id), not stored person IDs; issueDetails names the row actor.
+  // Payloads name imported user IDs (source_id), not stored person IDs; issueDetails names the row actor.
   const person = (key) => directory?.bySource.get('linear:' + key);
   return parsed.map((row) =>
     row.action === 'linear_imported_change'
       ? {
           ...row,
           ...describeImportedChange(row.data, resolve, person),
-          actor_name: row.actor_source_id ? row.actor_name : 'Linear',
+          actor_name: row.actor_source_id ? row.actor_name : 'Automation',
         }
       : { ...row, ...describeNativeChange(row.action, row.data, name) },
   );

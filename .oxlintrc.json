@@ -7,12 +7,10 @@
   "ignorePatterns": [
     "dist/**",
     "storybook-static/**",
-    "vendor/**",
     "node_modules/**",
     "docs/openapi.json",
     "src/shared/config/tokens.ts",
-    "packages/contracts/request-types.ts",
-    "packages/generated/server-markdown.mjs"
+    "packages/contracts/request-types.ts"
   ],
   "rules": {
     "typescript/no-explicit-any": "off",

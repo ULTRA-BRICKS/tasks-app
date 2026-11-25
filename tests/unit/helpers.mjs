@@ -1,5 +1,4 @@
 import { resolveDevelopment } from '../../packages/config/development.mjs';
-import { withLinear } from '../../packages/linear/handler.mjs';
 import { createDatabase, migrate } from '../../packages/db/index.mjs';
 import { bootstrap } from '../../packages/server/modules/identity/service.mjs';
 import { createApp } from '../../packages/server/app.mjs';
@@ -46,10 +45,7 @@ export async function fixture(
     NODE_ENV: 'test',
     ...extra,
   };
-  const app = withLinear(
-    createApp({ db, env, storage, logger: { error: () => {} }, ...appOptions }),
-    { db, env },
-  );
+  const app = createApp({ db, env, storage, logger: { error: () => {} }, ...appOptions });
   let session;
   async function request(method, path, data, options = {}) {
     const headers = {

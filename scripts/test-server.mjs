@@ -1,6 +1,5 @@
 import { resolveDevelopment } from '../packages/config/development.mjs';
 const dev = resolveDevelopment(process.env);
-import { withLinear } from '../packages/linear/handler.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createDatabase, migrate } from '../packages/db/index.mjs';
@@ -27,24 +26,14 @@ await db.transaction(async (tx) => {
 });
 const server = createServer(
   nodeHandler(
-    withLinear(
-      createApp({
-        db,
-        env: {
-          NODE_ENV: 'test',
-          APP_URL: dev.appUrl,
-          AUTH_SECRET: 'synthetic-e2e-secret-not-used-in-production',
-        },
-      }),
-      {
-        db,
-        env: {
-          APP_URL: dev.appUrl,
-          AUTH_SECRET: 'synthetic-e2e-secret-not-used-in-production',
-          NODE_ENV: 'test',
-        },
+    createApp({
+      db,
+      env: {
+        NODE_ENV: 'test',
+        APP_URL: dev.appUrl,
+        AUTH_SECRET: 'synthetic-e2e-secret-not-used-in-production',
       },
-    ),
+    }),
   ),
 );
 await new Promise((resolve) => server.listen(dev.apiPort, dev.apiHost, resolve));

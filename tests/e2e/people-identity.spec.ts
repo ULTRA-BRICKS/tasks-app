@@ -18,16 +18,16 @@ test('People settings mark a same-provider email conflict for review without wri
   ).toHaveCount(0);
   const review = page.getByRole('region', { name: 'Identity review' });
   await expect(review).toBeVisible();
-  // Other suites may import more Linear people into the shared e2e database; scope to Sam.
+  // Other suites may import more imported people into the shared e2e database; scope to Sam.
   const conflict = review
     .locator('.identity-conflict')
-    .filter({ hasText: 'More than one Linear profile uses sam.rivera@example.test' });
+    .filter({ hasText: 'More than one Imported profile uses sam.rivera@example.test' });
   await expect(conflict).toHaveCount(1);
   const profiles = conflict.locator('.identity-profiles > li');
   await expect(profiles).toHaveCount(3);
   await expect(profiles.filter({ hasText: 'Member' })).toHaveCount(1);
   await expect(profiles.filter({ hasText: 'Sam R. (old)' })).toHaveCount(1);
-  await expect(profiles.filter({ hasText: 'Linear' })).toHaveCount(2);
+  await expect(profiles.filter({ hasText: 'Imported' })).toHaveCount(2);
   // The only controls are the read-only person cards (UB-77): no merge, split or write action.
   await expect(conflict.getByRole('button')).toHaveCount(3);
   await expect(review.locator('button:not([aria-haspopup="dialog"])')).toHaveCount(0);

@@ -7,8 +7,8 @@ const TOKEN = ['synthetic', 'slack', 'bot', 'credential'].join('-');
 const SYNC = '/api/v1/integrations/slack/profiles/sync';
 const ids = {
   teammate: '00000000-0000-4000-8000-000000000341',
-  linearOnly: '00000000-0000-4000-8000-000000000342',
-  linearBot: '00000000-0000-4000-8000-000000000343',
+  importedOnly: '00000000-0000-4000-8000-000000000342',
+  importedBot: '00000000-0000-4000-8000-000000000343',
   otherWorkspace: '00000000-0000-4000-8000-000000000344',
   foreignPerson: '00000000-0000-4000-8000-000000000345',
   slackProfile: '00000000-0000-4000-8000-000000000346',
@@ -75,9 +75,16 @@ async function setup({ env = {}, userMap, sourceMap } = {}) {
         'INSERT INTO source_people(id,workspace_id,provider,source_id,name,email) VALUES(?,?,?,?,?,?)',
         [id, workspace, provider, sourceId, name, email],
       );
-    await source(ids.linearOnly, f.init.workspace_id, 'linear', 'lin-1', 'Lin Only', 'lin@x.test');
     await source(
-      ids.linearBot,
+      ids.importedOnly,
+      f.init.workspace_id,
+      'linear',
+      'lin-1',
+      'Lin Only',
+      'lin@x.test',
+    );
+    await source(
+      ids.importedBot,
       f.init.workspace_id,
       'linear',
       'app-1',
@@ -94,7 +101,7 @@ async function setup({ env = {}, userMap, sourceMap } = {}) {
     team_id: f.init.team_id,
     notify: false,
     user_map: userMap ?? { U1: f.init.user_id, U2: ids.teammate },
-    source_person_map: sourceMap ?? { U3: ids.linearOnly },
+    source_person_map: sourceMap ?? { U3: ids.importedOnly },
   });
   expect(saved.status).toBe(200);
   return { f, api, logs };
@@ -180,7 +187,7 @@ test('sync pages users.list with the bot token and stores only mapped profiles, 
       { member_id: f.init.user_id, source_person_id: slackId('T1:U1'), via: 'slack_user_map' },
       { member_id: ids.teammate, source_person_id: slackId('T1:U2'), via: 'slack_user_map' },
       {
-        person_id: ids.linearOnly,
+        person_id: ids.importedOnly,
         source_person_id: slackId('T1:U3'),
         via: 'slack_source_person_map',
       },
@@ -197,17 +204,18 @@ test('sync pages users.list with the bot token and stores only mapped profiles, 
       avatar_url: photo('u1'),
     });
     expect(person(ids.teammate)).toMatchObject({ name: 'Mate', avatar_url: photo('u2') });
-    // A Linear author without a Tasks account gets the Slack name and photo through the new map.
-    expect(person(ids.linearOnly)).toMatchObject({
-      id: ids.linearOnly,
+    // An imported author without a Tasks account gets the Slack name and photo through the new map.
+    expect(person(ids.importedOnly)).toMatchObject({
+      id: ids.importedOnly,
       name: 'Lin Slack',
       avatar_url: photo('u3'),
     });
-    expect(new Set(person(ids.linearOnly)?.aliases)).toEqual(
-      new Set([ids.linearOnly, slackId('T1:U3')]),
+    expect(new Set(person(ids.importedOnly)?.aliases)).toEqual(
+      new Set([ids.importedOnly, slackId('T1:U3')]),
     );
     // Server-rendered names use the same projection.
-    const task = (await f.create({ title: 'Linear-only work', assignee_id: ids.linearOnly })).data;
+    const task = (await f.create({ title: 'Imported-only work', assignee_id: ids.importedOnly }))
+      .data;
     expect((await f.request('GET', '/api/v1/issues/' + task.id)).data.assignee_name).toBe(
       'Lin Slack',
     );
@@ -245,7 +253,7 @@ test('empty Slack names fall back to real_name, then to the mapped person (at mo
     await f.db.transaction((tx) =>
       tx.exec('UPDATE source_people SET name=? WHERE id=?', [
         ` ${'L'.repeat(250)} `,
-        ids.linearOnly,
+        ids.importedOnly,
       ]),
     );
     api.respond(page([member('U3', { display_name: '', real_name: '' })]));
@@ -301,8 +309,8 @@ test('a repeated sync is idempotent; deactivated users and bots stay stored and 
       catalog.source_people,
       catalog.identity_bindings,
     );
-    expect(people.find((p) => p.aliases.includes(ids.linearOnly))?.aliases).toEqual([
-      ids.linearOnly,
+    expect(people.find((p) => p.aliases.includes(ids.importedOnly))?.aliases).toEqual([
+      ids.importedOnly,
     ]);
     // The deactivated user keeps its row, its binding and its flag.
     expect(people.find((p) => p.id === ids.teammate)?.name).toBe('Mate');
@@ -483,7 +491,7 @@ test('a mapping saved while the sync reads Slack waits for the next sync instead
         team_id: f.init.team_id,
         notify: false,
         user_map: { U1: f.init.user_id, U2: ids.teammate },
-        source_person_map: { U3: ids.linearOnly, U4: added },
+        source_person_map: { U3: ids.importedOnly, U4: added },
       });
       expect(saved.status).toBe(200);
       return page(users);
@@ -543,7 +551,7 @@ test('saving notification settings without maps preserves both existing mapping 
     expect(after.user_map).toEqual(before.user_map);
     expect(after.source_person_map).toEqual(before.source_person_map);
     expect(after.user_map).toEqual({ U1: f.init.user_id, U2: ids.teammate });
-    expect(after.source_person_map).toEqual({ U3: ids.linearOnly });
+    expect(after.source_person_map).toEqual({ U3: ids.importedOnly });
     expect(api.calls).toEqual([]);
   } finally {
     await f.close();
@@ -637,21 +645,21 @@ test('imported-person mappings accept only existing non-Slack people of this wor
     await refused({ source_person_map: { U3: ids.slackProfile } }, 'INVALID_SOURCE_PERSON');
     // A member ID is not an imported person.
     await refused({ source_person_map: { U3: f.init.user_id } }, 'INVALID_SOURCE_PERSON');
-    await refused({ source_person_map: { U3: ids.linearBot } }, 'BOT_MAPPING');
+    await refused({ source_person_map: { U3: ids.importedBot } }, 'BOT_MAPPING');
     await refused(
-      { user_map: { U3: f.init.user_id }, source_person_map: { U3: ids.linearOnly } },
+      { user_map: { U3: f.init.user_id }, source_person_map: { U3: ids.importedOnly } },
       'AMBIGUOUS_MAPPING',
     );
     await refused(
-      { source_person_map: { U3: ids.linearOnly, U4: ids.linearOnly } },
+      { source_person_map: { U3: ids.importedOnly, U4: ids.importedOnly } },
       'AMBIGUOUS_MAPPING',
     );
     const accepted = await save({
       user_map: { U1: f.init.user_id },
-      source_person_map: { U3: ids.linearOnly },
+      source_person_map: { U3: ids.importedOnly },
     });
     expect(accepted.status).toBe(200);
-    expect(accepted.data.config.source_person_map).toEqual({ U3: ids.linearOnly });
+    expect(accepted.data.config.source_person_map).toEqual({ U3: ids.importedOnly });
   } finally {
     await f.close();
   }

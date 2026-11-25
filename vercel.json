@@ -9,22 +9,11 @@
   "functions": {
     "api/index.mjs": {
       "maxDuration": 60,
-      "includeFiles": "{packages/db/migrations/*.sql,packages/linear/schema.graphql,packages/generated/server-markdown.mjs,docs/openapi.json}"
-    },
-    "api/linear-consumer.mjs": {
-      "maxDuration": 60,
-      "includeFiles": "{packages/db/migrations/*.sql,packages/linear/schema.graphql,packages/generated/server-markdown.mjs,docs/openapi.json}",
-      "experimentalTriggers": [
-        {
-          "type": "queue/v2beta",
-          "topic": "tasks-linear-sync",
-          "retryAfterSeconds": 30
-        }
-      ]
+      "includeFiles": "{packages/db/migrations/*.sql,docs/openapi.json}"
     },
     "api/slack-consumer.mjs": {
       "maxDuration": 60,
-      "includeFiles": "{packages/db/migrations/*.sql,packages/linear/schema.graphql,packages/generated/server-markdown.mjs,docs/openapi.json}",
+      "includeFiles": "{packages/db/migrations/*.sql,docs/openapi.json}",
       "experimentalTriggers": [
         {
           "type": "queue/v2beta",
@@ -37,10 +26,6 @@
   "rewrites": [
     {
       "source": "/.well-known/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/graphql",
       "destination": "/api/index"
     },
     {
@@ -60,10 +45,6 @@
     {
       "path": "/api/internal/account-email",
       "schedule": "0 0 * * *"
-    },
-    {
-      "path": "/api/internal/linear-sync",
-      "schedule": "30 4 * * *"
     },
     {
       "path": "/api/internal/slack-notifications",

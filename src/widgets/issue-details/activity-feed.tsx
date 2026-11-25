@@ -162,7 +162,7 @@ function ChangeLine({ lead, change }: { lead: ReactNode; change: ActivityChange 
     return change.from === null || change.to === null ? (
       <Line lead={lead}>
         edited the description{' '}
-        <span className="activity-note">(Linear history does not include the text)</span>
+        <span className="activity-note">(imported history does not include the text)</span>
       </Line>
     ) : (
       <DescriptionLine lead={lead} label={change.label} from={change.from} to={change.to} />
@@ -207,9 +207,9 @@ function EntryLine({ lead, line }: { lead: ReactNode; line: ActivityLine }) {
 // Backlog` — with the time at the end of the first line and viewable description edits.
 export function ActivityFeed({ activity }: { activity: Activity[] }) {
   return groupActivity(activity).map((entry) => {
-    // Imported history names the source person (none for Linear automation); native events name
+    // Imported history names the source person (none for automation); native events name
     // the member, as the server resolves names. The group key (actor_id, actor_source_id,
-    // actor_name) never mixes the two, since the server names automation 'Linear automation',
+    // actor_name) never mixes the two, since the server names automation 'Automation',
     // so the first event decides for the whole entry.
     const [first] = entry.events;
     const person =

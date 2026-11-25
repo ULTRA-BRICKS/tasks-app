@@ -1,5 +1,5 @@
 import { providerRequestTimeout } from './delivery-budget.mjs';
-import { linearQueueDriver } from '../linear-live/runtime.mjs';
+import { queueDriver } from '../../runtime.mjs';
 import { withSlackRequest } from './slack-wake.mjs';
 /** Durable Slack delivery reached by workers, queue wakes and cron recovery.
  * Database leases serialize each configured workspace/channel; network receipts are persisted.
@@ -370,7 +370,7 @@ export async function dispatchSlackNotifications(
     { readOnly: true, timeoutMs: Math.max(1, deadline - clock()) },
   );
   const jobs = state.jobs;
-  if (linearQueueDriver(env) === 'postgres') return { sent: 0, pending: jobs.length };
+  if (queueDriver(env) === 'postgres') return { sent: 0, pending: jobs.length };
   if (!jobs.length) return { sent: 0 };
   const publish = send ?? (await import('@vercel/queue')).send;
   for (const job of jobs) {
@@ -518,7 +518,7 @@ export function withSlackWake(app, { db, env, defer, logger = console, ...option
   };
 }
 
-// Independent of Linear and email workers; safe while another deployment owns Linear.
+// Independent of the main worker and email delivery.
 export async function runSlackWorkerTick(db, env, options = {}) {
   const { inspectReadiness } = await import('../../readiness.mjs');
   const readiness = await inspectReadiness(db);

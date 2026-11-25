@@ -33,7 +33,7 @@ export const descriptionSchema = getSchema(extensions);
 const markdown = new MarkdownManager({ extensions, markedOptions: { gfm: true } });
 const syntaxOptions = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] };
 const syntaxTree = (value: string): SyntaxNode => fromMarkdown(value, syntaxOptions);
-// Same equivalence as the server's Linear source comparison: positions and list looseness ignored.
+// Syntax-tree equivalence: positions and list looseness are ignored.
 const semantic = (nodes: SyntaxNode[]) =>
   JSON.stringify(nodes, (key, item) => (key === 'position' || key === 'spread' ? undefined : item));
 const INLINE_ATOMS: Record<string, true> = {

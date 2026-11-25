@@ -32,8 +32,7 @@ Do not claim recovery after browser eviction or device loss without an actual ba
 
 Passwords, session cookies and authentication proofs are not draft data and must not be
 transferred between origins. Users reconnect through the canonical origin's normal
-authentication flow. The ordered [canonical handover prerequisites](CANONICAL-ORIGIN-OPERATOR.md#1-prepare-the-canonical-service-with-its-worker-stopped)
-also require current access and data-preservation evidence.
+authentication flow.
 
 ## Historical release boundary
 

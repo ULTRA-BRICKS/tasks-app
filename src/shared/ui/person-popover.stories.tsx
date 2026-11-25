@@ -11,23 +11,23 @@ const jamie: PersonProfile = {
   avatar_url: null,
   email: 'jamie@example.test',
   membership: 'Admin',
-  accounts: ['Tasks', 'Linear', 'Slack'],
+  accounts: ['Tasks', 'Imported', 'Slack'],
   bot: false,
   needs_review: false,
   is_viewer: false,
   tasks_href: '/tasks?assignee_id=jamie',
 };
 const imported: PersonProfile = {
-  id: 'linear-sam-a',
+  id: 'imported-sam-a',
   name: 'Sam A',
   avatar_url: null,
   email: 'sam@example.test',
   membership: 'No Tasks account',
-  accounts: ['Linear'],
+  accounts: ['Imported'],
   bot: false,
   needs_review: true,
   is_viewer: false,
-  tasks_href: '/tasks?assignee_id=linear-sam-a',
+  tasks_href: '/tasks?assignee_id=imported-sam-a',
 };
 /** Test harness only: shows where View tasks navigated. */
 function Location() {
@@ -76,7 +76,7 @@ export const Profile: Story = {
     const popup = within(await card(canvasElement));
     await expect(popup.getByText('jamie@example.test')).toBeVisible();
     await expect(popup.getByText('Admin')).toBeVisible();
-    await expect(popup.getByText('Tasks · Linear · Slack')).toBeVisible();
+    await expect(popup.getByText('Tasks · Imported · Slack')).toBeVisible();
     await expect(popup.queryByText('Needs review')).not.toBeInTheDocument();
     await expect(popup.getByRole('link', { name: 'View tasks' })).toHaveAttribute(
       'href',
@@ -206,13 +206,13 @@ export const EmailWithheld: Story = {
 
 /** An imported, conflict-separated profile; the visible text keeps the profile's own name. */
 export const ImportedNeedsReview: Story = {
-  args: { profile: imported, display: 'name', label: 'Sam A (Linear)' },
+  args: { profile: imported, display: 'name', label: 'Sam A (Imported)' },
   play: async ({ canvasElement }) => {
-    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Sam A (Linear)' }));
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Sam A (Imported)' }));
     const popup = within(await card(canvasElement, 'Sam A'));
     await expect(popup.getByText('Needs review')).toBeVisible();
     await expect(popup.getByText('No Tasks account')).toBeVisible();
-    await expect(popup.getByText('Linear')).toBeVisible();
+    await expect(popup.getByText('Imported')).toBeVisible();
   },
 };
 

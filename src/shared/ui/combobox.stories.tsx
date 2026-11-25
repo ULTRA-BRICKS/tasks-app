@@ -145,7 +145,7 @@ export const PeopleShowAvatars: Story = {
 // An option's description sits under its name, whatever decorations lead the option:
 // none, an avatar, a label colour, or both (Combobox renders both when an option has both).
 const described: Option[] = [
-  { value: 'robin', label: 'Robin Park', description: 'Linear · Needs review' },
+  { value: 'robin', label: 'Robin Park', description: 'Imported · Needs review' },
   { value: 'ada', label: 'Ada Lovelace', description: 'ada@example.test', avatar_url: null },
   { value: 'bug', label: 'Bug', description: 'Engineering', color: '#e5484d' },
   {

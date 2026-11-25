@@ -1,7 +1,6 @@
 import { json, body } from '../http.mjs';
 import { syncSlackActivation } from '../modules/integrations/slack-notifications.mjs';
 import { listInvitations } from '../modules/identity/invitation-list.mjs';
-import { queueNativeLinearChange } from '../core/linear-events.mjs';
 import { emailConfiguration, enqueueAccountEmail } from '../modules/email/service.mjs';
 import { createIdempotently } from '../core/idempotency.mjs';
 import { AppError, assert, requirePermission } from '../core/errors.mjs';
@@ -58,7 +57,6 @@ async function createStatus({ request, run }) {
         'INSERT INTO statuses(id,workspace_id,team_id,name,category,color,position) VALUES(?,?,?,?,?,?,?)',
         Object.values(row),
       );
-      await queueNativeLinearChange(tx, a, 'workflowStates', row.id, 1);
       return row;
     }),
     201,
@@ -88,7 +86,6 @@ async function createLabel({ request, run }) {
             'INSERT INTO labels(id,workspace_id,name,color) VALUES(?,?,?,?)',
             Object.values(row),
           );
-          await queueNativeLinearChange(tx, a, 'issueLabels', row.id, 1);
           return row;
         },
       ),

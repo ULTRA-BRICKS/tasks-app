@@ -56,11 +56,11 @@ test('every legacy ID resolves to one picker entry while review conflicts and bo
       { id: 'danny', name: 'Danny', email: 'danny@example.test', role: 'member' },
     ],
     source_people: [
-      profile('ultra-linear', 'Ultra L', 'ULTRA@example.test', 'linear'),
+      profile('ultra-imported', 'Ultra L', 'ULTRA@example.test', 'linear'),
       profile('ultra-slack', 'Ultra S', 'private@example.test', 'slack'),
       profile('ci-bot', 'CI', 'ultra@example.test', 'slack', { bot: true }),
-      profile('danny-linear-1', 'Danny', 'danny@example.test', 'linear'),
-      profile('danny-linear-2', 'Danny', 'danny@example.test', 'linear'),
+      profile('danny-imported-1', 'Danny', 'danny@example.test', 'linear'),
+      profile('danny-imported-2', 'Danny', 'danny@example.test', 'linear'),
     ],
     identity_bindings: [
       { member_id: 'ultra', source_person_id: 'ultra-slack', via: 'slack_user_map' },
@@ -70,13 +70,13 @@ test('every legacy ID resolves to one picker entry while review conflicts and bo
   expect(options.map((option) => [option.value, option.label, option.description])).toEqual([
     ['ci-bot', 'CI', 'Bot'],
     ['danny', 'Danny', 'Member · Needs review'],
-    ['danny-linear-1', 'Danny', 'Linear · Needs review'],
-    ['danny-linear-2', 'Danny', 'Linear · Needs review'],
+    ['danny-imported-1', 'Danny', 'Imported · Needs review'],
+    ['danny-imported-2', 'Danny', 'Imported · Needs review'],
     ['ultra', 'Ultra S', undefined],
   ]);
-  for (const id of ['ultra', 'ultra-linear', 'ultra-slack'])
+  for (const id of ['ultra', 'ultra-imported', 'ultra-slack'])
     expect(canonicalPersonValue(c, id)).toBe('ultra');
-  for (const id of ['danny', 'danny-linear-1', 'danny-linear-2'])
+  for (const id of ['danny', 'danny-imported-1', 'danny-imported-2'])
     expect(canonicalPersonValue(c, id)).toBe(id);
   expect(identityConflicts(c)).toMatchObject([
     { kind: 'same_provider_email', email: 'danny@example.test', providers: ['linear'] },
@@ -90,11 +90,11 @@ test('assignee suggestions describe a person by email unless a bot or review lab
       { id: 'danny', name: 'Danny', email: 'danny@example.test', role: 'member' },
     ],
     source_people: [
-      profile('ultra-linear', 'Ultra L', 'ULTRA@example.test', 'linear'),
+      profile('ultra-imported', 'Ultra L', 'ULTRA@example.test', 'linear'),
       profile('ultra-slack', 'Ultra S', 'private@example.test', 'slack'),
       profile('ci-bot', 'CI', 'ci@example.test', 'slack', { bot: true }),
-      profile('danny-linear', 'Danny', 'danny@example.test', 'linear'),
-      profile('danny-linear-2', 'Danny', 'danny@example.test', 'linear'),
+      profile('danny-imported', 'Danny', 'danny@example.test', 'linear'),
+      profile('danny-imported-2', 'Danny', 'danny@example.test', 'linear'),
       profile('robin', 'Robin', null, 'slack'),
     ],
     identity_bindings: [
@@ -114,8 +114,8 @@ test('assignee suggestions describe a person by email unless a bot or review lab
   ).toEqual([
     ['ci-bot', 'CI', 'Bot', ['CI', 'ci@example.test']],
     ['danny', 'Danny', 'Member · Needs review', ['Danny', 'danny@example.test']],
-    ['danny-linear', 'Danny', 'Linear · Needs review', ['Danny', 'danny@example.test']],
-    ['danny-linear-2', 'Danny', 'Linear · Needs review', ['Danny', 'danny@example.test']],
+    ['danny-imported', 'Danny', 'Imported · Needs review', ['Danny', 'danny@example.test']],
+    ['danny-imported-2', 'Danny', 'Imported · Needs review', ['Danny', 'danny@example.test']],
     ['robin', 'Robin', undefined, ['Robin']],
     [
       'ultra',
@@ -130,7 +130,7 @@ test('assignee suggestions describe a person by email unless a bot or review lab
   expect(readonly.every((option) => option.disabled)).toBe(true);
   // The plain person options of other pickers (filters, lead, owner) show no email.
   expect(personOptions(c).find((option) => option.value === 'ultra')?.description).toBeUndefined();
-  // A Slack profile's email is searchable in no picker, only the account's and Linear's are.
+  // A Slack profile's email is searchable in no picker, only the account's and the imported profile's are.
   const searchable = (option: { keywords?: readonly string[] } | undefined) => option?.keywords;
   expect(searchable(personOptions(c).find((option) => option.value === 'ultra'))).not.toContain(
     'private@example.test',
@@ -141,7 +141,7 @@ test('picker search matches every alias name and email of a person, not only the
     people: [{ id: 'ultra', name: 'Ultra', email: 'ultra@example.test', role: 'owner' }],
     source_people: [
       {
-        id: 'ultra-linear',
+        id: 'ultra-imported',
         name: 'Ultra L',
         email: 'ULTRA@example.test',
         provider: 'linear',

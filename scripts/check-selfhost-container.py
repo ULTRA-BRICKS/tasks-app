@@ -12,6 +12,16 @@ import uuid
 from pathlib import Path
 
 
+def wait_for_postgres(docker, db_name: str) -> None:
+    for _ in range(45):
+        try:
+            docker('exec', db_name, 'pg_isready', '-U', 'fixture', '-d', 'fixture')
+            return
+        except RuntimeError:
+            time.sleep(1)
+    raise RuntimeError('Fixture PostgreSQL did not become ready')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--image', required=True)
@@ -37,7 +47,7 @@ def main() -> None:
             'NODE_ENV=production', 'APP_URL=https://tasks.example.test',
             'DATABASE_URL=postgresql://fixture:' + password + '@pg:5432/fixture',
             'AUTH_SECRET=' + auth, 'TASKS_DEPLOYMENT_ID=synthetic-container',
-            'LINEAR_QUEUE_DRIVER=postgres', 'BOOTSTRAP_EMAIL=owner@example.test',
+            'TASKS_QUEUE_DRIVER=postgres', 'BOOTSTRAP_EMAIL=owner@example.test',
             'BOOTSTRAP_NAME=Acceptance', 'BOOTSTRAP_PASSWORD=' + password,
             'WORKSPACE_NAME=Synthetic acceptance', 'WORKSPACE_SLUG=synthetic',
         ]) + '\n')
@@ -50,14 +60,7 @@ def main() -> None:
             network_created = True
             docker('run', '-d', '--name', db_name, '--network', prefix, '--network-alias', 'pg', '--env-file', str(pg_env), 'postgres:17')
             resources.append(db_name)
-            for _ in range(45):
-                try:
-                    docker('exec', db_name, 'pg_isready', '-U', 'fixture', '-d', 'fixture')
-                    break
-                except RuntimeError:
-                    time.sleep(1)
-            else:
-                raise RuntimeError('Fixture PostgreSQL did not become ready')
+            wait_for_postgres(docker, db_name)
             docker('run', '--rm', '--network', prefix, '--env-file', str(env_file), args.image, 'bun', 'scripts/db.mjs', 'migrate')
             docker('run', '-d', '--name', app_name, '--network', prefix, '--env-file', str(env_file),
                    '--read-only', '--tmpfs', '/tmp:rw,nosuid,size=64m', '--cap-drop=ALL',

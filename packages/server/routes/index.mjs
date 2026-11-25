@@ -1,22 +1,21 @@
 import { systemRoutes } from './system.mjs';
 import { authRoutes } from './auth.mjs';
 import { workspaceRoutes } from './workspace.mjs';
-import { linearRoutes } from './linear.mjs';
+import { importedHistoryRoutes } from './imported-history.mjs';
 import { organizationRoutes } from './organization.mjs';
 import { issuesRoutes } from './issues.mjs';
 import { planningRoutes } from './planning.mjs';
 import { attachmentsRoutes } from './attachments.mjs';
 import { integrationsRoutes } from './integrations.mjs';
 
-// First match wins, so overlapping patterns (for example imports/linear/bind before the
-// imports/linear/<run> pattern) keep their relative order across and within groups.
+// First match wins, so overlapping patterns keep their relative order across and within groups.
 // A route names an exact `path` or a `pattern`, optionally narrowed by `method` (string or list);
 // a route without `method` receives every method and answers unsupported ones itself.
 const routes = [
   ...systemRoutes,
   ...authRoutes,
   ...workspaceRoutes,
-  ...linearRoutes,
+  ...importedHistoryRoutes,
   ...organizationRoutes,
   ...issuesRoutes,
   ...planningRoutes,

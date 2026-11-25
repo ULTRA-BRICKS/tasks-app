@@ -192,6 +192,23 @@ t('parent hierarchy cannot form a cycle', async (f) => {
   assert.equal(r.status, 422);
   assert.equal(r.data.error.code, 'HIERARCHY_CYCLE');
 });
+t('a team whose counter trails its highest number still creates tasks', async (f) => {
+  const first = (await f.create()).data;
+  const team = await f.db.transaction((tx) =>
+    tx.one('SELECT id,key FROM teams WHERE id=?', [first.team_id]),
+  );
+  await f.db.transaction((tx) =>
+    tx.exec('UPDATE teams SET next_number=? WHERE id=?', [first.number, team.id]),
+  );
+  const next = await f.create();
+  assert.equal(next.status, 201);
+  assert.equal(next.data.number, first.number + 1);
+  assert.equal(next.data.key, `${team.key}-${first.number + 1}`);
+  const after = await f.db.transaction((tx) =>
+    tx.one('SELECT next_number FROM teams WHERE id=?', [team.id]),
+  );
+  assert.equal(Number(after.next_number), first.number + 2);
+});
 t('blocking DAG rejects loops; symmetric related links deduplicate', async (f) => {
   const a = (await f.create()).data,
     b = (await f.create()).data;

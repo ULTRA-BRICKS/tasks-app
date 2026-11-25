@@ -7,13 +7,13 @@ import {
 import { canonicalPeople } from '../../src/shared/lib/canonical-people.mjs';
 const ids = {
   member: '00000000-0000-4000-8000-000000000291',
-  linear: '00000000-0000-4000-8000-000000000292',
+  imported: '00000000-0000-4000-8000-000000000292',
   slack: '00000000-0000-4000-8000-000000000293',
   teamOne: '00000000-0000-4000-8000-000000000294',
   teamTwo: '00000000-0000-4000-8000-000000000295',
   bot: '00000000-0000-4000-8000-000000000296',
 };
-/** Synthetic identities only: two accounts, a Linear alias and bot, and Slack profiles. */
+/** Synthetic identities only: two accounts, an imported alias and bot, and Slack profiles. */
 async function seed(f) {
   await f.db.transaction(async (tx) => {
     await tx.exec(
@@ -29,8 +29,14 @@ async function seed(f) {
         'INSERT INTO source_people(id,workspace_id,provider,source_id,name,email) VALUES(?,?,?,?,?,?)',
         [id, f.init.workspace_id, provider, sourceId, name, email],
       );
-    await source(ids.linear, 'linear', 'linear-owner', 'Owner in Linear', 'OWNER@example.test');
-    await source(ids.bot, 'linear', 'linear-app', 'Codex', 'x@oauthapp.linear.app');
+    await source(
+      ids.imported,
+      'linear',
+      'imported-owner',
+      'Owner in imported history',
+      'OWNER@example.test',
+    );
+    await source(ids.bot, 'linear', 'imported-app', 'Codex', 'x@oauthapp.linear.app');
     await source(ids.slack, 'slack', 'T1:U1', 'Owner in Slack', 'owner.private@example.test');
     // One Slack user ID under two Slack teams: a mapping to it is ambiguous.
     await source(ids.teamOne, 'slack', 'T1:U3', 'Teammate in Slack', null);
@@ -57,7 +63,7 @@ test('catalog applies only unambiguous Slack mappings of an enabled Slack module
       catalog.identity_bindings,
     );
     const owner = people.find((person) => person.id === f.init.user_id);
-    expect(new Set(owner?.aliases)).toEqual(new Set([f.init.user_id, ids.linear, ids.slack]));
+    expect(new Set(owner?.aliases)).toEqual(new Set([f.init.user_id, ids.imported, ids.slack]));
     for (const id of [ids.teamOne, ids.teamTwo, ids.bot, ids.member])
       expect(people.find((person) => person.aliases.includes(id))?.aliases).toEqual([id]);
     expect(catalog.source_people.find((person) => person.id === ids.bot)?.bot).toBe(true);
@@ -73,15 +79,16 @@ test('server names and assignee filters use the canonical person across aliases'
   const f = await fixture();
   try {
     await seed(f);
-    const aliasTask = (await f.create({ title: 'Assigned in Linear', assignee_id: ids.linear }))
-      .data;
+    const aliasTask = (
+      await f.create({ title: 'Assigned in imported history', assignee_id: ids.imported })
+    ).data;
     const memberTask = (await f.create({ title: 'Assigned here', assignee_id: f.init.user_id }))
       .data;
     const botTask = (await f.create({ title: 'Assigned to an app', assignee_id: ids.bot })).data;
     await f.db.transaction(async (tx) => {
       await tx.exec(
         "INSERT INTO comments(id,workspace_id,issue_id,author_id,author_source_id,body,created_at,updated_at) VALUES('00000000-0000-4000-8000-000000000297',?,?,?,?,'Imported comment','2026-09-29T00:00:00.000Z','2026-09-29T00:00:00.000Z')",
-        [f.init.workspace_id, aliasTask.id, f.init.user_id, ids.linear],
+        [f.init.workspace_id, aliasTask.id, f.init.user_id, ids.imported],
       );
       await tx.exec(
         "INSERT INTO activity(id,workspace_id,issue_id,actor_id,actor_source_id,action,data,created_at) VALUES('00000000-0000-4000-8000-000000000298',?,?,?,?,'linear_imported_change',?,'2026-09-29T00:00:01.000Z')",
@@ -89,12 +96,12 @@ test('server names and assignee filters use the canonical person across aliases'
           f.init.workspace_id,
           aliasTask.id,
           f.init.user_id,
-          ids.linear,
-          JSON.stringify({ fromAssigneeId: null, toAssigneeId: 'linear-owner' }),
+          ids.imported,
+          JSON.stringify({ fromAssigneeId: null, toAssigneeId: 'imported-owner' }),
         ],
       );
     });
-    const name = 'Owner in Slack'; // Slack presentation of the member, its Linear alias and bound profile.
+    const name = 'Owner in Slack'; // Slack presentation of the member, its Imported alias and bound profile.
     expect((await f.request('GET', '/api/v1/issues/' + aliasTask.id)).data.assignee_name).toBe(
       name,
     );
@@ -104,10 +111,10 @@ test('server names and assignee filters use the canonical person across aliases'
     const all = await list({});
     expect(all.find((issue) => issue.id === aliasTask.id)?.assignee_name).toBe(name);
     expect(all.find((issue) => issue.id === botTask.id)?.assignee_name).toBe('Codex');
-    for (const person of [f.init.user_id, ids.linear, ids.slack, 'me'])
+    for (const person of [f.init.user_id, ids.imported, ids.slack, 'me'])
       expect(await titles({ assignee_id: person })).toEqual([
         'Assigned here',
-        'Assigned in Linear',
+        'Assigned in imported history',
       ]);
     expect(await titles({ assignee_id: ids.bot })).toEqual(['Assigned to an app']);
     expect(await titles({ assignee_id: ids.member })).toEqual([]);
@@ -117,7 +124,7 @@ test('server names and assignee filters use the canonical person across aliases'
     const imported = details.activity.find((a) => a.action === 'linear_imported_change');
     expect(imported?.actor_name).toBe(name);
     expect(imported?.changes).toEqual([
-      // The Linear user's canonical person, so the client can show that person's avatar and card.
+      // The Imported user's canonical person, so the client can show that person's avatar and card.
       {
         kind: 'value',
         field: 'assignee',
@@ -128,10 +135,10 @@ test('server names and assignee filters use the canonical person across aliases'
         to_id: f.init.user_id,
       },
     ]);
-    // A native reassignment to the Linear alias names the canonical person, not the alias row.
+    // A native reassignment to the Imported alias names the canonical person, not the alias row.
     const reassigned = await f.request('PATCH', '/api/v1/issues/' + botTask.id, {
       version: botTask.version,
-      assignee_id: ids.linear,
+      assignee_id: ids.imported,
     });
     expect(reassigned.status).toBe(200);
     const native = (await f.request('GET', '/api/v1/issues/' + botTask.id)).data.activity.find(
@@ -145,7 +152,7 @@ test('server names and assignee filters use the canonical person across aliases'
         from: 'Codex',
         to: name,
         from_id: ids.bot,
-        to_id: ids.linear,
+        to_id: ids.imported,
       },
     ]);
     const posted = await f.request('POST', '/api/v1/issues/' + aliasTask.id + '/comments', {
@@ -162,7 +169,7 @@ test('catalog projection leaves account, role and history counts unchanged', asy
   const f = await fixture();
   try {
     await seed(f);
-    const assigned = await f.create({ title: 'Imported attribution', assignee_id: ids.linear });
+    const assigned = await f.create({ title: 'Imported attribution', assignee_id: ids.imported });
     expect(assigned.status).toBe(201);
     expect(
       (
@@ -209,7 +216,7 @@ test('catalog projection leaves account, role and history counts unchanged', asy
     expect(report.counts).toMatchObject({ members: 2, sources: 5, canonical_people: 5 });
     expect(await snapshot()).toEqual(before);
     const issue = (await f.request('GET', '/api/v1/issues/' + assigned.data.id)).data;
-    expect(issue.assignee_id).toBe(ids.linear);
+    expect(issue.assignee_id).toBe(ids.imported);
   } finally {
     await f.close();
   }

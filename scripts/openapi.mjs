@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'node:path';
 import { schemas, filters } from '../packages/contracts/schemas.mjs';
-import { TASK_CODE_PATTERN } from '../packages/server/modules/linear-numbering/history.mjs';
+import { TASK_CODE_PATTERN } from '../packages/server/modules/tickets/code-history.mjs';
 export function toType(schema) {
   if (schema.anyOf) return schema.anyOf.map(toType).join(' | ');
   if (schema.enum) return schema.enum.map((v) => JSON.stringify(v)).join(' | ');
@@ -26,71 +26,6 @@ export function toType(schema) {
   throw new Error('Unrecognized request schema');
 }
 const operations = [
-  [
-    '/v1/task-references/linear/{organizationId}/{sourceId}',
-    'get',
-    null,
-    'Resolve an exact Linear identity in the authenticated workspace to its current task',
-    'read',
-  ],
-  [
-    '/v1/sync/linear/migration-notices',
-    'post',
-    'LinearNoticeBackfill',
-    'Preview or enqueue signed migration notices without changing business descriptions',
-    'admin',
-  ],
-  [
-    '/v1/sync/linear/retry',
-    'post',
-    'LinearSyncRetry',
-    'Retry selected terminal synchronization jobs without dropping proof',
-    'admin',
-  ],
-  ['/v1/sync/linear/status', 'get', null, 'Read bidirectional synchronization status', 'admin'],
-  [
-    '/v1/sync/linear/configure',
-    'post',
-    'LinearSyncConfig',
-    'Configure verified Linear organization and writer',
-    'admin',
-  ],
-  ['/v1/sync/linear/reconcile', 'post', null, 'Schedule bounded durable catch-up', 'admin'],
-  [
-    '/v1/sync/linear/origin-maintenance',
-    'post',
-    'OriginMaintenance',
-    'Preview or apply canonical-origin references with source and version guards',
-    'admin',
-  ],
-  [
-    '/v1/sync/linear/numbering/graph',
-    'get',
-    null,
-    'Read bounded workspace identity and reference graph',
-    'admin',
-  ],
-  [
-    '/v1/sync/linear/numbering',
-    'post',
-    'LinearNumbering',
-    'Preview or apply Linear canonical numbering',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/append',
-    'post',
-    'LinearAppend',
-    'Preview or append missing source UUID records',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/bind',
-    'post',
-    'LinearBind',
-    'Bind exported source UUIDs to existing native records',
-    'admin',
-  ],
   ['/v1/workspace/policy', 'get', null, 'Read workspace invitation-domain policy', 'admin'],
   [
     '/v1/workspace/policy',
@@ -101,20 +36,6 @@ const operations = [
   ],
   ['/health', 'get', null, 'Service health', 'public'],
   ['/ready', 'get', null, 'Read-only schema and owner readiness', 'public'],
-  [
-    '/v1/imports/linear/{id}/files/{fileId}/content',
-    'put',
-    null,
-    'Upload and checksum-verify a private source file; max 3 MiB',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/{id}/files/{fileId}/unavailable',
-    'post',
-    'LinearFileUnavailable',
-    'Record a source 404/410 without removing its reference',
-    'admin',
-  ],
   [
     '/v1/imported-files/{id}/content',
     'get',
@@ -135,41 +56,6 @@ const operations = [
     'InitiativePatch',
     'Edit or archive a versioned initiative',
     'write',
-  ],
-  [
-    '/v1/imports/linear',
-    'post',
-    'LinearImportCreate',
-    'Start an immutable source snapshot import',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/{id}',
-    'get',
-    null,
-    'Read import progress and reconciliation counts',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/{id}/records',
-    'post',
-    'LinearImportBatch',
-    'Stage idempotent source batches without changing application objects',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/{id}/plan',
-    'post',
-    null,
-    'Validate the complete snapshot and compute a deterministic import plan',
-    'admin',
-  ],
-  [
-    '/v1/imports/linear/{id}/apply',
-    'post',
-    'LinearImportApply',
-    'Apply the approved plan transactionally; reject missing private files',
-    'admin',
   ],
   [
     '/v1/imported-source/{collection}/{id}',
@@ -638,7 +524,7 @@ export function generateOpenAPI() {
       title: PRODUCT_NAME + ' API',
       version: PRODUCT_VERSION,
       description:
-        'Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL.',
+        'Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}.',
     },
     servers: [{ url: '/api' }],
     security: [{ sessionCookie: [] }, { bearer: [] }],

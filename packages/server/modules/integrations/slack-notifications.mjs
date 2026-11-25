@@ -136,10 +136,10 @@ async function armedActivation(tx, actor) {
   const config = JSON.parse(setting?.config ?? '{}');
   if (!setting?.enabled || !config.notify || !activation) return null;
   const active = JSON.parse(activation.payload);
-  // Linear-origin changes are announced like native ones, but only when Linear itself changed
+  // GitHub-origin changes are announced like native ones, but only when GitHub itself changed
   // after activation: a backlog drained by a restarted worker is history, not news.
   const backlog =
-    (actor.syncOrigin === 'linear' || actor.syncOrigin === 'github') &&
+    actor.syncOrigin === 'github' &&
     !(Date.parse(actor.sourceOccurredAt) >= Date.parse(active.activated_at));
   return backlog ? null : { config, active };
 }
@@ -147,7 +147,6 @@ async function armedActivation(tx, actor) {
 // The synchronization actor is the configuring administrator, so it never names the author.
 async function announcedActor(tx, actor, attribution, config, team) {
   if (attribution?.name) return attribution.name;
-  if (actor.syncOrigin === 'linear') return 'Linear';
   if (actor.syncOrigin === 'github') return actor.sourceAuthor || 'GitHub';
   return mappedActorName(tx, actor, config, team);
 }
@@ -405,8 +404,7 @@ const mrkdwn = (text, limit = 3000) => ({
   verbatim: true,
 });
 const strong = (value) => `*${bounded(escape(value).replaceAll('*', '∗'), 300)}*`;
-// A task in a Linear-numbered team has a placeholder key until the Linear export assigns its
-// code; showing it would make this post disagree with Linear's own for the same task.
+// A task stored with a placeholder PENDING- key has no final code, so the post omits the code.
 function taskNames(data) {
   const ref = data.key?.startsWith('PENDING-') ? '' : data.key;
   return {

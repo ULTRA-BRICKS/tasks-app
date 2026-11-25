@@ -8,7 +8,7 @@ description: Compact, keyboard-first issue tracking. Calm surfaces; explicit sta
 
 ## Overview
 
-An independent Linear-inspired interface, not Linear branding or copied product assets. Optimize for repeatedly finding, inspecting and changing work rather than decorating a dashboard. Keep the task title dominant, metadata quiet but readable, and the selected state unmistakable. Dark and light themes share geometry.
+An independent interface with its own branding and no copied product assets. Optimize for repeatedly finding, inspecting and changing work rather than decorating a dashboard. Keep the task title dominant, metadata quiet but readable, and the selected state unmistakable. Dark and light themes share geometry.
 
 The document follows Google Labs' [DESIGN.md](https://github.com/google-labs-code/design.md) idea of persistent design context plus rationale. Its numeric source is deliberately **not duplicated in YAML**: [DTCG JSON](tokens/tickets.tokens.json) is authoritative. This is not a claim of conformance to Google's entire alpha schema.
 
@@ -52,10 +52,10 @@ Use `bun run tokens:build` after changing DTCG JSON, and commit all generated CS
 
 Run Storybook interactions/axe and Playwright separately. A successful screenshot capture is not a regression test. Inspect new images and their exact source commit before approving baselines. Normal CI compares existing images and never updates them. Screenshots in [docs/screenshots](docs/screenshots) come from the running React application with synthetic demo data, not static design mockups.
 
-Keep layout styles in the app stylesheet and reusable primitives. Never edit generated token files by hand, introduce a second server-state store, hide a failure behind a success toast, or claim pixel-perfect Linear parity.
+Keep layout styles in the app stylesheet and reusable primitives. Never edit generated token files by hand, introduce a second server-state store, hide a failure behind a success toast.
 
 ## Measured document geometry
 
-`document.*` DTCG tokens calibrate the desktop document against the public Linear issue demo at 1440×1000 / DPR 1. Transparent borders were removed from resting fields so their width no longer adds a hidden 1 px text inset; focus uses a paint-only outline/inset shadow. A separate document minimum keeps the action rhythm stable when the body is short. Responsive breakpoints still replace desktop gutters rather than squeezing a desktop rail.
+`document.*` DTCG tokens calibrate the desktop document at 1440×1000 / DPR 1. Transparent borders were removed from resting fields so their width no longer adds a hidden 1 px text inset; focus uses a paint-only outline/inset shadow. A separate document minimum keeps the action rhythm stable when the body is short. Responsive breakpoints still replace desktop gutters rather than squeezing a desktop rail.
 
-The repo publishes native-coordinate 50% overlays and a 4× absolute-difference crop, not a made-up similarity score. System font rendering is an explicit remaining difference: no external font tracking requests or font binaries are introduced merely to make screenshots match.
+No similarity score is published. System font rendering is an explicit remaining difference: no external font tracking requests or font binaries are introduced merely to make screenshots match.

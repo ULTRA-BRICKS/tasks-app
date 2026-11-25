@@ -116,10 +116,10 @@ function PeoplePickerExample() {
           description: 'Member · Needs review',
         },
         {
-          value: 'sam-linear',
+          value: 'sam-imported',
           label: 'Sam Rivera',
           avatar_url: null,
-          description: 'Linear · Needs review',
+          description: 'Imported · Needs review',
         },
         { value: 'codex', label: 'Codex', avatar_url: null, description: 'Bot' },
       ]}
@@ -136,9 +136,11 @@ export const PeoplePicker: Story = {
     await expect(trigger).not.toHaveTextContent('Needs review');
     await userEvent.click(trigger);
     const page = within(canvasElement.ownerDocument.body);
-    await expect(await page.findByRole('option', { name: /Linear · Needs review/ })).toBeVisible();
+    await expect(
+      await page.findByRole('option', { name: /Imported · Needs review/ }),
+    ).toBeVisible();
     await expect(page.getByRole('option', { name: /Codex/ })).toHaveTextContent('Bot');
-    await userEvent.click(page.getByRole('option', { name: /Linear · Needs review/ }));
+    await userEvent.click(page.getByRole('option', { name: /Imported · Needs review/ }));
     await waitFor(() => expect(page.queryByRole('listbox')).not.toBeInTheDocument());
     await expect(trigger).not.toHaveTextContent('Needs review');
   },

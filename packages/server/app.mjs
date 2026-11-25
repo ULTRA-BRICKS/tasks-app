@@ -1,4 +1,3 @@
-import { dispatchLinearJobs } from './modules/linear-live/dispatch.mjs';
 import { cliAuthRoutes } from './modules/identity/cli-auth-routes.mjs';
 import { deliverAccountEmails } from './modules/email/service.mjs';
 import { applicationOrigin, isAllowedOrigin } from '../config/development.mjs';
@@ -36,15 +35,12 @@ function assertBrowserRequestAllowed({ request, method, path, bearer, browserOri
     'A same-origin CSRF header is required',
   );
 }
-const transactionRunner = (db, credentials) => (read, fn, importKey) =>
+const transactionRunner = (db, credentials) => (read, fn) =>
   db.transaction(
     async (tx) => {
       const actor = await identity.authenticate(tx, credentials);
       requirePermission(actor, 'read');
-      if (!read)
-        await tx.lock(
-          importKey ? actor.workspace_id + ':linear-import:' + importKey : actor.workspace_id,
-        );
+      if (!read) await tx.lock(actor.workspace_id);
       return fn(tx, actor);
     },
     { readOnly: read },
@@ -111,11 +107,6 @@ function secureHeaders(response, requestId, production) {
   if (production)
     response.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
 }
-const triggersLinearDispatch = (response, { defer, env, method, path }) =>
-  response.ok &&
-  defer &&
-  env.LINEAR_SYNC_WORKSPACE_ID &&
-  (!['GET', 'HEAD', 'OPTIONS'].includes(method) || path === '/api/internal/linear-sync');
 export function createApp({
   db,
   env = process.env,
@@ -195,12 +186,6 @@ export function createApp({
       response = errorResponse(error, requestId, logger);
     }
     secureHeaders(response, requestId, production);
-    if (triggersLinearDispatch(response, { defer, env, method, path }))
-      defer(
-        dispatchLinearJobs(db, env).catch(() =>
-          logger.error?.({ code: 'LINEAR_DISPATCH_RETRY_REQUIRED' }),
-        ),
-      );
     return response;
   }
   const dispatch = (context) => findRoute(context)?.handle(context);

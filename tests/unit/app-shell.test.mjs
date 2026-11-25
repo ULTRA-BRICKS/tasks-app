@@ -42,7 +42,6 @@ test('public shell worker exists but never intercepts API, OAuth, invitations or
   expect(typeof handlers.fetch).toBe('function');
   for (const [url, method] of [
     ['/api/v1/issues', 'GET'],
-    ['/graphql', 'POST'],
     ['/api/auth/reset-password', 'POST'],
     ['/invite?token=private', 'GET'],
     ['/reset-password', 'GET'],

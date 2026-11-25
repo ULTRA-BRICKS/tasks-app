@@ -2978,7 +2978,7 @@ kbd {
   display: none !important;
 }
 
-/* Reference-led shared document surface; measured in the public Linear demo. */
+/* Reference-led shared document surface; measured against a public reference. */
 .app-shell {
   background: var(--color-sidebar);
 }

@@ -182,11 +182,6 @@ export interface IssueDetail extends Issue {
   links: { id: Id; url: string; title: string; provider: string }[];
   subscribed: boolean;
 }
-/** GET /v1/task-references/linear/{organizationId}/{sourceId}: the mapped task and UUID route. */
-export interface SourceTaskReference {
-  task: Pick<Issue, 'id' | 'key' | 'title'>;
-  path: string;
-}
 /** GET /v1/issues/pre-canonical/{code}: every task that held a code before canonical renumbering. */
 export interface PreCanonicalCodeHistory {
   code: string;

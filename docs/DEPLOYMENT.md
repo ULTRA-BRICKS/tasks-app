@@ -7,9 +7,7 @@ The canonical application runs on bread through the NixOS Tasks module in
 `hyperide/glide-infra`. Use that repository's `specs/tasks.md` and normal `glide deploy`
 workflow for its pinned source, service configuration and deployment.
 
-The [canonical writer handover](CANONICAL-ORIGIN-OPERATOR.md) governs the original
-Linear writer's separate database and fence, source-identity migration and activation.
-Its retired Vercel deployment is not a canonical release target. [Operations](OPERATIONS.md)
+The retired Vercel deployment is not a canonical release target. [Operations](OPERATIONS.md)
 contains current release gates and historical storage records. The previous
 GitHub-token/Actions publication instructions are retired; do not create a second publisher.
 

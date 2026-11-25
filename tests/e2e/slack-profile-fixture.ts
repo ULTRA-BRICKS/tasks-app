@@ -19,12 +19,12 @@ const slack = (id: string, name: string, avatar: string, sourceId: string) => ({
 export const ids = {
   alexSlack: 'cccccccc-0000-4000-8000-000000000341',
   jamieSlack: 'cccccccc-0000-4000-8000-000000000342',
-  robinLinear: 'cccccccc-0000-4000-8000-000000000343',
+  robinImported: 'cccccccc-0000-4000-8000-000000000343',
   robinSlack: 'cccccccc-0000-4000-8000-000000000344',
 };
 /**
  * The catalog after a Slack profile sync (docs/SLACK-PROFILES.md): the signed-in owner and Jamie
- * are mapped members, Robin is a Linear-only author mapped through `source_person_map`, and
+ * are mapped members, Robin is an imported-only author mapped through `source_person_map`, and
  * Jamie's Slack photo URL is broken. Stored data is untouched.
  */
 export async function slackProfileFixture(page: Page) {
@@ -48,7 +48,7 @@ export async function slackProfileFixture(page: Page) {
       slack(ids.alexSlack, 'Alex M.', photos.alex, 'T0E2E:U0ALEX'),
       slack(ids.jamieSlack, 'Jamie C.', photos.broken, 'T0E2E:U0JAMIE'),
       {
-        id: ids.robinLinear,
+        id: ids.robinImported,
         name: 'Robin Park',
         email: 'robin.park@old.test',
         avatar_url: null,
@@ -62,7 +62,7 @@ export async function slackProfileFixture(page: Page) {
       { member_id: alex.id, source_person_id: ids.alexSlack, via: 'slack_user_map' },
       { member_id: jamie.id, source_person_id: ids.jamieSlack, via: 'slack_user_map' },
       {
-        person_id: ids.robinLinear,
+        person_id: ids.robinImported,
         source_person_id: ids.robinSlack,
         via: 'slack_source_person_map',
       },

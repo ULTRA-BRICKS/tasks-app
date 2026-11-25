@@ -273,7 +273,6 @@ async function handleGitHubIssue(tx, actor, job, data) {
   if (data.action === 'edited')
     return captureGitHubExternalActivity(tx, actor, data, job.event, job.delivery_id);
   if (!data.issue) return;
-  // Keep the integration identity while allowing normal outbound Linear synchronization.
   if (data.action === 'opened') {
     actor.syncOrigin = 'github';
     actor.sourceOccurredAt = data.issue.created_at;
@@ -420,7 +419,7 @@ async function validateSlackConfig(tx, actor, input) {
       'INVALID_MEMBER',
       'Mapped user must be a member',
     );
-  // An imported person is a Linear (or other non-Slack) author of this workspace; the lookup is
+  // An imported person is a non-Slack author of this workspace; the lookup is
   // workspace-scoped, so another workspace's person reads as missing. Never matched by name.
   // Stored bot flags cover Slack profiles only, so a non-Slack target is judged by its own data.
   const targets = new Set();

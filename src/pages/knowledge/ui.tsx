@@ -51,7 +51,7 @@ export function KnowledgeListPage({ kind }: { kind: Kind }) {
       {!query.data?.length ? (
         <EmptyState
           title={'No ' + kind + ' yet'}
-          description={'Create a ' + noun(kind) + ' or import it from Linear.'}
+          description={'Create a ' + noun(kind) + ' to get started.'}
         />
       ) : (
         <div className="knowledge-rows">

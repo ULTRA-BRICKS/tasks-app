@@ -9,7 +9,7 @@ This is an original, repository-specific skill. It links to, but does not vendor
 
 ## Read before implementation
 
-Read `.agents/design-context/linear-references.md`, `DESIGN.md`, the executable DTCG token source, the actual route components, and their tests. The September 10 page-first contract in the context document supersedes older create-dialog, Preview/Markdown-tab, and global Save-bar designs. Existing screenshots describe the old implementation; they are not an approved target for new work.
+Read `.agents/design-context/page-first-ux.md`, `DESIGN.md`, the executable DTCG token source, the actual route components, and their tests. The September 10 page-first contract in the context document supersedes older create-dialog, Preview/Markdown-tab, and global Save-bar designs. Existing screenshots describe the old implementation; they are not an approved target for new work.
 
 Useful supporting skills:
 

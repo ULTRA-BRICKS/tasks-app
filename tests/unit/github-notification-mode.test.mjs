@@ -1,6 +1,5 @@
 import { test, expect } from 'bun:test';
 import { fixture } from './helpers.mjs';
-import { configured } from './linear-live-queue.test.mjs';
 import { hmac } from '../../packages/server/core/crypto.mjs';
 import {
   runGithubInboxOnly,
@@ -44,7 +43,6 @@ const domainCounts = (f) =>
     issues: await tx.one('SELECT COUNT(*) AS count FROM issues'),
     comments: await tx.one('SELECT COUNT(*) AS count FROM comments'),
     links: await tx.one('SELECT COUNT(*) AS count FROM external_links'),
-    linear: await tx.one("SELECT COUNT(*) AS count FROM outbox WHERE provider='linear'"),
   }));
 async function arm(f) {
   f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
@@ -64,8 +62,7 @@ for (const consumer of ['dedicated', 'general']) {
       consumer +
       ' consumer after runtime mode changes',
     async () => {
-      const c = await configured(undefined, environment);
-      const f = c.f;
+      const f = await fixture(environment);
       try {
         await arm(f);
         const integrationStatus = (await f.request('GET', '/api/v1/integrations')).data;

@@ -33,7 +33,7 @@ async function setup() {
 test('Postgres queue recovery retains pending Slack jobs without publishing a Vercel wake', async () => {
   const f = await setup();
   try {
-    f.env.LINEAR_QUEUE_DRIVER = 'postgres';
+    f.env.TASKS_QUEUE_DRIVER = 'postgres';
     await f.create();
     let publications = 0;
     const result = await recoverSlackNotifications(f.db, f.env, {

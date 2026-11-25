@@ -118,7 +118,7 @@ test('Identity review profiles open the canonical card with review and account d
   await review.getByRole('button', { name: 'Sam R. (old)', exact: true }).click();
   const imported = page.getByRole('dialog', { name: 'Sam R. (old)', exact: true });
   await expect(imported).toContainText('No Tasks account');
-  await expect(imported).toContainText('Linear');
+  await expect(imported).toContainText('Imported');
   await expect(imported.getByText('Needs review', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(imported).toHaveCount(0);
@@ -132,8 +132,8 @@ test('comments and activity open the card of the person who wrote or changed the
   const task = list.data.find(
     (i: { title: string }) => i.title === 'Preserve drafts when switching between issues',
   );
-  // Imported history: a comment and a change by Jamie's Linear profile, and a change by Linear's
-  // own automation, which has no person. The importer (the member) stays in author/actor_id.
+  // Imported history: a comment and a change by Jamie's imported profile, and a change by
+  // automation, which has no person. The importer (the member) stays in author/actor_id.
   await page.route('**/api/v1/issues/' + task.id, async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -154,14 +154,14 @@ test('comments and activity open the card of the person who wrote or changed the
       imported(
         'bbbbbbbb-0000-4000-8000-000000000001',
         null,
-        'Linear automation',
-        'closed the task in Linear',
+        'Automation',
+        'closed the task in the previous tracker',
       ),
       imported(
         'bbbbbbbb-0000-4000-8000-000000000002',
         'aaaaaaaa-0000-4000-8000-000000000001',
         'jchen',
-        'moved the task in Linear',
+        'moved the task in the previous tracker',
       ),
       ...issue.activity,
     ];
@@ -170,7 +170,7 @@ test('comments and activity open the card of the person who wrote or changed the
       id: 'bbbbbbbb-0000-4000-8000-000000000003',
       author_source_id: 'aaaaaaaa-0000-4000-8000-000000000001',
       author_name: 'jchen',
-      body: 'Imported from Linear.',
+      body: 'Imported from the previous tracker.',
       created_at: at,
     });
     await route.fulfill({ response, json: issue });
@@ -190,17 +190,17 @@ test('comments and activity open the card of the person who wrote or changed the
     page,
     comments.last().getByRole('button', { name: 'Jamie C.', exact: true }),
     'Jamie C.',
-    'Tasks · Linear · Slack',
+    'Tasks · Imported · Slack',
   );
   const activity = page.locator('.activity-section').getByTestId('activity-entry');
   await expectCard(
     page,
-    activity.filter({ hasText: 'moved the task in Linear' }).getByRole('button', {
+    activity.filter({ hasText: 'moved the task in the previous tracker' }).getByRole('button', {
       name: 'Jamie C.',
       exact: true,
     }),
     'Jamie C.',
-    'Tasks · Linear · Slack',
+    'Tasks · Imported · Slack',
   );
   const native = activity.filter({ hasText: 'Alex Morgan created the task' });
   await expectCard(
@@ -209,9 +209,9 @@ test('comments and activity open the card of the person who wrote or changed the
     'Alex Morgan',
     'Owner · You',
   );
-  // Linear automation has no person to show.
-  const automation = activity.filter({ hasText: 'closed the task in Linear' });
-  await expect(automation).toContainText('Linear automation closed the task in Linear');
+  // Automation has no person to show.
+  const automation = activity.filter({ hasText: 'closed the task in the previous tracker' });
+  await expect(automation).toContainText('Automation closed the task in the previous tracker');
   await expect(automation.getByRole('button')).toHaveCount(0);
 });
 test('People, project and initiative surfaces open the person’s card', async ({ page }) => {

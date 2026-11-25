@@ -26,6 +26,7 @@ export function fileHref(file: ImportedFile) {
 export function ImportedFileLinks({ text }: { text: string }) {
   const files = useImportedFiles();
   const references = useMemo(() => {
+    // Stored Markdown of imported history links its private source files at the retired host.
     const urls = new Set(text.match(/https:\/\/uploads\.linear\.app\/[^\s)<>"\]]+/g) ?? []);
     const latest = new Map<string, ImportedFile>();
     for (const file of files) if (urls.has(file.source_url)) latest.set(file.source_url, file);
@@ -45,7 +46,7 @@ export function ImportedFileLinks({ text }: { text: string }) {
             </a>
           ) : (
             <span>
-              Source file {index + 1} was unavailable from Linear ({file.source_status}).{' '}
+              Source file {index + 1} was unavailable at its original source ({file.source_status}).{' '}
               <a href={file.source_url} target="_blank" rel="noopener noreferrer">
                 Original reference
               </a>

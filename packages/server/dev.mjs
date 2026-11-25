@@ -1,5 +1,4 @@
 import { withMcp } from '../mcp/handler.mjs';
-import { withLinear } from '../linear/handler.mjs';
 import { createDatabase, migrate } from '../db/index.mjs';
 import { createApp } from './app.mjs';
 import { resolveDevelopment } from '../config/development.mjs';
@@ -11,15 +10,12 @@ const db = await createDatabase({
 });
 if (!process.env.DATABASE_URL) await migrate(db);
 const app = withMcp(
-  withLinear(
-    createApp({
-      db,
-      defer: (task) => {
-        void task.catch(() => console.error('Account mail task failed'));
-      },
-    }),
-    { db },
-  ),
+  createApp({
+    db,
+    defer: (task) => {
+      void task.catch(() => console.error('Account mail task failed'));
+    },
+  }),
   { db },
 );
 const server = Bun.serve({
