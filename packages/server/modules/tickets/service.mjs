@@ -1,6 +1,8 @@
 import { captureSlackNotification } from '../integrations/slack-notifications.mjs';
 import { withSourceState } from '../linear-live/presentation.mjs';
 import { presentActivity } from './activity.mjs';
+import { importedIssueImages } from '../imported-history/image-files.mjs';
+import { validateImagePlacement } from '../attachments/image-placement.mjs';
 import { queueNativeLinearChange } from '../../core/linear-events.mjs';
 import { identityDirectory, personAliases, resolvePerson } from '../../core/source-people.mjs';
 import { id, now, sha256, hmac, constantEqual } from '../../core/crypto.mjs';
@@ -177,7 +179,37 @@ async function replaceLabels(tx, actor, issueId, labels) {
       label,
     ]);
 }
-export async function createIssue(tx, actor, input, { idempotencyKey } = {}) {
+function newIssueData({ actor, input, team, defaultStatus, created }) {
+  return {
+    id: id(),
+    workspace_id: actor.workspace_id,
+    team_id: team.id,
+    number: team.next_number,
+    key: `${team.key}-${team.next_number}`,
+    title: input.title.trim(),
+    description: input.description ?? '',
+    kind: input.kind ?? 'issue',
+    status_id: input.status_id ?? defaultStatus.id,
+    priority: input.priority ?? 0,
+    assignee_id: input.assignee_id ?? null,
+    creator_id: actor.id,
+    project_id: input.project_id ?? null,
+    cycle_id: input.cycle_id ?? null,
+    milestone_id: input.milestone_id ?? null,
+    parent_id: input.parent_id ?? null,
+    estimate: input.estimate ?? null,
+    start_date: input.start_date ?? null,
+    due_date: input.due_date ?? null,
+    position: team.next_number * 1024,
+    version: 1,
+    created_at: created,
+    updated_at: created,
+    archived_at: null,
+    deleted_at: null,
+  };
+}
+
+export async function createIssue(tx, actor, input, { idempotencyKey, imageOrigin } = {}) {
   requirePermission(actor, 'write');
   await assertModule(tx, actor.workspace_id, 'tickets');
   if (idempotencyKey) {
@@ -223,38 +255,18 @@ export async function createIssue(tx, actor, input, { idempotencyKey } = {}) {
       ])
     : null;
   const created = now();
-  const issue = {
-    id: id(),
-    workspace_id: actor.workspace_id,
-    team_id: team.id,
-    number: team.next_number,
-    key: `${team.key}-${team.next_number}`,
-    title: input.title.trim(),
-    description: input.description ?? '',
-    kind: input.kind ?? 'issue',
-    status_id: input.status_id ?? defaultStatus.id,
-    priority: input.priority ?? 0,
-    assignee_id: input.assignee_id ?? null,
-    creator_id: actor.id,
-    project_id: input.project_id ?? null,
-    cycle_id: input.cycle_id ?? null,
-    milestone_id: input.milestone_id ?? null,
-    parent_id: input.parent_id ?? null,
-    estimate: input.estimate ?? null,
-    start_date: input.start_date ?? null,
-    due_date: input.due_date ?? null,
-    position: team.next_number * 1024,
-    version: 1,
-    created_at: created,
-    updated_at: created,
-    archived_at: null,
-    deleted_at: null,
-  };
+  const issue = newIssueData({ actor, input, team, defaultStatus, created });
   if (pending) {
     issue.number = Math.min(0, Number(lowest?.value ?? 0)) - 1;
     issue.key = 'PENDING-' + issue.id;
   }
   await validateReferences(tx, actor, issue, input.label_ids ?? []);
+  if (imageOrigin !== undefined)
+    await validateImagePlacement(tx, actor, {
+      body: issue.description,
+      priorBody: '',
+      origin: imageOrigin,
+    });
   if (!pending) await tx.exec('UPDATE teams SET next_number=next_number+1 WHERE id=?', [team.id]);
   const columns = Object.keys(issue);
   await tx.exec(
@@ -299,7 +311,31 @@ const editable = [
   'due_date',
   'position',
 ];
-export async function updateIssue(tx, actor, key, input) {
+function applyLifecycleChanges(current, input, updated, changes) {
+  if (Object.hasOwn(input, 'archived')) {
+    updated.archived_at = input.archived ? (current.archived_at ?? now()) : null;
+    changes.archived = input.archived;
+  }
+  if (Object.hasOwn(input, 'deleted')) {
+    updated.deleted_at = input.deleted ? (current.deleted_at ?? now()) : null;
+    changes.deleted = input.deleted;
+  }
+}
+
+function issueUpdateData(current, input) {
+  const updated = { ...current };
+  const changes = {};
+  for (const field of editable)
+    if (Object.hasOwn(input, field)) {
+      updated[field] = field === 'title' ? input[field].trim() : input[field];
+      if (current[field] !== updated[field])
+        changes[field] = { from: current[field], to: updated[field] };
+    }
+  applyLifecycleChanges(current, input, updated, changes);
+  return { updated, changes };
+}
+
+export async function updateIssue(tx, actor, key, input, { imageOrigin } = {}) {
   requirePermission(actor, 'write');
   const current = await getIssue(tx, actor, key, { includeDeleted: true });
   if (input.version !== current.version) conflict(current);
@@ -309,22 +345,7 @@ export async function updateIssue(tx, actor, key, input) {
     'ISSUE_DELETED',
     'Restore the task before editing',
   );
-  const updated = { ...current };
-  const changes = {};
-  for (const field of editable)
-    if (Object.hasOwn(input, field)) {
-      updated[field] = field === 'title' ? input[field].trim() : input[field];
-      if (current[field] !== updated[field])
-        changes[field] = { from: current[field], to: updated[field] };
-    }
-  if (Object.hasOwn(input, 'archived')) {
-    updated.archived_at = input.archived ? (current.archived_at ?? now()) : null;
-    changes.archived = input.archived;
-  }
-  if (Object.hasOwn(input, 'deleted')) {
-    updated.deleted_at = input.deleted ? (current.deleted_at ?? now()) : null;
-    changes.deleted = input.deleted;
-  }
+  const { updated, changes } = issueUpdateData(current, input);
   if (input.deleted) {
     const child = await tx.one(
       'SELECT id FROM issues WHERE workspace_id=? AND parent_id=? AND deleted_at IS NULL LIMIT 1',
@@ -339,6 +360,13 @@ export async function updateIssue(tx, actor, key, input) {
   }
   if (Object.hasOwn(input, 'assignee_id')) updated.assignee_source_id = null;
   await validateReferences(tx, actor, updated, input.label_ids);
+  if (imageOrigin !== undefined && Object.hasOwn(input, 'description'))
+    await validateImagePlacement(tx, actor, {
+      issueId: current.id,
+      priorBody: current.description,
+      body: updated.description,
+      origin: imageOrigin,
+    });
   const fields = [...editable, 'assignee_source_id', 'archived_at', 'deleted_at'];
   const result = await tx.exec(
     `UPDATE issues SET ${fields.map((f) => f + '=?').join(',')},version=version+1,updated_at=? WHERE workspace_id=? AND id=? AND version=?`,
@@ -359,15 +387,37 @@ export async function updateIssue(tx, actor, key, input) {
   );
   return getIssue(tx, actor, current.id, { includeDeleted: true });
 }
-export async function bulkUpdate(tx, actor, updates) {
+export async function bulkUpdate(tx, actor, updates, { imageOrigin } = {}) {
   assert(
     new Set(updates.map((u) => u.id)).size === updates.length,
     422,
     'DUPLICATE_ISSUES',
     'A task may appear only once in a bulk update',
   );
+  if (imageOrigin !== undefined) {
+    requirePermission(actor, 'write');
+    // A predictable placement failure must happen before the first issue or audit row is written.
+    for (const { id, patch } of updates) {
+      const current = await getIssue(tx, actor, id, { includeDeleted: true });
+      if (patch.version !== current.version) conflict(current);
+      assert(
+        !current.deleted_at || patch.deleted === false,
+        409,
+        'ISSUE_DELETED',
+        'Restore the task before editing',
+      );
+      if (Object.hasOwn(patch, 'description'))
+        await validateImagePlacement(tx, actor, {
+          issueId: current.id,
+          priorBody: current.description,
+          body: patch.description,
+          origin: imageOrigin,
+        });
+    }
+  }
   const result = [];
-  for (const { id, patch } of updates) result.push(await updateIssue(tx, actor, id, patch));
+  for (const { id, patch } of updates)
+    result.push(await updateIssue(tx, actor, id, patch, { imageOrigin }));
   return result;
 }
 function encodeCursor(data, secret) {
@@ -546,10 +596,17 @@ export async function addRelation(tx, actor, key, input) {
   await recordActivity(tx, actor, source, 'linked', { target: target.key, type: input.type });
   return relation;
 }
-export async function addComment(tx, actor, key, body) {
+export async function addComment(tx, actor, key, body, { imageOrigin } = {}) {
   requirePermission(actor, 'write');
   const issue = await getIssue(tx, actor, key),
     created = now();
+  if (imageOrigin !== undefined)
+    await validateImagePlacement(tx, actor, {
+      issueId: issue.id,
+      priorBody: '',
+      body,
+      origin: imageOrigin,
+    });
   const comment = {
     id: id(),
     workspace_id: actor.workspace_id,
@@ -620,6 +677,7 @@ export async function issueDetails(tx, actor, key) {
     relations,
     children,
     attachments,
+    imported_images: await importedIssueImages(tx, actor, issue, comments),
     links,
     subscribed,
   };

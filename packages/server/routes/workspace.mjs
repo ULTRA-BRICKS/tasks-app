@@ -1,3 +1,4 @@
+import { IMPORTED_FILE_ORDER } from '../modules/imported-history/image-files.mjs';
 import { json, body } from '../http.mjs';
 import { navigationCounts } from '../core/navigation-counts.mjs';
 import { identityDirectory } from '../core/source-people.mjs';
@@ -43,7 +44,8 @@ async function catalog({ run }) {
         source_people: identity.inputs.sources,
         identity_bindings: identity.bindings,
         imported_files: await tx.all(
-          "SELECT f.id,f.source_url,f.status,f.source_status FROM linear_import_files f JOIN linear_imports r ON r.id=f.import_id AND r.workspace_id=f.workspace_id WHERE f.workspace_id=? AND r.status='completed' AND f.status<>'pending' ORDER BY r.completed_at,f.id",
+          "SELECT f.id,f.source_url,f.status,f.source_status FROM linear_import_files f JOIN linear_imports r ON r.id=f.import_id AND r.workspace_id=f.workspace_id WHERE f.workspace_id=? AND r.status='completed' AND f.status<>'pending' ORDER BY " +
+            IMPORTED_FILE_ORDER,
           [workspace],
         ),
         modules: await listModules(tx, workspace),

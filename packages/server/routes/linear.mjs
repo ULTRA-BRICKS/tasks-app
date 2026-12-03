@@ -1,3 +1,4 @@
+import { readRetainedFile } from '../modules/attachments/retained-file.mjs';
 import { originMaintenance } from '../modules/linear-origin/service.mjs';
 import { json, rawBody, body } from '../http.mjs';
 import { planMigrationNotices } from '../modules/linear-live/notice-backfill.mjs';
@@ -15,11 +16,13 @@ import { retrySyncJobs } from '../modules/linear-live/retry.mjs';
 import { appendLinearRecords } from '../modules/linear-import/append.mjs';
 import { bindLinearSources } from '../modules/linear-import/bind.mjs';
 import { assert, missing, requirePermission } from '../core/errors.mjs';
-import { sha256, constantEqual } from '../core/crypto.mjs';
+import { constantEqual } from '../core/crypto.mjs';
 import { schemas } from '../../contracts/schemas.mjs';
 import * as importFiles from '../modules/linear-import/files.mjs';
 import * as linearImport from '../modules/linear-import/service.mjs';
 import * as files from '../modules/attachments/service.mjs';
+import { getIssue } from '../modules/tickets/service.mjs';
+import { importedIssueImages } from '../modules/imported-history/image-files.mjs';
 
 async function linearWebhook({ request, db, env }) {
   const raw = await readWebhookBytes(request);
@@ -173,24 +176,33 @@ async function importFile({ request, path, method, run, db, store }) {
 }
 async function importedFileContent({ path, run, store }) {
   const file = await run(true, (tx, a) => importFiles.getImportedFile(tx, a, path.split('/')[4]));
-  const result = await store().download(
-    file.object_key,
-    'application/octet-stream',
-    file.filename ?? 'source-file.bin',
-  );
-  assert(
-    result.bytes &&
-      result.bytes.length === Number(file.bytes) &&
-      sha256(result.bytes) === file.sha256,
-    502,
-    'IMPORTED_FILE_UNAVAILABLE',
-    'Verified private file could not be read',
-  );
-  return new Response(result.bytes, {
+  const bytes = await readRetainedFile(file, store());
+  return new Response(bytes, {
     headers: {
       'content-type': 'application/octet-stream',
       'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.filename ?? 'source-file.bin')}`,
       'content-security-policy': "sandbox; default-src 'none'",
+    },
+  });
+}
+// This preview route is intentionally task-scoped. The original download endpoint stays
+// attachment-only for arbitrary imported files, including SVG/HTML and unavailable sources.
+async function importedIssueImage({ path, run, store }) {
+  const [, , , , issueId, , fileId] = path.split('/');
+  const file = await run(true, async (tx, actor) => {
+    const issue = await getIssue(tx, actor, issueId);
+    const images = await importedIssueImages(tx, actor, issue);
+    if (!images.some((image) => image.id === fileId)) throw missing('Task image');
+    return importFiles.getImportedFile(tx, actor, fileId);
+  });
+  const bytes = await readRetainedFile(file, store());
+  files.inspectFile(bytes, file.mime);
+  return new Response(bytes, {
+    headers: {
+      'content-type': file.mime,
+      'content-disposition': 'inline',
+      'content-security-policy': "sandbox; default-src 'none'",
+      'cache-control': 'private, no-store',
     },
   });
 }
@@ -203,6 +215,11 @@ async function importedSource({ path, run }) {
 }
 
 export const linearRoutes = [
+  {
+    method: 'GET',
+    pattern: /^\/api\/v1\/issues\/[^/]+\/imported-files\/[^/]+\/image$/,
+    handle: importedIssueImage,
+  },
   { method: 'POST', path: '/api/webhooks/linear', handle: linearWebhook },
   { method: 'POST', path: '/api/v1/sync/linear/migration-notices', handle: migrationNotices },
   { method: 'GET', path: '/api/v1/sync/linear/status', handle: syncStatus },

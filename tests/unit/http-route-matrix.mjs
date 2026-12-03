@@ -50,6 +50,7 @@ export const paths = [
   '/api/v1/imports/linear/abc/files/def/content',
   '/api/v1/imports/linear/abc/files/def/unavailable',
   '/api/v1/imported-files/abc/content',
+  '/api/v1/issues/abc/imported-files/def/image',
   '/api/v1/imported-source/abc/def',
   '/api/v1/teams',
   '/api/v1/teams/abc',

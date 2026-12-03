@@ -173,11 +173,17 @@ export interface Activity {
   data: Record<string, unknown>;
   created_at: string;
 }
+export interface IssueImportedImage {
+  id: Id;
+  source_url: string;
+  mime: string;
+}
 export interface IssueDetail extends Issue {
   comments: Comment[];
   relations: Relation[];
   children: Pick<Issue, 'id' | 'key' | 'title' | 'status_id' | 'kind'>[];
   attachments: Attachment[];
+  imported_images?: IssueImportedImage[];
   activity: Activity[];
   links: { id: Id; url: string; title: string; provider: string }[];
   subscribed: boolean;

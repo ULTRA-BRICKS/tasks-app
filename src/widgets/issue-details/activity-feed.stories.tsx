@@ -3,7 +3,7 @@ import type { Activity } from '@tickets/contracts';
 import { expect, userEvent, within } from 'storybook/test';
 import { ActivityFeed } from './activity-feed';
 
-// UB-100 (docs/TASK-ACTIVITY.md): one change reads as one line, grouped edits never get a heading.
+// Single changes stay one line; a series opens from one count into every original update.
 let serial = 0;
 const event = (minute: number, patch: Partial<Activity> = {}): Activity => ({
   id: `story-event-${++serial}`,
@@ -123,21 +123,70 @@ export const GroupedChanges: Story = {
     const entries = within(canvasElement).getAllByTestId('activity-entry');
     await expect(entries).toHaveLength(1);
     const [entry] = entries;
-    await expect(entry).not.toHaveTextContent('updated the task');
-    const lines = within(entry).getAllByTestId('activity-line');
-    await expect(lineTexts(entry)).toEqual([
-      'Alex Morgan changed Status Todo → Backlog',
+    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 4 updates']);
+    await expectOneLine(within(entry).getByTestId('activity-line'), entry.querySelector('time'));
+    const toggle = within(entry).getByRole('button', { name: 'View 4 updates' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(within(entry).queryByTestId('activity-group-event')).toBeNull();
+    toggle.focus();
+    await userEvent.keyboard('{Enter}');
+    await expect(toggle).toHaveAccessibleName('Hide 4 updates');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const events = within(entry).getAllByTestId('activity-group-event');
+    await expect(events).toHaveLength(4);
+    await expect(events.flatMap(lineTexts)).toEqual([
+      'changed Status Todo → Backlog',
       'changed Assignee Unassigned → Jamie Chen',
       'added label Bug and removed Backend',
       'edited the description View changes',
       'reordered the task',
     ]);
+    const lines = events.flatMap((event) => within(event).getAllByTestId('activity-line'));
     // Only a person value carries an avatar.
     await expect(lines[0].querySelector('.avatar')).toBeNull();
     await expect(lines[1].querySelector('.activity-to .avatar')).toBeInTheDocument();
     await expect(lines[1].querySelector('.activity-from .avatar')).toBeNull();
-    for (const [index, line] of lines.entries())
-      await expectOneLine(line, index === 0 ? entry.querySelector('time') : null);
+    for (const event of events) {
+      const eventLines = within(event).getAllByTestId('activity-line');
+      for (const [index, line] of eventLines.entries())
+        await expectOneLine(line, index === 0 ? event.querySelector('time') : null);
+    }
+    const diffToggle = within(events[3]).getByRole('button', { name: 'View changes' });
+    await userEvent.click(diffToggle);
+    await expect(events[3].querySelector('.activity-diff')).toHaveTextContent('Ship on Friday');
+    await userEvent.click(toggle);
+    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 4 updates']);
+    await expect(within(entry).queryByTestId('activity-group-event')).toBeNull();
+  },
+};
+
+export const GroupedAttachments: Story = {
+  args: {
+    activity: newestFirst(
+      ...['Desktop before', 'Desktop after', 'Phone after'].map((caption, minute) =>
+        event(minute, {
+          action: 'attached',
+          summary: 'attached a file',
+          details: [caption],
+        }),
+      ),
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const [entry] = within(canvasElement).getAllByTestId('activity-entry');
+    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 3 updates']);
+    await userEvent.click(within(entry).getByRole('button', { name: 'View 3 updates' }));
+    const events = within(entry).getAllByTestId('activity-group-event');
+    await expect(events.map(lineTexts)).toEqual([
+      ['attached a file', 'Desktop before'],
+      ['attached a file', 'Desktop after'],
+      ['attached a file', 'Phone after'],
+    ]);
+    await expect(events.map((event) => event.querySelector('time')?.dateTime)).toEqual([
+      '2026-09-30T10:00:00.000Z',
+      '2026-09-30T10:01:00.000Z',
+      '2026-09-30T10:02:00.000Z',
+    ]);
   },
 };
 

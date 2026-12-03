@@ -29,6 +29,7 @@ export default defineConfig({
       '@tickets/contracts': fileURLToPath(
         new URL('./packages/contracts/types.ts', import.meta.url),
       ),
+      '@tickets/markdown': fileURLToPath(new URL('./packages/markdown/index.mjs', import.meta.url)),
     },
   },
   server: {

@@ -1,4 +1,5 @@
 import { ImportedFileLinks } from '../imported-files';
+import { TaskImageGallery } from '../task-images';
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react';
 import type { DescriptionProps } from './rich-description';
 import { InlineTitle } from './title';
@@ -48,6 +49,7 @@ export function DocumentText({
   readOnly,
   titlePlaceholder,
   titleMaxLength,
+  onDisplayedAttachments,
 }: {
   title: string;
   description: string;
@@ -58,41 +60,48 @@ export function DocumentText({
   readOnly?: boolean;
   titlePlaceholder?: string;
   titleMaxLength?: number;
+  onDisplayedAttachments?: (ids: string[]) => void;
 }) {
   // A loaded editor renders at once: even a settled lazy component suspends for one commit and
   // shows the placeholder. Chosen once per mount, since switching from the lazy wrapper to the
   // loaded component would remount the editor.
   const [RichDescription] = useState(() => loadedEditor ?? LazyRichDescription);
   return (
-    <div className="document-text">
-      <InlineTitle
-        value={title}
-        onChange={(v) => onChange('title', v)}
-        onCommit={onCommit}
-        onEditStart={onEditStart}
-        onEditEnd={onEditEnd}
-        readOnly={readOnly}
-        placeholder={titlePlaceholder}
-        maxLength={titleMaxLength}
-      />
-      <Suspense
-        fallback={
-          <output className="document-description" aria-busy="true">
-            Loading description editor…
-          </output>
-        }
-      >
-        <RichDescription
-          value={description}
-          onChange={(v) => onChange('description', v)}
+    <TaskImageGallery
+      text={description}
+      renderer="editor"
+      onDisplayedAttachments={onDisplayedAttachments}
+    >
+      <div className="document-text">
+        <InlineTitle
+          value={title}
+          onChange={(v) => onChange('title', v)}
           onCommit={onCommit}
           onEditStart={onEditStart}
           onEditEnd={onEditEnd}
           readOnly={readOnly}
+          placeholder={titlePlaceholder}
+          maxLength={titleMaxLength}
         />
-      </Suspense>
-      <ImportedFileLinks text={description} />
-    </div>
+        <Suspense
+          fallback={
+            <output className="document-description" aria-busy="true">
+              Loading description editor…
+            </output>
+          }
+        >
+          <RichDescription
+            value={description}
+            onChange={(v) => onChange('description', v)}
+            onCommit={onCommit}
+            onEditStart={onEditStart}
+            onEditEnd={onEditEnd}
+            readOnly={readOnly}
+          />
+        </Suspense>
+        <ImportedFileLinks text={description} />
+      </div>
+    </TaskImageGallery>
   );
 }
 export { InlineTitle } from './title';

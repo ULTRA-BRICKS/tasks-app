@@ -1,3 +1,4 @@
+import { readRetainedFile } from '../../packages/server/modules/attachments/retained-file.mjs';
 import { test, expect } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createBlobStorage } from '../../packages/server/modules/attachments/blob.mjs';
@@ -144,4 +145,21 @@ test('Blob driver is used behind authenticated HTTP uploads and downloads', asyn
   } finally {
     await f.close();
   }
+});
+
+test('retained-file verification uses authenticated private Blob bytes', async () => {
+  const f = fixture(),
+    bytes = Buffer.from('hello');
+  await f.storage.put('retained/original', bytes, 'application/octet-stream');
+  const result = await readRetainedFile(
+    {
+      object_key: 'retained/original',
+      bytes: 5,
+      sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+      filename: 'original.txt',
+    },
+    f.storage,
+  );
+  assert.deepEqual(result, bytes);
+  assert.equal(f.calls.at(-1).access, 'private');
 });

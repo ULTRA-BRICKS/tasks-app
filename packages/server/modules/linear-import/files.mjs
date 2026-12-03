@@ -1,3 +1,4 @@
+import { readRetainedFile } from '../attachments/retained-file.mjs';
 import { assert, missing, requirePermission } from '../../core/errors.mjs';
 import { sha256, now } from '../../core/crypto.mjs';
 import { targetId, digest } from '../../../imports/linear-source.mjs';
@@ -110,8 +111,19 @@ export async function uploadImportFile(
   const objectKey = actor.workspace_id + '/linear-import-content/' + checksum;
   await storage.put(objectKey, bytes, 'application/octet-stream');
   // Readback must return bytes. Do not fetch an arbitrary redirect URL here.
-  const downloaded = await storage.download(objectKey, 'application/octet-stream', filename);
-  const restored = downloaded.bytes;
+  const restored = await readRetainedFile(
+    {
+      object_key: objectKey,
+      bytes: bytes.length,
+      sha256: checksum,
+      filename,
+    },
+    storage,
+  ).catch((error) => {
+    if (error.code !== 'IMPORTED_FILE_UNAVAILABLE') throw error;
+    // Keep the import writer's existing verification error and pending-state contract.
+    return null;
+  });
   assert(
     restored && restored.length === bytes.length && sha256(restored) === checksum,
     502,

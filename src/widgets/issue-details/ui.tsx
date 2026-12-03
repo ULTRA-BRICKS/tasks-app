@@ -36,6 +36,7 @@ import {
   Loading,
   Modal,
   useDescriptionEditorReady,
+  TaskImageAssetsProvider,
 } from '@/shared/ui';
 import { api, errorMessage } from '@/shared/api/client';
 import { formatDate } from '@/shared/lib/date';
@@ -173,8 +174,16 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
     }
   }
   const [uploading, setUploading] = useState(false);
+  const [displayedAttachments, setDisplayedAttachments] = useState<string[]>([]);
+  const embedded = new Set(displayedAttachments);
+  const remainingAttachments = issue.attachments.filter((file) => !embedded.has(file.id));
   return (
-    <>
+    <TaskImageAssetsProvider
+      issueId={issue.id}
+      attachments={issue.attachments}
+      importedImages={issue.imported_images}
+      onDisplayedAttachments={setDisplayedAttachments}
+    >
       <header className="issue-detail-toolbar" data-page-header>
         <div className="breadcrumb">
           <Layers size={14} />
@@ -378,12 +387,12 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
           {moduleEnabled(catalog, 'attachments') && (
             <section
               className={
-                'detail-section' + (issue.attachments.length ? '' : ' empty-detail-section')
+                'detail-section' + (remainingAttachments.length ? '' : ' empty-detail-section')
               }
             >
               <header>
                 <h3>
-                  Attachments <span>{issue.attachments.length}</span>
+                  Attachments <span>{remainingAttachments.length}</span>
                 </h3>
                 <Button
                   size="sm"
@@ -409,7 +418,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
                   e.currentTarget.value = '';
                 }}
               />
-              {issue.attachments.map((a) => (
+              {remainingAttachments.map((a) => (
                 <a
                   className="attachment-row"
                   key={a.id}
@@ -420,7 +429,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
                   <span className="muted">{Math.ceil(a.bytes / 1024)} KB</span>
                 </a>
               ))}
-              {!issue.attachments.length && (
+              {!remainingAttachments.length && (
                 <p className="section-hint">
                   Private files · PNG, JPEG, WebP, PDF, Markdown, ZIP · up to 3 MiB each
                 </p>
@@ -586,6 +595,6 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
           defaults={{ team_id: issue.team_id, parent_id: issue.id, project_id: issue.project_id }}
         />
       )}
-    </>
+    </TaskImageAssetsProvider>
   );
 }

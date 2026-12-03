@@ -44,7 +44,7 @@ New issues, projects and cycles open directly as shared inline document pages. A
 
 Issue rows expose a separate selection checkbox and open action. Drag-and-drop is an enhancement: status changes remain available without dragging. Preserve the user's unsaved Markdown across server refreshes; clean forms may refresh, dirty forms must never be silently overwritten. A conflict response displays the current server version and keeps the draft.
 
-Markdown is stored as GFM. The editable document uses Tiptap with Markdown serialization; unsupported HTML, footnotes and reference definitions use source editing to avoid loss. Read-only Markdown previews never execute raw HTML. Task checkboxes expose their own task text and do not absorb nested task names. Remote images are links rather than automatically loaded tracking requests. Empty, loading, failure and permission-denied states must offer a meaningful next action, not a blank panel.
+Markdown is stored as GFM. The editable document uses Tiptap with Markdown serialization; unsupported HTML, footnotes and reference definitions use source editing to avoid loss. Read-only Markdown previews never execute raw HTML. Task checkboxes expose their own task text and do not absorb nested task names. Ready raster attachments owned by the current task appear as captioned inline thumbnails with the shared large viewer; verified imported source files need current-task association and byte validation. Other remote images remain deliberate links rather than automatically loaded tracking requests. See [Task image galleries](docs/TASK-IMAGES.md). Empty, loading, failure and permission-denied states must offer a meaningful next action, not a blank panel.
 
 ## Do's and Don'ts
 

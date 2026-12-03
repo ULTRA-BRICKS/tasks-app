@@ -46,8 +46,9 @@ function notice(identity = original) {
 async function setup() {
   const f = await fixture({ APP_URL: NEW, LINEAR_WEBHOOK_SECRET: secret });
   f.env.LINEAR_SYNC_WORKSPACE_ID = f.init.workspace_id;
-  const row = (await f.create({ title: 'Preserve user title', description: notice(), priority: 3 }))
-    .data;
+  const created = await f.create({ title: 'Preserve user title', description: '', priority: 3 });
+  expect(created.status).toBe(201);
+  const row = { ...created.data, description: notice() };
   const actor = await f.db.transaction(async (tx) => ({
     ...(await tx.one(
       'SELECT u.id,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.workspace_id=?',
@@ -58,6 +59,8 @@ async function setup() {
   }));
   const importId = crypto.randomUUID();
   await f.db.transaction(async (tx) => {
+    // This is historical imported content, not a newly authored external image.
+    await tx.exec('UPDATE issues SET description=? WHERE id=?', [row.description, row.id]);
     await tx.exec(
       'INSERT INTO linear_imports(id,workspace_id,source_workspace_id,status,manifest,created_by,created_at) VALUES(?,?,?,?,?,?,?)',
       [
@@ -188,7 +191,12 @@ test('rejects tampered signatures and a valid banner belonging to another canoni
     await c.f.db.transaction((tx) =>
       tx.exec('UPDATE issues SET description=? WHERE id=?', [notice(), c.row.id]),
     );
-    const other = (await c.f.create({ description: notice() })).data;
+    const created = await c.f.create({ description: '' });
+    expect(created.status).toBe(201);
+    const other = created.data;
+    await c.f.db.transaction((tx) =>
+      tx.exec('UPDATE issues SET description=? WHERE id=?', [notice(), other.id]),
+    );
     await assert.rejects(c.call({ ...c.input, records: [{ table: 'issues', id: other.id }] }), {
       code: 'ORIGIN_CONTAINER_MISMATCH',
     });

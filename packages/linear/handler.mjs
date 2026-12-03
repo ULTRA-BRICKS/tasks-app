@@ -167,7 +167,9 @@ async function mutate(name, args, c) {
   if (name === 'issueCreate') {
     const input = mapInput(args.input, issueMap);
     if (input.label_ids === null) input.label_ids = [];
-    const issue = await tickets.createIssue(tx, actor, validate(input, schemas.IssueCreate));
+    const issue = await tickets.createIssue(tx, actor, validate(input, schemas.IssueCreate), {
+      imageOrigin: c.origin,
+    });
     return { success: true, issue };
   }
   if (
@@ -204,6 +206,7 @@ async function mutate(name, args, c) {
       actor,
       current.id,
       validate(patch, schemas.IssuePatch),
+      { imageOrigin: c.origin },
     );
     return { success: true, issue, entity: issue };
   }
@@ -212,7 +215,9 @@ async function mutate(name, args, c) {
     assert(args.input.issueId, 422, 'ISSUE_REQUIRED', 'Issue comments require issueId');
     return {
       success: true,
-      comment: await tickets.addComment(tx, actor, args.input.issueId, input.body),
+      comment: await tickets.addComment(tx, actor, args.input.issueId, input.body, {
+        imageOrigin: c.origin,
+      }),
     };
   }
   if (name === 'issueRelationCreate') {

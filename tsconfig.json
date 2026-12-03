@@ -15,7 +15,8 @@
     "checkJs": false,
     "paths": {
       "@/*": ["./src/*"],
-      "@tickets/contracts": ["./packages/contracts/types.ts"]
+      "@tickets/contracts": ["./packages/contracts/types.ts"],
+      "@tickets/markdown": ["./packages/markdown/index.mjs"]
     },
     "types": ["vite/client", "bun"]
   },
