@@ -52,6 +52,34 @@
   color: white;
   background: rgb(0 0 0 / 70%);
 }
+.task-image-proof {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: 44px;
+  max-width: 100%;
+  padding: var(--space-4) var(--space-8);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: zoom-in;
+}
+.task-image-proof svg {
+  flex: none;
+}
+.task-image-proof:hover {
+  background: var(--color-elevated);
+}
+.task-image-proof:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
 .task-image-caption {
   display: block;
   overflow-wrap: anywhere;

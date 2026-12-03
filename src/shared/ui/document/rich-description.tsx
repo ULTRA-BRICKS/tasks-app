@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import type { Transaction } from '@tiptap/pm/state';
 import { useDocumentImageGallery } from '../task-images';
-import type { ImageOccurrence } from '../../lib/description-images';
+import { editorImageOccurrences } from './image-occurrences';
 import Placeholder from '@tiptap/extension-placeholder';
 import { descriptionExtensions } from './description-schema';
 import { DescriptionImageView, ImageGalleryLayout } from './image-view';
@@ -87,16 +87,7 @@ export default function RichDescription({
   useEffect(() => {
     if (!editor) return;
     const report = () => {
-      const images: ImageOccurrence[] = [];
-      editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === 'image')
-          images.push({
-            key: 'editor:' + pos,
-            src: String(node.attrs.src ?? ''),
-            alt: String(node.attrs.alt ?? ''),
-          });
-      });
-      setDocumentImages(images);
+      setDocumentImages(editorImageOccurrences(editor.state.doc));
     };
     const transaction = ({ transaction }: { transaction: Transaction }) => {
       if (transaction.docChanged) report();

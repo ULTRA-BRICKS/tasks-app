@@ -81,7 +81,18 @@ jobs:
           name: task-image-gallery-after
           path: |
             test-results/**/task-image-*.png
+            !test-results/**/task-image-proof-reuse-*.png
             test-results/**/task-image-gallery-provenance.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain criterion proof image evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: task-proof-image-reuse-after
+          path: |
+            test-results/**/task-image-proof-reuse-*.png
+            test-results/**/task-image-proof-reuse-provenance.json
           if-no-files-found: error
           retention-days: 14
       - id: visual
@@ -136,6 +147,49 @@ jobs:
         uses: https://github.com/actions/upload-artifact@v3
         with:
           name: task-image-gallery-before
+          path: |
+            baseline/test-results/
+            baseline/playwright-report/
+          if-no-files-found: error
+          retention-days: 14
+
+  proof-reuse-baseline:
+    # Same-input historical evidence for native criterion proof reuse; application source stays deployed.
+    if: startsWith(github.head_ref, 'fix/tasks-proof-image-reuse-')
+    runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 15
+    env:
+      CI: true
+      DO_NOT_TRACK: 1
+      TASK_PROOF_REUSE_PHASE: before
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          ref: 632741ec3aeaa9000db6680983da902722bc3c3e
+          path: baseline
+          persist-credentials: false
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      # Only the synthetic browser fixture is copied. Every application source file remains at live BEFORE.
+      - run: cp candidate/tests/e2e/criterion-proof-images.spec.ts baseline/tests/e2e/criterion-proof-images.spec.ts
+      - run: apt-get update && apt-get install -y --no-install-recommends unzip
+      - uses: https://github.com/oven-sh/setup-bun@v2
+        with:
+          bun-version-file: baseline/.bun-version
+      - run: bun install --frozen-lockfile && bun run prepare:generated
+        working-directory: baseline
+      - run: bun x --no-install playwright install --with-deps chromium webkit
+        working-directory: baseline
+      - run: bun run test:e2e tests/e2e/criterion-proof-images.spec.ts
+        working-directory: baseline
+      - name: Retain exact deployed image baseline
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: task-proof-image-reuse-before
           path: |
             baseline/test-results/
             baseline/playwright-report/

@@ -10,16 +10,19 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { Maximize2 } from 'lucide-react';
 import type { Attachment, IssueImportedImage } from '@tickets/contracts';
 import {
   attachmentImageId,
   descriptionImageOccurrences,
+  descriptiveImageCaption,
   imageCaption,
   isRasterImage,
   type ImageOccurrence,
 } from '../lib/description-images';
+import { reusedProofImages } from '../lib/proof-image-reuse';
 import { ImportedSourceLink } from './imported-file-catalog';
 import './task-images.css';
 
@@ -125,21 +128,27 @@ export function TaskImageAssetsProvider({
 export interface GalleryImage extends TaskImageAsset {
   slideId: string;
   caption: string;
+  criterionProof?: boolean;
+  descriptive?: boolean;
 }
 interface GalleryContext {
   images: GalleryImage[];
   imageBySlideId: ReadonlyMap<string, GalleryImage>;
+  reusedProofs: ReadonlyMap<string, string>;
   displayedImages: GalleryImage[];
   setDocumentImages: (images: ImageOccurrence[]) => void;
   registerImage: (slideId: string) => () => void;
-  open: (slideId: string, trigger: HTMLButtonElement) => void;
+  reportImageFailure: (slideId: string, failed: boolean) => void;
+  open: (slideId: string, trigger: RefObject<HTMLButtonElement | null>) => void;
 }
 const Gallery = createContext<GalleryContext>({
   images: [],
   imageBySlideId: new Map(),
+  reusedProofs: new Map(),
   displayedImages: [],
   setDocumentImages: () => {},
   registerImage: () => () => {},
+  reportImageFailure: () => {},
   open: () => {},
 });
 const LargeImageViewer = lazy(() => import('./task-image-viewer'));
@@ -160,6 +169,7 @@ export function TaskImageGallery({
   const assets = useContext(Assets);
   const [documentImages, setDocumentImages] = useState<ImageOccurrence[]>([]);
   const [mountedImages, setMountedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const registerImage = useCallback((slideId: string) => {
@@ -176,27 +186,53 @@ export function TaskImageGallery({
       setActiveId((current) => (current === slideId ? null : current));
     };
   }, []);
+  const reportImageFailure = useCallback((slideId: string, failed: boolean) => {
+    setFailedImages((current) => {
+      if (current.has(slideId) === failed) return current;
+      const next = new Set(current);
+      if (failed) next.add(slideId);
+      else next.delete(slideId);
+      return next;
+    });
+  }, []);
   const candidates = useMemo(() => {
     const sources = renderer === 'editor' ? documentImages : descriptionImageOccurrences(text);
     const ordered: (Omit<GalleryImage, 'caption'> & { alt: string })[] = [];
-    for (const { key, src, alt } of sources) {
+    for (const { key, src, alt, criterionProof } of sources) {
       const asset = assets.resolve(src);
       if (asset)
         ordered.push({
           ...asset,
           slideId: key,
           alt,
+          criterionProof,
+          descriptive: descriptiveImageCaption(alt) !== undefined,
         });
     }
     return ordered;
   }, [assets, documentImages, renderer, text]);
+  const reusedProofs = useMemo(
+    () =>
+      new Map(
+        [...reusedProofImages(candidates, mountedImages, failedImages)].map(([id, image]) => [
+          id,
+          image.slideId,
+        ]),
+      ),
+    [candidates, mountedImages, failedImages],
+  );
   const images = useMemo(() => {
     let visibleIndex = 0;
     return candidates.map(({ alt, ...image }, sourceIndex) => ({
       ...image,
-      caption: imageCaption(alt, mountedImages.has(image.slideId) ? visibleIndex++ : sourceIndex),
+      caption: imageCaption(
+        alt,
+        mountedImages.has(image.slideId) && !reusedProofs.has(image.slideId)
+          ? visibleIndex++
+          : sourceIndex,
+      ),
     }));
-  }, [candidates, mountedImages]);
+  }, [candidates, mountedImages, reusedProofs]);
   const imageBySlideId = useMemo(
     () => new Map(images.map((image) => [image.slideId, image])),
     [images],
@@ -204,8 +240,11 @@ export function TaskImageGallery({
   // Source syntax defines stable identity and order, but never proves a thumbnail was rendered.
   // Mount/cleanup reports exclude preserved editor blocks and unused Markdown footnotes.
   const displayedImages = useMemo(
-    () => images.filter((image) => mountedImages.has(image.slideId)),
-    [images, mountedImages],
+    () =>
+      images.filter(
+        (image) => mountedImages.has(image.slideId) && !reusedProofs.has(image.slideId),
+      ),
+    [images, mountedImages, reusedProofs],
   );
   const displayedIds = useMemo(
     () =>
@@ -225,28 +264,51 @@ export function TaskImageGallery({
   );
   useLayoutEffect(() => () => reportSurface(surface, []), [reportSurface, surface]);
 
-  const trigger = useRef<HTMLButtonElement | null>(null);
-  const open = useCallback((id: string, element: HTMLButtonElement) => {
+  const trigger = useRef<RefObject<HTMLButtonElement | null> | null>(null);
+  const open = useCallback((id: string, element: RefObject<HTMLButtonElement | null>) => {
     trigger.current = element;
     setActiveId(id);
     setViewerOpen(true);
   }, []);
   const close = useCallback(() => setViewerOpen(false), []);
   const restoreFocus = useCallback(() => {
-    if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
+    const element = trigger.current?.current;
+    if (element?.isConnected) element.focus({ preventScroll: true });
   }, []);
   const finishClosing = useCallback(() => setActiveId(null), []);
   const onView = useCallback(
     (index: number) => {
-      if (displayedImages[index]) setActiveId(displayedImages[index].slideId);
+      const image = displayedImages[index];
+      if (image)
+        setActiveId((current) =>
+          current && reusedProofs.get(current) === image.slideId ? current : image.slideId,
+        );
     },
-    [displayedImages],
+    [displayedImages, reusedProofs],
   );
   const value = useMemo(
-    () => ({ images, imageBySlideId, displayedImages, open, setDocumentImages, registerImage }),
-    [images, imageBySlideId, displayedImages, open, registerImage],
+    () => ({
+      images,
+      imageBySlideId,
+      reusedProofs,
+      displayedImages,
+      open,
+      setDocumentImages,
+      registerImage,
+      reportImageFailure,
+    }),
+    [
+      images,
+      imageBySlideId,
+      reusedProofs,
+      displayedImages,
+      open,
+      registerImage,
+      reportImageFailure,
+    ],
   );
-  const index = displayedImages.findIndex((image) => image.slideId === activeId);
+  const shownActiveId = activeId ? (reusedProofs.get(activeId) ?? activeId) : null;
+  const index = displayedImages.findIndex((image) => image.slideId === shownActiveId);
   return (
     <Gallery.Provider value={value}>
       <div className="task-image-document" data-popup-open={activeId ? '' : undefined}>
@@ -279,6 +341,24 @@ export function useDisplayedImportedFileIds() {
   );
 }
 /** Safe image presentation shared by rendered Markdown and the editable description. */
+function TaskImageReference({
+  src,
+  download,
+  caption,
+}: {
+  src: string;
+  download?: string;
+  caption: string;
+}) {
+  return /^https?:\/\//i.test(src) || /^\/api\/v1\//.test(src) ? (
+    <ImportedSourceLink className="external-image-link" url={download ?? src}>
+      {/^(Image \d+)$/.test(caption) ? 'Open reference' : caption}
+    </ImportedSourceLink>
+  ) : (
+    <span className="external-image-link">{caption}</span>
+  );
+}
+
 export function TaskImage({
   src,
   alt = '',
@@ -292,25 +372,29 @@ export function TaskImage({
     gallery = useContext(Gallery);
   const asset = assets.resolve(src);
   const [failedSource, setFailedSource] = useState<string | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const key = typeof imageKey === 'function' ? imageKey() : imageKey;
   const candidate = gallery.imageBySlideId.get(key);
   const item = asset && candidate?.id === asset.id ? candidate : undefined;
+  const reusedId = item ? gallery.reusedProofs.get(item.slideId) : undefined;
+  const reusedProof = reusedId ? gallery.imageBySlideId.get(reusedId) : undefined;
   const caption = item?.caption ?? imageCaption(alt, 0);
   const canRegister = Boolean(asset && item),
-    registerImage = gallery.registerImage;
+    failed = failedSource === asset?.src,
+    registerImage = gallery.registerImage,
+    reportImageFailure = gallery.reportImageFailure;
   useLayoutEffect(
     () => (canRegister ? registerImage(key) : undefined),
     [canRegister, key, registerImage],
   );
+  useLayoutEffect(() => {
+    if (!canRegister) return;
+    reportImageFailure(key, failed);
+    return () => reportImageFailure(key, false);
+  }, [canRegister, failed, key, reportImageFailure]);
   if (!asset || !item)
-    return /^https?:\/\//i.test(src) || /^\/api\/v1\//.test(src) ? (
-      <ImportedSourceLink className="external-image-link" url={asset?.download ?? src}>
-        {/^(Image \d+)$/.test(caption) ? 'Open reference' : caption}
-      </ImportedSourceLink>
-    ) : (
-      <span className="external-image-link">{caption}</span>
-    );
-  if (failedSource === asset.src)
+    return <TaskImageReference src={src} download={asset?.download} caption={caption} />;
+  if (!reusedProof && failedSource === asset.src)
     return (
       <span className="task-image-unavailable">
         <span>{caption} — preview unavailable.</span>{' '}
@@ -320,32 +404,74 @@ export function TaskImage({
       </span>
     );
   return (
-    <span className="task-image-card" data-image-id={asset.id}>
+    <TaskImageControl
+      asset={asset}
+      caption={caption}
+      reusedProof={reusedProof}
+      button={button}
+      onOpen={() => gallery.open(item.slideId, button)}
+      onError={() => setFailedSource(asset.src)}
+    />
+  );
+}
+
+function TaskImageControl({
+  asset,
+  caption,
+  reusedProof,
+  button,
+  onOpen,
+  onError,
+}: {
+  asset: TaskImageAsset;
+  caption: string;
+  reusedProof: GalleryImage | undefined;
+  button: RefObject<HTMLButtonElement | null>;
+  onOpen: () => void;
+  onError: () => void;
+}) {
+  return (
+    <span
+      className={reusedProof ? undefined : 'task-image-card'}
+      data-image-id={reusedProof ? undefined : asset.id}
+    >
       <button
         type="button"
-        className="task-image-thumbnail"
-        aria-label={'Open image: ' + caption}
+        className={reusedProof ? 'task-image-proof' : 'task-image-thumbnail'}
+        ref={button}
+        aria-label={
+          reusedProof ? 'Open proof image: ' + reusedProof.caption : 'Open image: ' + caption
+        }
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          gallery.open(item.slideId, event.currentTarget);
+          onOpen();
         }}
       >
-        <img
-          src={asset.src}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          draggable={false}
-          onError={() => setFailedSource(asset.src)}
-        />
-        <span className="task-image-enlarge" aria-hidden="true">
-          <Maximize2 size={16} />
-        </span>
+        {reusedProof ? (
+          <>
+            <Maximize2 size={14} aria-hidden />
+            {reusedProof.caption}
+          </>
+        ) : (
+          <>
+            <img
+              src={asset.src}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              draggable={false}
+              onError={onError}
+            />
+            <span className="task-image-enlarge" aria-hidden="true">
+              <Maximize2 size={16} />
+            </span>
+          </>
+        )}
       </button>
-      <span className="task-image-caption">{caption}</span>
+      {!reusedProof && <span className="task-image-caption">{caption}</span>}
     </span>
   );
 }

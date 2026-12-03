@@ -1162,7 +1162,9 @@ import { runBounded } from ${EVIDENCE};
 const [pidFile, resultFile, ...args] = process.argv.slice(2);
 writeFileSync(pidFile, ${SELF});
 try {
-  const run = await runBounded(process.execPath, [${JSON.stringify(helper)}, ...args], { timeoutMs: 60000, graceMs: ${graceMs} });
+  const pending = runBounded(process.execPath, [${JSON.stringify(helper)}, ...args], { timeoutMs: 60000, graceMs: ${graceMs} });
+  writeFileSync(resultFile + '.ready', 'ready');
+  const run = await pending;
   writeFileSync(resultFile, JSON.stringify({ resolved: run }));
 } catch (error) {
   writeFileSync(resultFile, JSON.stringify({ code: error.code, message: error.message }));
@@ -1180,7 +1182,9 @@ async function forwardSigterm(dir, { helper, args = [], graceMs, ready }) {
   );
   // Awaited below; a failing wait before that must not surface as an unhandled rejection.
   harness.catch(() => {});
-  await waitForFile(ready);
+  for (const path of Array.isArray(ready) ? ready : [ready]) await waitForFile(path);
+  // A descendant can become ready before the harness installs its signal listener.
+  await waitForFile(resultFile + '.ready');
   const started = Date.now();
   expect(signalOwn(parseIdentity(await waitForFile(join(dir, 'harness.pid'))), 'SIGTERM')).toBe(
     true,
@@ -1198,6 +1202,7 @@ test(
     const dir = temp();
     const cliPid = join(dir, 'cli.pid');
     const ownFile = join(dir, 'helper-own-dir');
+    const helperReady = join(dir, 'helper-ready');
     try {
       writeFileSync(join(dir, 'idle.mjs'), IDLE);
       // The fixture helper's shape: its CLI leads another group under the helper's runBounded.
@@ -1208,7 +1213,9 @@ writeFileSync(${JSON.stringify(join(dir, 'helper.pid'))}, ${SELF});
 const own = mkdtempSync(join(${JSON.stringify(dir)}, 'helper-own-'));
 writeFileSync(${JSON.stringify(ownFile)}, own);
 try {
-  await runBounded(process.execPath, [${JSON.stringify(join(dir, 'idle.mjs'))}, ${JSON.stringify(cliPid)}], { timeoutMs: 60000 });
+  const cli = runBounded(process.execPath, [${JSON.stringify(join(dir, 'idle.mjs'))}, ${JSON.stringify(cliPid)}], { timeoutMs: 60000 });
+  writeFileSync(${JSON.stringify(helperReady)}, 'ready');
+  await cli;
 } finally {
   rmSync(own, { recursive: true, force: true });
 }
@@ -1216,7 +1223,8 @@ try {
       const { exit, elapsed, result } = await forwardSigterm(dir, {
         helper,
         graceMs: 3000,
-        ready: cliPid,
+        // A live CLI alone can precede its supervisor's synchronous signal registration.
+        ready: [cliPid, helperReady],
       });
       expect(result.code).toBe('PROCESS_TERMINATED');
       expect(running(readIdentity(cliPid))).toBe(false);
