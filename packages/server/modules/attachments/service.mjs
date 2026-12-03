@@ -1,3 +1,4 @@
+import { readPrivateObjectBody } from './retained-file.mjs';
 import { createBlobStorage } from './blob.mjs';
 import { mkdir, writeFile, readFile, rename } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -42,7 +43,10 @@ function filename(value) {
   // oxlint-disable-next-line no-control-regex -- Intentionally remove untrusted terminal/path control characters.
   return value.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 180);
 }
-export function createStorage(env = process.env, { loadBlobSDK } = {}) {
+export function createStorage(
+  env = process.env,
+  { loadBlobSDK, loadS3SDK = () => import('@aws-sdk/client-s3') } = {},
+) {
   if (env.STORAGE_DRIVER === 'blob')
     return createBlobStorage(env, {
       maxBytes: MAX_UPLOAD,
@@ -58,7 +62,7 @@ export function createStorage(env = process.env, { loadBlobSDK } = {}) {
           'STORAGE_NOT_CONFIGURED',
           'Object storage is not configured',
         );
-        const sdk = await import('@aws-sdk/client-s3');
+        const sdk = await loadS3SDK();
         return {
           sdk,
           client: new sdk.S3Client({
@@ -85,6 +89,16 @@ export function createStorage(env = process.env, { loadBlobSDK } = {}) {
             ContentType: mime,
           }),
         );
+      },
+      async readBytes(key, { maxBytes = MAX_UPLOAD } = {}) {
+        const c = await client();
+        const result = await c.client.send(
+          new c.sdk.GetObjectCommand({
+            Bucket: env.S3_BUCKET,
+            Key: key,
+          }),
+        );
+        return readPrivateObjectBody(result.Body, maxBytes, result.ContentLength);
       },
       async download(key, mime, name) {
         const c = await client();

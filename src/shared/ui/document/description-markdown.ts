@@ -3,8 +3,12 @@ import { MarkdownManager } from '@tiptap/markdown';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfm } from 'micromark-extension-gfm';
-import { gfmFromMarkdown } from 'mdast-util-gfm';
+import { gfmFromMarkdown, gfmToMarkdown } from 'mdast-util-gfm';
+import { toMarkdown } from 'mdast-util-to-markdown';
+import type { DefinitionContent } from 'mdast';
 import { descriptionExtensions, PRESERVED_BLOCK, PRESERVED_INLINE } from './description-schema';
+import { matchImageMetadataRows, type ImageMetadataRow } from '../../lib/image-metadata';
+import { imageDefinitions, imageSource } from '@tickets/markdown';
 
 /** Original bytes of the loaded description, used to write unchanged blocks back verbatim. */
 export interface DescriptionBaseline {
@@ -24,6 +28,11 @@ export interface LoadedDescription {
 }
 interface SyntaxNode {
   type: string;
+  url?: string;
+  value?: string;
+  identifier?: string;
+  alt?: string | null;
+  title?: string | null;
   children?: SyntaxNode[];
   position?: { start: { offset?: number }; end: { offset?: number } };
 }
@@ -37,6 +46,7 @@ const syntaxTree = (value: string): SyntaxNode => fromMarkdown(value, syntaxOpti
 const semantic = (nodes: SyntaxNode[]) =>
   JSON.stringify(nodes, (key, item) => (key === 'position' || key === 'spread' ? undefined : item));
 const INLINE_ATOMS: Record<string, true> = {
+  image: true,
   html: true,
   linkReference: true,
   imageReference: true,
@@ -61,14 +71,47 @@ function lineStart(value: string, at: number) {
   return index === 0 || value[index - 1] === '\n' ? index : at;
 }
 // Collects source ranges of inline constructs the editor keeps read-only. False: not editable.
-function collectAtoms(node: SyntaxNode, ranges: [number, number][]): boolean {
+function collectAtoms(node: SyntaxNode, atoms: SyntaxNode[]): boolean {
   for (const child of node.children ?? []) {
-    if (INLINE_ATOMS[child.type]) ranges.push([offset(child, 'start'), offset(child, 'end')]);
-    else if (DEFINITIONS[child.type] || !collectAtoms(child, ranges)) return false;
+    if (INLINE_ATOMS[child.type]) atoms.push(child);
+    else if (DEFINITIONS[child.type] || !collectAtoms(child, atoms)) return false;
   }
   return true;
 }
-function restoreAtoms(node: JSONContent, atoms: string[], placed: { count: number }): JSONContent {
+interface MarkdownAtom {
+  markdown: string;
+  image?: JSONContent;
+}
+type ImageDefinitions = ReturnType<typeof imageDefinitions>;
+function markdownImageAtom(
+  image: SyntaxNode,
+  raw: string,
+  definitions: ImageDefinitions,
+): JSONContent | undefined {
+  const src = imageSource(image, definitions);
+  if (!src) return;
+  const definition = image.identifier ? definitions.get(image.identifier) : undefined;
+  const alt = image.alt ?? '',
+    title = image.title ?? definition?.title ?? null;
+  return {
+    type: 'image',
+    attrs: {
+      src,
+      alt,
+      title,
+      taskSource: raw,
+      taskSourceUrl: src,
+      taskSourceAlt: alt,
+      taskSourceTitle: title,
+      taskReference: image.type === 'imageReference' ? (image.identifier ?? null) : null,
+    },
+  };
+}
+function restoreAtoms(
+  node: JSONContent,
+  atoms: MarkdownAtom[],
+  placed: { count: number },
+): JSONContent {
   if (!node.content) return node;
   const content = node.content.flatMap((child): JSONContent[] => {
     if (child.type !== 'text' || !child.text?.includes('\uE000'))
@@ -80,11 +123,16 @@ function restoreAtoms(node: JSONContent, atoms: string[], placed: { count: numbe
     let at = 0;
     for (const match of child.text.matchAll(PLACEHOLDER)) {
       if (match.index > at) parts.push({ ...child, text: child.text.slice(at, match.index) });
-      parts.push({
-        type: PRESERVED_INLINE,
-        attrs: { markdown: atoms[Number(match[1])] },
-        ...marks,
-      });
+      const atom = atoms[Number(match[1])];
+      parts.push(
+        atom.image
+          ? { ...atom.image, ...marks }
+          : {
+              type: PRESERVED_INLINE,
+              attrs: { markdown: atom.markdown },
+              ...marks,
+            },
+      );
       placed.count++;
       at = match.index + match[0].length;
     }
@@ -100,11 +148,43 @@ function editableNodes(
   start: number,
   source: string,
   context: string,
+  definitions: ImageDefinitions,
 ) {
-  const ranges: [number, number][] = [];
+  const syntaxAtoms: SyntaxNode[] = [];
   if (DEFINITIONS[block.type] || block.type === 'html' || source.includes('\uE000')) return null;
-  if (!collectAtoms(block, ranges)) return null;
-  const atoms = ranges.map(([from, to]) => value.slice(from, to));
+  if (!collectAtoms(block, syntaxAtoms)) return null;
+  const bindings = new Map<SyntaxNode, ImageMetadataRow>();
+  const boundMarkers = new Set<SyntaxNode>();
+  const collectBindings = (node: SyntaxNode) => {
+    for (const row of matchImageMetadataRows(node, definitions)) {
+      bindings.set(row.image, row);
+      boundMarkers.add(row.marker);
+    }
+    node.children?.forEach(collectBindings);
+  };
+  collectBindings(block);
+  const selectedAtoms = syntaxAtoms.filter((node) => !boundMarkers.has(node));
+  const ranges = selectedAtoms.map((node) => {
+    const row = bindings.get(node);
+    return [offset(row?.prefix ?? node, 'start'), offset(row?.marker ?? node, 'end')] as const;
+  });
+  const atoms = selectedAtoms.map((node): MarkdownAtom => {
+    const raw = value.slice(offset(node, 'start'), offset(node, 'end'));
+    const image = markdownImageAtom(node, raw, definitions);
+    const row = bindings.get(node);
+    if (image && row) {
+      // The matched source bytes travel together through edits, deletion and clipboard moves.
+      image.attrs = {
+        ...image.attrs,
+        taskMetadata: value.slice(offset(row.marker, 'start'), offset(row.marker, 'end')),
+        taskSuffix: value.slice(offset(node, 'end'), offset(row.marker, 'start')),
+        taskPrefix: row.prefix
+          ? value.slice(offset(row.prefix, 'start'), offset(row.prefix, 'end'))
+          : '',
+      };
+    }
+    return { markdown: raw, image };
+  });
   let text = '',
     at = start;
   ranges.forEach(([from, to], index) => {
@@ -133,19 +213,29 @@ const serializeNode = (node: JSONContent) => markdown.serialize({ type: 'doc', c
 
 /** Splits stored Markdown into editor blocks; anything the editor would change stays read-only. */
 export function loadDescription(value: string): LoadedDescription {
-  const children = syntaxTree(value).children ?? [];
+  const root = syntaxTree(value),
+    children = root.children ?? [];
   if (!children.length) return EMPTY_DOCUMENT;
+  const definitions = imageDefinitions(root);
+  const definitionNodes: DefinitionContent[] = [];
+  const collectDefinitions = (node: SyntaxNode) => {
+    if (DEFINITIONS[node.type]) definitionNodes.push(node as DefinitionContent);
+    else node.children?.forEach(collectDefinitions);
+  };
+  collectDefinitions(root);
+  // Container definitions have document-wide scope. Serialize only the definition context:
+  // appending full container blocks would change the semantic comparison's block structure.
+  const context = toMarkdown(
+    { type: 'root', children: definitionNodes },
+    { extensions: [gfmToMarkdown()] },
+  );
   const starts = children.map((child) => lineStart(value, offset(child, 'start')));
-  const context = children
-    .filter((child) => DEFINITIONS[child.type])
-    .map((child) => value.slice(offset(child, 'start'), offset(child, 'end')))
-    .join('\n\n');
   const content: JSONContent[] = [];
   const blocks = children.map((child, index): BaselineBlock => {
     const chunk = value.slice(starts[index], starts[index + 1] ?? value.length);
     const source = chunk.replace(/\r?\n[ \t\r\n]*$/, '');
     const nodes = (
-      editableNodes(child, value, starts[index], source, context) ?? [
+      editableNodes(child, value, starts[index], source, context, definitions) ?? [
         { type: PRESERVED_BLOCK, attrs: { markdown: source } },
       ]
     ).map((node) => descriptionSchema.nodeFromJSON(node).toJSON() as JSONContent);

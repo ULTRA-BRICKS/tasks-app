@@ -6,6 +6,7 @@ import { now } from '../core/crypto.mjs';
 import { schemas, filters as filterSchema } from '../../contracts/schemas.mjs';
 import { validate } from '../../contracts/validate.mjs';
 import * as tickets from '../modules/tickets/service.mjs';
+import { validateImagePlacement } from '../modules/attachments/image-placement.mjs';
 
 async function listIssues({ url, run, signingKey }) {
   const filter = {};
@@ -32,35 +33,40 @@ async function listIssues({ url, run, signingKey }) {
     ),
   );
 }
-async function createIssue({ request, run }) {
+async function createIssue({ request, run, origin }) {
   const input = await body(request, schemas.IssueCreate);
   return json(
     await run(false, (tx, a) =>
       tickets.createIssue(tx, a, input, {
         idempotencyKey: request.headers.get('idempotency-key'),
+        imageOrigin: origin,
       }),
     ),
     201,
   );
 }
-async function bulkUpdateIssues({ request, run }) {
+async function bulkUpdateIssues({ request, run, origin }) {
   const input = await body(request, schemas.IssueBulk);
-  return json(await run(false, (tx, a) => tickets.bulkUpdate(tx, a, input.updates)));
+  return json(
+    await run(false, (tx, a) => tickets.bulkUpdate(tx, a, input.updates, { imageOrigin: origin })),
+  );
 }
 async function preCanonicalIssue({ path, run }) {
   // Codes are ASCII; any percent-encoded segment is simply not a code, so it is never decoded.
   const code = path.split('/').at(-1);
   return json(await run(true, (tx, a) => resolvePreCanonicalCode(tx, a, code)));
 }
-async function issue({ request, path, method, run }) {
+async function issue({ request, path, method, run, origin }) {
   const key = decodeURIComponent(path.split('/').at(-1));
   if (method === 'GET') return json(await run(true, (tx, a) => tickets.issueDetails(tx, a, key)));
   else if (method === 'PATCH') {
     const input = await body(request, schemas.IssuePatch);
-    return json(await run(false, (tx, a) => tickets.updateIssue(tx, a, key, input)));
+    return json(
+      await run(false, (tx, a) => tickets.updateIssue(tx, a, key, input, { imageOrigin: origin })),
+    );
   }
 }
-async function addComment({ request, path, run }) {
+async function addComment({ request, path, run, origin }) {
   const input = await body(request, schemas.Comment);
   return json(
     await run(false, (tx, a) =>
@@ -73,13 +79,13 @@ async function addComment({ request, path, run }) {
           module: 'tickets',
           input: { issue: path.split('/')[4], ...input },
         },
-        () => tickets.addComment(tx, a, path.split('/')[4], input.body),
+        () => tickets.addComment(tx, a, path.split('/')[4], input.body, { imageOrigin: origin }),
       ),
     ),
     201,
   );
 }
-async function editComment({ request, path, run }) {
+async function editComment({ request, path, run, origin }) {
   const input = await body(request, schemas.CommentPatch);
   return json(
     await run(false, async (tx, a) => {
@@ -97,6 +103,12 @@ async function editComment({ request, path, run }) {
       );
       if (c.version !== input.version) conflict(c);
       const issue = await tickets.getIssue(tx, a, c.issue_id);
+      await validateImagePlacement(tx, a, {
+        issueId: issue.id,
+        priorBody: c.body,
+        body: input.body,
+        origin,
+      });
       await tx.exec('UPDATE comments SET body=?,version=version+1,updated_at=? WHERE id=?', [
         input.body,
         now(),

@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
+import type { Transaction } from '@tiptap/pm/state';
+import { useDocumentImageGallery } from '../task-images';
+import type { ImageOccurrence } from '../../lib/description-images';
 import Placeholder from '@tiptap/extension-placeholder';
 import { descriptionExtensions } from './description-schema';
-import { loadDescription, saveDescription, type LoadedDescription } from './description-markdown';
+import { DescriptionImageView, ImageGalleryLayout } from './image-view';
+import {
+  DescriptionImageReferences,
+  editorDescriptionBaseline,
+  replaceEditorDescription,
+} from './reference-images';
+import { loadDescription, saveDescription } from './description-markdown';
 export interface DescriptionProps {
   value: string;
   onChange: (value: string) => void;
@@ -22,14 +31,19 @@ export default function RichDescription({
   readOnly = false,
   placeholder = 'Add description…',
 }: DescriptionProps) {
+  const setDocumentImages = useDocumentImageGallery();
   const [initial] = useState(() => loadDescription(value));
-  const loaded = useRef<LoadedDescription>(initial);
   const emitted = useRef(value),
     original = useRef(value),
     canceled = useRef(false),
     surface = useRef<HTMLDivElement>(null);
   const editor = useEditor({
-    extensions: [...descriptionExtensions(), Placeholder.configure({ placeholder })],
+    extensions: [
+      ...descriptionExtensions(DescriptionImageView),
+      ImageGalleryLayout,
+      DescriptionImageReferences.configure({ baseline: initial.baseline }),
+      Placeholder.configure({ placeholder }),
+    ],
     content: initial.doc,
     editable: !readOnly,
     editorProps: {
@@ -44,10 +58,10 @@ export default function RichDescription({
         event.preventDefault();
         event.stopPropagation();
         canceled.current = true;
-        loaded.current = loadDescription(original.current);
+        const next = loadDescription(original.current);
         emitted.current = original.current;
         onChange(original.current);
-        editor?.commands.setContent(loaded.current.doc, { emitUpdate: false });
+        if (editor) replaceEditorDescription(editor, next);
         editor?.commands.blur();
         return true;
       },
@@ -58,7 +72,10 @@ export default function RichDescription({
       canceled.current = false;
     },
     onUpdate: ({ editor: e }) => {
-      emitted.current = saveDescription(loaded.current.baseline, e.state.doc);
+      emitted.current = saveDescription(
+        editorDescriptionBaseline(e.state) ?? initial.baseline,
+        e.state.doc,
+      );
       onChange(emitted.current);
     },
     onBlur: () => {
@@ -68,12 +85,35 @@ export default function RichDescription({
     },
   });
   useEffect(() => {
+    if (!editor) return;
+    const report = () => {
+      const images: ImageOccurrence[] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image')
+          images.push({
+            key: 'editor:' + pos,
+            src: String(node.attrs.src ?? ''),
+            alt: String(node.attrs.alt ?? ''),
+          });
+      });
+      setDocumentImages(images);
+    };
+    const transaction = ({ transaction }: { transaction: Transaction }) => {
+      if (transaction.docChanged) report();
+    };
+    report();
+    editor.on('transaction', transaction);
+    return () => {
+      editor.off('transaction', transaction);
+      setDocumentImages([]);
+    };
+  }, [editor, setDocumentImages]);
+  useEffect(() => {
     editor?.setEditable(!readOnly, false);
   }, [editor, readOnly]);
   useEffect(() => {
     if (editor && value !== emitted.current && !editor.isFocused) {
-      loaded.current = loadDescription(value);
-      editor.commands.setContent(loaded.current.doc, { emitUpdate: false });
+      replaceEditorDescription(editor, loadDescription(value));
       emitted.current = value;
     }
   }, [editor, value]);

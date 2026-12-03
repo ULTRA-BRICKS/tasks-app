@@ -1,6 +1,10 @@
-import { ImportedFileLinks, useImportedFiles, fileHref } from './imported-files';
-import ReactMarkdown from 'react-markdown';
+import type { ComponentProps } from 'react';
+import { ImportedFileLinks } from './imported-files';
+import { useImportedFileCatalog, fileHref } from './imported-file-catalog';
+import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { TaskImageGallery, TaskImage } from './task-images';
+import { markdownImageGalleries } from './markdown-images';
 
 type MarkdownNode = {
   type: string;
@@ -37,46 +41,63 @@ function labelMarkdownTasks() {
     visit(root);
   };
 }
-export function Markdown({ children }: { children: string }) {
-  const files = useImportedFiles();
-  const resolveHref = (href: string | undefined) => {
-    const found = files.find((file) => file.source_url === href && file.status === 'ready');
-    return found ? fileHref(found) : href;
-  };
+
+function markdownSource(node: ExtraProps['node'], fallback: string) {
+  const source = node?.properties?.['data-task-source'];
+  return typeof source === 'string' ? source : fallback;
+}
+function MarkdownLink({ href, children, node }: ComponentProps<'a'> & ExtraProps) {
+  const found = useImportedFileCatalog().get(markdownSource(node, href ?? ''));
   return (
-    <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[labelMarkdownTasks]}
-        skipHtml
-        components={{
-          a: ({ href, children }) => (
-            <a href={resolveHref(href)} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-          // External images are not loaded automatically: avoids tracking pixels and arbitrary remote requests.
-          img: ({ alt, src }) => (
-            <a
-              href={typeof src === 'string' ? resolveHref(src) : undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              [Image: {alt || 'Open image'}]
-            </a>
-          ),
-          // Same scroll region as the description editor's tables: a wide table scrolls on its
-          // own instead of widening the page or breaking every word (docs/PHONE-OVERFLOW.md).
-          table: ({ children }) => (
-            <div className="tableWrapper">
-              <table>{children}</table>
-            </div>
-          ),
-        }}
-      >
-        {children}
-      </ReactMarkdown>
-      <ImportedFileLinks text={children} />
+    <a
+      href={found?.status === 'ready' ? fileHref(found) : href}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {children}
+    </a>
+  );
+}
+function MarkdownImage({ alt, src, node }: ComponentProps<'img'> & ExtraProps) {
+  return (
+    <TaskImage
+      src={markdownSource(node, typeof src === 'string' ? src : '')}
+      alt={alt}
+      imageKey={'markdown:' + node?.position?.start.offset}
+    />
+  );
+}
+function MarkdownTable({ children }: ComponentProps<'table'>) {
+  // Wide tables scroll within the document instead of widening the page.
+  return (
+    <div className="tableWrapper">
+      <table>{children}</table>
     </div>
+  );
+}
+// Component identity must survive parent updates and gallery mount reports.
+const components: Components = { a: MarkdownLink, img: MarkdownImage, table: MarkdownTable };
+
+export function Markdown({
+  children,
+  onDisplayedAttachments,
+}: {
+  children: string;
+  onDisplayedAttachments?: (ids: string[]) => void;
+}) {
+  return (
+    <TaskImageGallery text={children} onDisplayedAttachments={onDisplayedAttachments}>
+      <div className="markdown">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, markdownImageGalleries]}
+          rehypePlugins={[labelMarkdownTasks]}
+          skipHtml
+          components={components}
+        >
+          {children}
+        </ReactMarkdown>
+        <ImportedFileLinks text={children} />
+      </div>
+    </TaskImageGallery>
   );
 }

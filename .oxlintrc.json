@@ -10,7 +10,8 @@
     "node_modules/**",
     "docs/openapi.json",
     "src/shared/config/tokens.ts",
-    "packages/contracts/request-types.ts"
+    "packages/contracts/request-types.ts",
+    "packages/generated/server-markdown.mjs"
   ],
   "rules": {
     "typescript/no-explicit-any": "off",

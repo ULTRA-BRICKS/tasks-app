@@ -1,5 +1,5 @@
 import { RefreshingText } from '@/shared/ui/refreshing-text';
-import type { CSSProperties, ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Circle,
   CheckCircle2,
@@ -17,7 +17,13 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import type { Issue, Status, StatusCategory } from '@tickets/contracts';
-import { Avatar, PressPreview, Markdown, type MenuAction } from '@/shared/ui';
+import {
+  Avatar,
+  PressPreview,
+  Markdown,
+  TaskImageAssetsProvider,
+  type MenuAction,
+} from '@/shared/ui';
 import { formatDate, isOverdue } from '@/shared/lib/date';
 import { priorities, useIssue } from './model';
 export function StatusIcon({
@@ -216,6 +222,10 @@ export function IssueCard({
 /** Content first: title, compact properties, the whole description and attachments. */
 function IssuePeek({ issue, assignee }: { issue: Issue; assignee?: ReactNode }) {
   const details = useIssue(issue.id);
+  const [displayedAttachments, setDisplayedAttachments] = useState<string[]>([]);
+  const embedded = new Set(displayedAttachments);
+  const remainingAttachments =
+    details.data?.attachments.filter((file) => !embedded.has(file.id)) ?? [];
   return (
     <>
       <h2 data-selectable>{issue.title}</h2>
@@ -266,11 +276,17 @@ function IssuePeek({ issue, assignee }: { issue: Issue; assignee?: ReactNode }) 
       ) : details.error ? (
         <output>Details unavailable. You can still open the task.</output>
       ) : (
-        <>
-          <Markdown>{details.data.description || 'No description yet.'}</Markdown>
-          {details.data.attachments.length > 0 && (
+        <TaskImageAssetsProvider
+          issueId={details.data.id}
+          attachments={details.data.attachments}
+          importedImages={details.data.imported_images}
+        >
+          <Markdown onDisplayedAttachments={setDisplayedAttachments}>
+            {details.data.description || 'No description yet.'}
+          </Markdown>
+          {remainingAttachments.length > 0 && (
             <section className="peek-attachments" aria-label="Attachments">
-              {details.data.attachments.map((a) => (
+              {remainingAttachments.map((a) => (
                 <a
                   className="attachment-row"
                   key={a.id}
@@ -283,7 +299,7 @@ function IssuePeek({ issue, assignee }: { issue: Issue; assignee?: ReactNode }) 
               ))}
             </section>
           )}
-        </>
+        </TaskImageAssetsProvider>
       )}
     </>
   );

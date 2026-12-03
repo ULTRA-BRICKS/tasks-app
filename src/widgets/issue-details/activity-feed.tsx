@@ -3,7 +3,13 @@ import { PersonChip } from '@/entities/workspace';
 import type { Activity, ActivityChange } from '@tickets/contracts';
 import { formatDate } from '@/shared/lib/date';
 import { diffText, type DiffRow } from '@/shared/lib/text-diff';
-import { entryLines, groupActivity, labelPhrases, type ActivityLine } from './activity-model';
+import {
+  entryLines,
+  groupActivity,
+  labelPhrases,
+  type ActivityEntry,
+  type ActivityLine,
+} from './activity-model';
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
@@ -203,33 +209,64 @@ function EntryLine({ lead, line }: { lead: ReactNode; line: ActivityLine }) {
   );
 }
 
-// Task activity (docs/TASK-ACTIVITY.md): one sentence per line — `Alex changed Status Todo →
-// Backlog` — with the time at the end of the first line and viewable description edits.
-export function ActivityFeed({ activity }: { activity: Activity[] }) {
-  return groupActivity(activity).map((entry) => {
-    // Imported history names the source person (none for automation); native events name
-    // the member, as the server resolves names. The group key (actor_id, actor_source_id,
-    // actor_name) never mixes the two, since the server names automation 'Automation',
-    // so the first event decides for the whole entry.
-    const [first] = entry.events;
-    const person =
-      first.action === 'linear_imported_change' ? first.actor_source_id : first.actor_id;
-    const actor = (
-      <strong className="activity-actor">
-        <PersonChip id={person} name={entry.actor_name} display="text" />
-      </strong>
-    );
-    return (
-      <div className="activity-event" key={entry.id} data-testid="activity-entry">
-        <span className="activity-dot" />
-        <div className="activity-lines">
-          {/* Floats to the end of the first line; later lines and an open diff take full width. */}
-          <time dateTime={entry.created_at}>{formatDate(entry.created_at)}</time>
-          {entryLines(entry).map((line, index) => (
+function ActivityEntryView({ entry }: { entry: ActivityEntry }) {
+  const [open, setOpen] = useState(false),
+    id = useId();
+  // Imported and native identities stay distinct in the grouping key.
+  const [first] = entry.events;
+  const person = first.action === 'linear_imported_change' ? first.actor_source_id : first.actor_id;
+  const actor = (
+    <strong className="activity-actor">
+      <PersonChip id={person} name={entry.actor_name} display="text" />
+    </strong>
+  );
+  return (
+    <div className="activity-event" data-testid="activity-entry">
+      <span className="activity-dot" />
+      <div className="activity-lines">
+        <time dateTime={entry.created_at}>{formatDate(entry.created_at)}</time>
+        {entry.events.length === 1 ? (
+          entryLines(entry).map((line, index) => (
             <EntryLine key={index} lead={index === 0 && actor} line={line} />
-          ))}
-        </div>
+          ))
+        ) : (
+          <>
+            <Line lead={actor}>
+              <button
+                type="button"
+                className="activity-diff-toggle"
+                aria-label={`${open ? 'Hide' : 'View'} ${plural(entry.events.length, 'update')}`}
+                aria-expanded={open}
+                aria-controls={open ? id : undefined}
+                onClick={() => setOpen((current) => !current)}
+              >
+                made {plural(entry.events.length, 'update')}
+              </button>
+            </Line>
+            {open && (
+              <div id={id}>
+                {entry.events.map((event) => (
+                  <div className="activity-lines" data-testid="activity-group-event" key={event.id}>
+                    <time dateTime={event.created_at}>{formatDate(event.created_at)}</time>
+                    {entryLines({
+                      ...entry,
+                      summary: event.summary ?? 'updated the task',
+                      events: [event],
+                    }).map((line, index) => (
+                      <EntryLine key={index} lead={null} line={line} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
-    );
-  });
+    </div>
+  );
+}
+
+// Single changes stay inline; grouped operations disclose every original event and its diffs.
+export function ActivityFeed({ activity }: { activity: Activity[] }) {
+  return groupActivity(activity).map((entry) => <ActivityEntryView key={entry.id} entry={entry} />);
 }

@@ -1,8 +1,20 @@
 import type { Activity, ActivityChange } from '@tickets/contracts';
 
-// Consecutive edits by one person within this gap read as one entry (docs/TASK-ACTIVITY.md).
+// Consecutive operations by one person within this gap read as one entry.
 export const GROUP_WINDOW_MS = 10 * 60 * 1000;
 const UPDATE = 'updated the task';
+
+// Imported attachment/link summaries contain values; their operation remains the same.
+// Unknown wording stays exact so unrelated operations are never guessed into one group.
+function operation(event: Activity) {
+  const summary = event.summary ?? UPDATE;
+  if (event.action === 'linear_imported_change') {
+    if (summary.startsWith('updated attachment: ')) return 'updated attachment';
+    if (summary === 'updated task links' || summary.startsWith('updated task links: '))
+      return 'updated task links';
+  }
+  return summary;
+}
 
 export interface ActivityEntry {
   id: string;
@@ -14,21 +26,28 @@ export interface ActivityEntry {
 }
 
 // `activity` arrives newest first; entries are returned oldest first, newest `limit` kept.
-export function groupActivity(activity: Activity[], limit = 8): ActivityEntry[] {
+export function groupActivity(activity: readonly Activity[], limit = 8): ActivityEntry[] {
   const entries: ActivityEntry[] = [];
   const actor = (event: Activity) =>
     `${event.actor_id}\u0000${event.actor_source_id ?? ''}\u0000${event.actor_name}`;
+  const isComment = (event: Activity) =>
+    event.action.includes('comment') || event.data.sourceCommented === true;
   for (const event of [...activity].reverse()) {
     const summary = event.summary ?? UPDATE,
       last = entries.at(-1),
-      previous = last?.events.at(-1);
+      previous = last?.events.at(-1),
+      gap = previous ? Date.parse(event.created_at) - Date.parse(previous.created_at) : NaN;
     if (
       last &&
       previous &&
-      summary === UPDATE &&
-      last.summary === UPDATE &&
+      operation(event) === operation(previous) &&
+      previous.action === event.action &&
+      !isComment(previous) &&
+      !isComment(event) &&
       actor(previous) === actor(event) &&
-      Date.parse(event.created_at) - Date.parse(previous.created_at) <= GROUP_WINDOW_MS
+      Number.isFinite(gap) &&
+      gap >= 0 &&
+      gap <= GROUP_WINDOW_MS
     ) {
       last.events.push(event);
       last.created_at = event.created_at;

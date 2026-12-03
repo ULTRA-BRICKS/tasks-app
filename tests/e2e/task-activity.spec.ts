@@ -78,7 +78,7 @@ test('a single field change is one activity line on desktop and wraps without ov
   expect(errors).toEqual([]);
 });
 
-test('grouped edits read one line per change and the description diff expands with the keyboard', async ({
+test('grouped updates start as one line and keep keyboard-accessible description diffs', async ({
   page,
   browserName,
 }, testInfo) => {
@@ -116,11 +116,23 @@ test('grouped edits read one line per change and the description diff expands wi
     .toMatch(/Ship on Friday[\s\S]*Three[\s\S]*Keep this line/);
 
   const activity = page.locator('.activity-section');
-  // Three edits by one person within minutes read as one entry: one line per change, no heading.
+  // Three edits by one person within minutes start as one line, retaining every original event.
   const entry = activityEntries(page).last();
-  await expect(entry.getByTestId('activity-line')).toHaveCount(3);
+  await expect(entry.getByTestId('activity-line')).toHaveCount(1);
+  expect(await lineTexts(entry)).toEqual(['Alex Morgan made 3 updates']);
+  await expectOneLine(entry.getByTestId('activity-line'));
+  const groupToggle = entry.getByRole('button', { name: /^(View|Hide) 3 updates$/ });
+  await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
+  await entry.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath(`grouped-${browserName}-1440.png`) });
+  await groupToggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(groupToggle).toHaveAccessibleName('Hide 3 updates');
+  await expect(entry.getByTestId('activity-group-event')).toHaveCount(3);
   expect(await lineTexts(entry)).toEqual([
-    `Alex Morgan changed Status ${status} → Done`,
+    'Alex Morgan made 3 updates',
+    `changed Status ${status} → Done`,
     'changed Assignee Unassigned → Alex Morgan',
     'edited the description View changes',
   ]);
@@ -130,10 +142,10 @@ test('grouped edits read one line per change and the description diff expands wi
   for (const line of await entry.getByTestId('activity-line').all()) await expectOneLine(line);
   // The new assignee shows their avatar beside the name.
   await expect(
-    entry.getByTestId('activity-line').nth(1).locator('.activity-to .avatar'),
+    entry.getByTestId('activity-line').nth(2).locator('.activity-to .avatar'),
   ).toBeVisible();
   await entry.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: testInfo.outputPath(`grouped-${browserName}-1440.png`) });
+  await page.screenshot({ path: testInfo.outputPath(`expanded-${browserName}-1440.png`) });
 
   // The disclosure renames itself (View/Hide changes), so find it by either name.
   const toggle = entry.getByRole('button', { name: /^(View|Hide) changes$/ });
@@ -157,7 +169,7 @@ test('grouped edits read one line per change and the description diff expands wi
   await expect(diff).toContainText('Keep this line');
   await expect(diff.getByRole('button', { name: /unchanged line/ })).toHaveCount(0);
   // The line keeps its one-line geometry with the diff open below it.
-  await expectOneLine(entry.getByTestId('activity-line').nth(2));
+  await expectOneLine(entry.getByTestId('activity-line').nth(3));
   await entry.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath(`diff-${browserName}-1440.png`) });
   // Light theme uses the same tokens' light values.
@@ -176,6 +188,8 @@ test('grouped edits read one line per change and the description diff expands wi
     await page.setViewportSize({ width, height });
     await page.reload();
     const phoneEntry = activityEntries(page).last();
+    await expect(phoneEntry.getByTestId('activity-line')).toHaveCount(1);
+    await phoneEntry.getByRole('button', { name: 'View 3 updates' }).click();
     await phoneEntry.getByRole('button', { name: 'View changes', exact: true }).click();
     const phoneDiff = phoneEntry.locator('.activity-diff');
     await expect(phoneDiff).toBeVisible();

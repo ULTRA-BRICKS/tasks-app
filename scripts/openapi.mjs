@@ -43,6 +43,13 @@ const operations = [
     'Download a verified imported file; workspace authorization required',
     'read',
   ],
+  [
+    '/v1/issues/{id}/imported-files/{fileId}/image',
+    'get',
+    null,
+    'Preview a verified raster image referenced by the current task; workspace authorization required',
+    'read',
+  ],
   ['/v1/documents', 'get', null, 'List workspace documents', 'read'],
   ['/v1/documents', 'post', 'DocumentCreate', 'Create a Markdown document', 'write'],
   ['/v1/documents/{id}', 'get', null, 'Read an authorized document', 'read'],
@@ -336,6 +343,19 @@ const operations = [
   ],
 ];
 function setOperationResponses(operation, path) {
+  if (path === '/v1/issues/{id}/imported-files/{fileId}/image') {
+    operation.responses[200] = {
+      description: 'Verified raster bytes associated with the current task',
+      content: Object.fromEntries(
+        ['image/png', 'image/jpeg', 'image/webp'].map((mime) => [
+          mime,
+          { schema: { type: 'string', format: 'binary' } },
+        ]),
+      ),
+    };
+    operation.responses[415] = { description: 'Stored MIME does not match raster bytes' };
+    operation.responses[502] = { description: 'Verified private source bytes are unavailable' };
+  }
   if (path === '/ready') {
     operation.responses[200] = {
       description: 'Exact schema and workspace owner are ready',
@@ -408,33 +428,22 @@ function addCallbackParameters(operation, path) {
       });
 }
 function addPathParameters(operation, path) {
-  for (const name of ['organizationId', 'sourceId'])
-    if (path.includes('{' + name + '}'))
-      operation.parameters.push({
-        name,
-        in: 'path',
-        required: true,
-        schema: { type: 'string', format: 'uuid' },
-      });
-  if (path.includes('{id}'))
-    operation.parameters.push({
-      name: 'id',
-      in: 'path',
-      required: true,
-      schema: { type: 'string' },
-      description: path.startsWith('/v1/issues/')
+  const names = new Set([...path.matchAll(/\{([^{}]+)\}/g)].map((match) => match[1]));
+  for (const name of names) {
+    const parameter = { name, in: 'path', required: true, schema: { type: 'string' } };
+    if (['organizationId', 'sourceId', 'fileId'].includes(name)) parameter.schema.format = 'uuid';
+    if (name === 'id')
+      parameter.description = path.startsWith('/v1/issues/')
         ? 'Issue UUID or human-readable key, e.g. TKT-42'
-        : 'Resource identifier',
-    });
-  if (path.includes('{code}'))
-    operation.parameters.push({
-      name: 'code',
-      in: 'path',
-      required: true,
-      schema: { type: 'string', pattern: TASK_CODE_PATTERN },
-      description: 'Task code as it was before canonical renumbering, e.g. UB-27',
-    });
+        : 'Resource identifier';
+    if (name === 'code') {
+      parameter.schema.pattern = TASK_CODE_PATTERN;
+      parameter.description = 'Task code as it was before canonical renumbering, e.g. UB-27';
+    }
+    operation.parameters.push(parameter);
+  }
 }
+
 function addCollectionParameters(operation, path, method) {
   if (path === '/v1/issues' && method === 'get')
     for (const [name, schema] of Object.entries({

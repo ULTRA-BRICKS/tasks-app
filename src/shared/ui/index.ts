@@ -20,3 +20,4 @@ export { PressPreview, usePreviewLayer } from './press-preview';
 export { ActionMenu, ContextRow, type MenuAction, type MenuChoice } from './action-menu';
 
 export { ImportedFilesProvider, ImportedSourceLink } from './imported-files';
+export { TaskImageAssetsProvider } from './task-images';
