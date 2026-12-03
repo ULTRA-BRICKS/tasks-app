@@ -64,7 +64,18 @@ jobs:
           name: task-image-gallery-after
           path: |
             test-results/**/task-image-*.png
+            !test-results/**/task-image-proof-reuse-*.png
             test-results/**/task-image-gallery-provenance.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain criterion proof image evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: task-proof-image-reuse-after
+          path: |
+            test-results/**/task-image-proof-reuse-*.png
+            test-results/**/task-image-proof-reuse-provenance.json
           if-no-files-found: error
           retention-days: 14
       - id: visual
