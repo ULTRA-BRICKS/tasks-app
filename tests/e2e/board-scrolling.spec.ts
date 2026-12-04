@@ -225,6 +225,20 @@ test('small wheel gestures still scroll when each burst ends below the intent th
   }
 });
 
+test('a trailing zero-delta wheel event cannot strand the edge spring', async ({ page }) => {
+  await boardPage(page);
+  const before = await geometry(page);
+  await page.locator('.issues-content').evaluate((el) => {
+    for (const deltaY of [-80, 0])
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+  });
+  expect((await geometry(page)).cardY).toBeGreaterThan(before.cardY + 20);
+  expect((await geometry(page)).headerY).toBeCloseTo(before.headerY, 0);
+  await expect
+    .poll(async () => Math.abs((await geometry(page)).cardY - before.cardY))
+    .toBeLessThan(1);
+});
+
 test('pagination below the board remains reachable with the wheel', async ({ page }) => {
   await boardPage(page, true);
   await page

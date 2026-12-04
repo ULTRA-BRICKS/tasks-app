@@ -200,6 +200,9 @@ export function useBoardScroll(dragging: boolean) {
         target.closest('input, textarea, select, [contenteditable="true"]')
       )
         return;
+      const { x: dx, y: dy } = wheelDeltas(event);
+      // A trailing empty wheel event must not cancel the pending edge return.
+      if (!dx && !dy) return;
       const now = performance.now();
       if (now - wheelAt > 160) stop();
       else {
@@ -207,8 +210,6 @@ export function useBoardScroll(dragging: boolean) {
         clearTimeout(wheelTimer);
         frame = 0;
       }
-      const { x: dx, y: dy } = wheelDeltas(event);
-      if (!dx && !dy) return;
       wheelAt = now;
       gesture = null;
       event.preventDefault();
