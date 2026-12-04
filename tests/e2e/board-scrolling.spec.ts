@@ -18,7 +18,9 @@ test.afterEach(async ({ page }, info) => {
         viewport: page.viewportSize(),
         status: info.status,
         input: info.title.startsWith('native') ? 'Chromium native CDP touch' : 'DOM gesture events',
-        geometry: (await page.locator('.board').count()) ? await geometry(page) : null,
+        geometry: (await page.locator('.board-cards .issue-card').count())
+          ? await geometry(page)
+          : null,
       },
       null,
       2,
@@ -31,6 +33,10 @@ async function boardPage(page: Page, paginate = false) {
     const body = await (await route.fetch()).json();
     const [first] = body.data;
     expect(first).toBeTruthy();
+    const catalog = await page.request.get('/api/v1/catalog');
+    expect(catalog.ok()).toBe(true);
+    const [status] = (await catalog.json()).statuses;
+    expect(status).toBeTruthy();
     await route.fulfill({
       json: {
         ...body,
@@ -40,6 +46,13 @@ async function boardPage(page: Page, paginate = false) {
           id: `11111111-1111-4111-8111-${String(i + 1).padStart(12, '0')}`,
           key: `TKT-${1001 + i}`,
           title: `Board scroll task ${i + 1}`,
+          // Populate the actual first column, so edge-pull evidence shows whole cards.
+          team_id: status.team_id,
+          status_id: status.id,
+          status_name: status.name,
+          status_category: status.category,
+          status_color: status.color,
+          position: i,
         })),
       },
     });
@@ -47,6 +60,9 @@ async function boardPage(page: Page, paginate = false) {
   await login(page);
   await page.getByRole('button', { name: 'Board view', exact: true }).click();
   await expect(page.locator('.board')).toBeVisible();
+  const firstColumnCards = page.locator('.board-column').first().locator('.issue-card');
+  await expect(firstColumnCards).toHaveCount(35);
+  await expect(firstColumnCards.first()).toBeInViewport({ ratio: 1 });
 }
 
 // Cross-engine gesture dispatch exercises the real controller and layout. A separate CDP case
@@ -91,7 +107,7 @@ async function fling(page: Page) {
 async function geometry(page: Page) {
   return page.locator('.issues-content').evaluate((el) => {
     const header = el.querySelector('.board-column > header')!.getBoundingClientRect();
-    const cards = el.querySelector('.board-cards')!.getBoundingClientRect();
+    const cards = el.querySelector('.board-cards .issue-card')!.getBoundingClientRect();
     const board = el.querySelector<HTMLElement>('.board')!;
     return {
       left: el.scrollLeft,
