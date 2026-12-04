@@ -1,0 +1,30 @@
+.activity-reference {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.activity-reference:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.activity-diff-toggle {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.comment[id] {
+  scroll-margin-top: 80px;
+}
+
+.activity-group-chevron {
+  display: inline;
+  vertical-align: -2px;
+}
+.activity-group-chevron.open {
+  transform: rotate(90deg);
+}
+.activity-group-events {
+  margin-top: var(--space-12);
+}

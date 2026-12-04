@@ -12,6 +12,10 @@ An independent Linear-inspired interface, not Linear branding or copied product 
 
 The document follows Google Labs' [DESIGN.md](https://github.com/google-labs-code/design.md) idea of persistent design context plus rationale. Its numeric source is deliberately **not duplicated in YAML**: [DTCG JSON](tokens/tickets.tokens.json) is authoritative. This is not a claim of conformance to Google's entire alpha schema.
 
+## Information design
+
+Apply [Information design review](docs/INFORMATION-DESIGN.md) to every visible state and to server changes that change what the interface can explain. Use concrete actions, recognizable object identities and truthful outcomes before decorative polish.
+
 ## Colors
 
 Use generated semantic variables: `--color-canvas`, `--color-sidebar`, `--color-panel`, `--color-elevated`, `--color-hover`, `--color-selected`, `--color-border`, `--color-text`, `--color-muted`, and `--color-accent`. The violet accent denotes action/selection, not arbitrary decoration. Status, priority and user-defined label colors are additional information, never the sole state indicator.

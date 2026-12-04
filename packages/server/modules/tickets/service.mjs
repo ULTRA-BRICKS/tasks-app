@@ -1,6 +1,7 @@
 import { captureSlackNotification } from '../integrations/slack-notifications.mjs';
 import { withSourceState } from '../linear-live/presentation.mjs';
 import { presentActivity } from './activity.mjs';
+import { activityCommentPreview } from './activity-references.mjs';
 import { importedIssueImages } from '../imported-history/image-files.mjs';
 import { validateImagePlacement } from '../attachments/image-placement.mjs';
 import { queueNativeLinearChange } from '../../core/linear-events.mjs';
@@ -312,11 +313,11 @@ const editable = [
   'position',
 ];
 function applyLifecycleChanges(current, input, updated, changes) {
-  if (Object.hasOwn(input, 'archived')) {
+  if (Object.hasOwn(input, 'archived') && Boolean(current.archived_at) !== input.archived) {
     updated.archived_at = input.archived ? (current.archived_at ?? now()) : null;
     changes.archived = input.archived;
   }
-  if (Object.hasOwn(input, 'deleted')) {
+  if (Object.hasOwn(input, 'deleted') && Boolean(current.deleted_at) !== input.deleted) {
     updated.deleted_at = input.deleted ? (current.deleted_at ?? now()) : null;
     changes.deleted = input.deleted;
   }
@@ -333,6 +334,12 @@ function issueUpdateData(current, input) {
     }
   applyLifecycleChanges(current, input, updated, changes);
   return { updated, changes };
+}
+
+async function recordIssueChanges(tx, actor, issue, changes) {
+  if (!Object.keys(changes).length) return;
+  const action = changes.deleted ? 'deleted' : changes.deleted === false ? 'restored' : 'updated';
+  await recordActivity(tx, actor, issue, action, changes);
 }
 
 export async function updateIssue(tx, actor, key, input, { imageOrigin } = {}) {
@@ -376,15 +383,12 @@ export async function updateIssue(tx, actor, key, input, { imageOrigin } = {}) {
     conflict(await getIssue(tx, actor, key, { includeDeleted: true }));
   if (input.label_ids) {
     await replaceLabels(tx, actor, current.id, input.label_ids);
-    changes.label_ids = { from: current.label_ids, to: input.label_ids };
+    const before = new Set(current.label_ids),
+      after = new Set(input.label_ids);
+    if (before.size !== after.size || [...before].some((label) => !after.has(label)))
+      changes.label_ids = { from: current.label_ids, to: input.label_ids };
   }
-  await recordActivity(
-    tx,
-    actor,
-    updated,
-    input.deleted ? 'deleted' : input.deleted === false ? 'restored' : 'updated',
-    changes,
-  );
+  await recordIssueChanges(tx, actor, updated, changes);
   return getIssue(tx, actor, current.id, { includeDeleted: true });
 }
 export async function bulkUpdate(tx, actor, updates, { imageOrigin } = {}) {
@@ -593,8 +597,33 @@ export async function addRelation(tx, actor, key, input) {
     'INSERT INTO relations(id,workspace_id,source_id,target_id,type) VALUES(?,?,?,?,?)',
     Object.values(relation),
   );
-  await recordActivity(tx, actor, source, 'linked', { target: target.key, type: input.type });
+  await recordActivity(tx, actor, source, 'linked', {
+    target_id: target.id,
+    target: target.key,
+    target_title: target.title,
+    type: input.type,
+  });
   return relation;
+}
+export async function removeRelation(tx, actor, relationId) {
+  requirePermission(actor, 'write');
+  const relation = await tx.one('SELECT * FROM relations WHERE workspace_id=? AND id=?', [
+    actor.workspace_id,
+    relationId,
+  ]);
+  if (!relation) throw missing('Relation');
+  const issue = await getIssue(tx, actor, relation.source_id);
+  const target = await getIssue(tx, actor, relation.target_id, { includeDeleted: true });
+  await tx.exec('DELETE FROM relations WHERE workspace_id=? AND id=?', [
+    actor.workspace_id,
+    relation.id,
+  ]);
+  await recordActivity(tx, actor, issue, 'unlinked', {
+    ...relation,
+    target: target.key,
+    target_title: target.title,
+  });
+  return { ok: true };
 }
 export async function addComment(tx, actor, key, body, { imageOrigin } = {}) {
   requirePermission(actor, 'write');
@@ -625,7 +654,10 @@ export async function addComment(tx, actor, key, body, { imageOrigin } = {}) {
     'INSERT INTO subscriptions(workspace_id,issue_id,user_id) VALUES(?,?,?) ON CONFLICT(issue_id,user_id) DO NOTHING',
     [actor.workspace_id, issue.id, actor.id],
   );
-  await recordActivity(tx, actor, issue, 'commented', { comment_id: comment.id });
+  await recordActivity(tx, actor, issue, 'commented', {
+    comment_id: comment.id,
+    comment_preview: activityCommentPreview(body),
+  });
   const people = (await identityDirectory(tx, actor.workspace_id)).byAlias;
   return { ...comment, author_name: people.get(actor.id)?.name ?? actor.name };
 }

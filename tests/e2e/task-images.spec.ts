@@ -135,24 +135,29 @@ async function captureActivity(page: Page, info: TestInfo, files: string[], task
     ).toHaveCount(2);
   } else {
     const group = activity.getByTestId('activity-entry').filter({
-      has: page.getByRole('button', { name: 'View 2 updates', exact: true }),
+      has: page.getByRole('button', { name: 'View details: attached 2 files', exact: true }),
     });
     await expect(group.getByTestId('activity-line')).toHaveCount(1);
-    await expect(group).toContainText('made 2 updates');
+    await expect(group).toContainText('attached 2 files');
     await expect(
-      group.getByRole('button', { name: 'View 2 updates', exact: true }),
+      group.getByRole('button', { name: 'View details: attached 2 files', exact: true }),
     ).toHaveAttribute('aria-expanded', 'false');
   }
   await activity.scrollIntoViewIfNeeded();
   await evidence(page, info, 'activity-desktop', files);
   if (!baseline) {
-    const toggle = activity.getByRole('button', { name: 'View 2 updates', exact: true });
+    const toggle = activity.getByRole('button', {
+      name: 'View details: attached 2 files',
+      exact: true,
+    });
     await toggle.click();
     await expect(activity.getByTestId('activity-group-event')).toHaveCount(2);
     for (const event of await activity.getByTestId('activity-group-event').all())
-      await expect(event).toContainText('attached a file');
+      await expect(event).toContainText('attached file');
     await evidence(page, info, 'activity-expanded-desktop', files);
-    await activity.getByRole('button', { name: 'Hide 2 updates', exact: true }).click();
+    await activity
+      .getByRole('button', { name: 'Hide details: attached 2 files', exact: true })
+      .click();
     const current = await (await page.request.get('/api/v1/issues/' + task.id)).json();
     expect(current.activity.filter((event: Activity) => event.action === 'attached')).toEqual(
       task.attachmentActivity,

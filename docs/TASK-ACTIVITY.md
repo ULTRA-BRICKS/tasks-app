@@ -1,5 +1,39 @@
 # Task activity shows what changed
 
+## Current activity contract (UB-350, 4 December 2026)
+
+This contract supersedes the historical heading rules below. A compact group names its actual
+operation: `linked 2 tasks`, `attached 2 files`, or `changed Status, Assignee and Description`.
+Repeated changes to one scalar field show the final value and number of changes; additions
+and removals of labels retain those verbs and names. The disclosure keeps every original
+event and its timestamp. A chevron and accessible expanded state show that details can open.
+
+Native link/unlink rows expose a structured reference with the task code, title and verified
+UUID route. New audit payloads keep stable target IDs and code/title snapshots; legacy code-only
+events resolve only when historical ownership is provable. An unchanged current target must
+predate the event, including its local creation or completed-import receipt. A later numbering
+receipt can establish earlier ownership only for a task that had never been edited before that
+migration (version one). Live reassignment, later imports, ambiguous timestamps, missing proof
+and unreadable receipts retain a plain code without a misleading title or link. Deleted/unavailable objects are named without a dead link.
+The audit rows are not rewritten and there is no schema migration. REST and GraphQL unlink use the same snapshot writer. New no-op field, lifecycle, label-set and comment requests do not add completed activity; validation and version behavior stay compatible. Positively unchanged historical requests (empty updates or recognized equal from/to values) stay visible as “saved without changing task details” and do not group with real edits. Malformed, unknown and lifecycle-only payloads do not establish a no-op.
+
+Attachment events name the file and link only an existing ready attachment while its module is enabled. Comment events
+name a plain-text excerpt and link the corresponding comment in the current task. Native
+parent changes show the parent code/title and verified task link; imported parent titles
+use their immutable source snapshot without inventing a current destination.
+
+The API adds optional `operation` and `reference` fields to Activity and optional
+`from_reference`/`to_reference` to value changes. Existing action, summary, data and timestamp
+fields remain compatible. Reference lookups are batched and workspace-scoped. Native grouping
+uses a stable operation key, including relationship meaning, so target titles do not split
+otherwise compatible groups. It also compares task identity, actor and the ten-minute boundary.
+
+See [Information design](INFORMATION-DESIGN.md) for mandatory review examples. Targeted coverage:
+`activity-information-design.test.ts`, `activity-references.test.mjs`, `activity-write-results.test.mjs`, Task activity Storybook,
+and `task-activity-references.spec.ts` (Chromium/WebKit, 1440/390/320 px, keyboard and navigation).
+
+## Historical design and implementation decisions
+
 User report, 29 September 2026 (UB-76 / 27b3f56d-de08-4912-a031-3dfdfbb36461): the task Activity lists only "Alex updated the issue" entries, so nobody can see which status, assignee, dates or description text changed. Activity is the task's audit trail; each update must name its fields with old → new values.
 
 ## What the stored history already contains (no migration)
@@ -44,14 +78,14 @@ UB-100 (user report, 30 September 2026: «изменения стали 2 стр
 
 ## Acceptance → tests
 
-| Criterion                                                                                                                                                                                                                          | Test                                                                                      |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Native events map to old → new for every field type (assignee with person IDs), labels added/removed, description before/after, legacy rows, unknown keys hidden                                                                   | `tests/unit/activity-changes.test.mjs` (HTTP: real updates then `GET /api/v1/issues/:id`) |
-| Imported Linear history presents the same `changes` shape; description marked as not recorded                                                                                                                                      | `tests/unit/activity-presentation.test.mjs`                                               |
-| Grouping window/actor/verb rules, one-line composition of entries (single change, grouped, labels, description, details) and the line/word diff with expandable context                                                            | `tests/unit/activity-view.test.ts`                                                        |
-| One change renders as one line box (actor, field, values and time share a line), grouped operations begin with one expandable count line, labels/description/imported wording, diff expand of hidden context, axe in dark and light                        | `src/widgets/issue-details/activity-feed.stories.tsx` (`bun run test:ui`)                 |
-| Assignee values (native and imported) show the canonical person name across Linear/Slack aliases                                                                                                                                   | `tests/unit/identity-bindings.test.mjs`                                                   |
+| Criterion                                                                                                                                                                                                                                               | Test                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Native events map to old → new for every field type (assignee with person IDs), labels added/removed, description before/after, legacy rows, unknown keys hidden                                                                                        | `tests/unit/activity-changes.test.mjs` (HTTP: real updates then `GET /api/v1/issues/:id`) |
+| Imported Linear history presents the same `changes` shape; description marked as not recorded                                                                                                                                                           | `tests/unit/activity-presentation.test.mjs`                                               |
+| Grouping window/actor/verb rules, one-line composition of entries (single change, grouped, labels, description, details) and the line/word diff with expandable context                                                                                 | `tests/unit/activity-view.test.ts`                                                        |
+| One change renders as one line box (actor, field, values and time share a line), grouped operations begin with one expandable count line, labels/description/imported wording, diff expand of hidden context, axe in dark and light                     | `src/widgets/issue-details/activity-feed.stories.tsx` (`bun run test:ui`)                 |
+| Assignee values (native and imported) show the canonical person name across Linear/Slack aliases                                                                                                                                                        | `tests/unit/identity-bindings.test.mjs`                                                   |
 | Browser: change status + assignee + description, then expand the count line to inspect each change (entry height ≈ one line for a single change at 1440) and expand the diff and hidden context with the keyboard; phone 390/320 wraps without overflow | `tests/e2e/task-activity.spec.ts` (Chromium + WebKit)                                     |
-| Imported history on desktop/mobile: separate operations remain separate and grouped details stay inspectable                                                                                                                                                            | `tests/e2e/imported-history.spec.ts`                                                      |
+| Imported history on desktop/mobile: separate operations remain separate and grouped details stay inspectable                                                                                                                                            | `tests/e2e/imported-history.spec.ts`                                                      |
 
 Out of scope: activity pagination beyond the existing 200-event query, comment edit diffs, and description history for imported Linear rows (the source has no text).

@@ -1,11 +1,14 @@
+import './activity-feed.css';
 import { Fragment, useId, useMemo, useState, type ReactNode } from 'react';
 import { PersonChip } from '@/entities/workspace';
-import type { Activity, ActivityChange } from '@tickets/contracts';
+import type { Activity, ActivityChange, ActivityReference } from '@tickets/contracts';
+import { ChevronRight } from 'lucide-react';
 import { formatDate } from '@/shared/lib/date';
 import { diffText, type DiffRow } from '@/shared/lib/text-diff';
 import {
   entryLines,
   groupActivity,
+  groupSummary,
   labelPhrases,
   type ActivityEntry,
   type ActivityLine,
@@ -155,10 +158,29 @@ function DescriptionLine({
   );
 }
 
-function Value({ name, id, className }: { name: string; id?: string | null; className: string }) {
+function Value({
+  name,
+  id,
+  className,
+  reference,
+}: {
+  name: string;
+  id?: string | null;
+  className: string;
+  reference?: ActivityReference;
+}) {
   return (
     <span className={`activity-value ${className}`}>
-      {id ? <PersonChip id={id} name={name} display="name" /> : name}
+      {reference?.href ? (
+        <a className="activity-reference" href={reference.href}>
+          {name}
+        </a>
+      ) : id ? (
+        <PersonChip id={id} name={name} display="name" />
+      ) : (
+        name
+      )}
+      {reference?.unavailable && <span className="activity-note"> ({reference.unavailable})</span>}
     </span>
   );
 }
@@ -193,15 +215,46 @@ function ChangeLine({ lead, change }: { lead: ReactNode; change: ActivityChange 
   return (
     <Line lead={lead}>
       changed <span className="activity-field">{change.label}</span>{' '}
-      <Value name={change.from} id={change.from_id} className="activity-from" />
+      <Value
+        name={change.from}
+        id={change.from_id}
+        reference={change.from_reference}
+        className="activity-from"
+      />
       {/* The arrow stays with the old value when a narrow line wraps. */}
       <span className="activity-arrow">{'\u00a0→ '}</span>
-      <Value name={change.to} id={change.to_id} className="activity-to" />
+      <Value
+        name={change.to}
+        id={change.to_id}
+        reference={change.to_reference}
+        className="activity-to"
+      />
     </Line>
   );
 }
 
 function EntryLine({ lead, line }: { lead: ReactNode; line: ActivityLine }) {
+  if (line.kind === 'reference')
+    return (
+      <Line lead={lead}>
+        {line.text}{' '}
+        {line.reference.href ? (
+          <a className="activity-reference" href={line.reference.href}>
+            {line.reference.label}
+          </a>
+        ) : (
+          <span className="activity-reference-label">{line.reference.label}</span>
+        )}
+        {line.reference.unavailable &&
+          ![
+            'Task details unavailable',
+            'Filename unavailable',
+            line.reference.unavailable,
+          ].includes(line.reference.label) && (
+            <span className="activity-note"> ({line.reference.unavailable})</span>
+          )}
+      </Line>
+    );
   return line.kind === 'change' ? (
     <ChangeLine lead={lead} change={line.change} />
   ) : (
@@ -214,6 +267,7 @@ function ActivityEntryView({ entry }: { entry: ActivityEntry }) {
     id = useId();
   // Imported and native identities stay distinct in the grouping key.
   const [first] = entry.events;
+  const summary = groupSummary(entry);
   const person = first.action === 'linear_imported_change' ? first.actor_source_id : first.actor_id;
   const actor = (
     <strong className="activity-actor">
@@ -234,17 +288,22 @@ function ActivityEntryView({ entry }: { entry: ActivityEntry }) {
             <Line lead={actor}>
               <button
                 type="button"
-                className="activity-diff-toggle"
-                aria-label={`${open ? 'Hide' : 'View'} ${plural(entry.events.length, 'update')}`}
+                className="activity-diff-toggle activity-group-toggle"
+                aria-label={`${open ? 'Hide' : 'View'} details: ${summary}`}
                 aria-expanded={open}
                 aria-controls={open ? id : undefined}
                 onClick={() => setOpen((current) => !current)}
               >
-                made {plural(entry.events.length, 'update')}
+                <ChevronRight
+                  size={12}
+                  aria-hidden="true"
+                  className={open ? 'activity-group-chevron open' : 'activity-group-chevron'}
+                />{' '}
+                {summary}
               </button>
             </Line>
             {open && (
-              <div id={id}>
+              <div id={id} className="activity-group-events">
                 {entry.events.map((event) => (
                   <div className="activity-lines" data-testid="activity-group-event" key={event.id}>
                     <time dateTime={event.created_at}>{formatDate(event.created_at)}</time>

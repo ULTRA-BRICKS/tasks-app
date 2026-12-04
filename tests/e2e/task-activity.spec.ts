@@ -119,19 +119,23 @@ test('grouped updates start as one line and keep keyboard-accessible description
   // Three edits by one person within minutes start as one line, retaining every original event.
   const entry = activityEntries(page).last();
   await expect(entry.getByTestId('activity-line')).toHaveCount(1);
-  expect(await lineTexts(entry)).toEqual(['Alex Morgan made 3 updates']);
+  expect(await lineTexts(entry)).toEqual(['Alex Morgan changed Status, Assignee and Description']);
   await expectOneLine(entry.getByTestId('activity-line'));
-  const groupToggle = entry.getByRole('button', { name: /^(View|Hide) 3 updates$/ });
+  const groupToggle = entry.getByRole('button', {
+    name: /^(View|Hide) details: changed Status, Assignee and Description$/,
+  });
   await expect(groupToggle).toHaveAttribute('aria-expanded', 'false');
   await entry.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath(`grouped-${browserName}-1440.png`) });
   await groupToggle.focus();
   await page.keyboard.press('Enter');
   await expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(groupToggle).toHaveAccessibleName('Hide 3 updates');
+  await expect(groupToggle).toHaveAccessibleName(
+    'Hide details: changed Status, Assignee and Description',
+  );
   await expect(entry.getByTestId('activity-group-event')).toHaveCount(3);
   expect(await lineTexts(entry)).toEqual([
-    'Alex Morgan made 3 updates',
+    'Alex Morgan changed Status, Assignee and Description',
     `changed Status ${status} → Done`,
     'changed Assignee Unassigned → Alex Morgan',
     'edited the description View changes',
@@ -189,7 +193,9 @@ test('grouped updates start as one line and keep keyboard-accessible description
     await page.reload();
     const phoneEntry = activityEntries(page).last();
     await expect(phoneEntry.getByTestId('activity-line')).toHaveCount(1);
-    await phoneEntry.getByRole('button', { name: 'View 3 updates' }).click();
+    await phoneEntry
+      .getByRole('button', { name: 'View details: changed Status, Assignee and Description' })
+      .click();
     await phoneEntry.getByRole('button', { name: 'View changes', exact: true }).click();
     const phoneDiff = phoneEntry.locator('.activity-diff');
     await expect(phoneDiff).toBeVisible();

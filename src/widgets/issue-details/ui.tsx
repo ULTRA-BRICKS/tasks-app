@@ -462,7 +462,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
             </header>
             <ActivityFeed activity={issue.activity} />
             {issue.comments.map((c) => (
-              <article className="comment" key={c.id}>
+              <article className="comment" key={c.id} id={'comment-' + c.id}>
                 <header>
                   <PersonChip
                     id={c.author_source_id ?? c.author_id}

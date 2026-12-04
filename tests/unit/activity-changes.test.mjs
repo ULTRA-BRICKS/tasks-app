@@ -134,7 +134,12 @@ test('every native field update is presented as old → new with names, not IDs'
     expect(third.project).toMatchObject({ from: 'No project', to: 'Launch' });
     expect(third.milestone).toMatchObject({ from: 'No milestone', to: 'Beta' });
     expect(third.cycle).toMatchObject({ from: 'No cycle', to: 'Sprint 7' });
-    expect(third.parent).toMatchObject({ label: 'Parent task', from: 'No parent', to: parent.key });
+    expect(third.parent).toMatchObject({
+      label: 'Parent task',
+      from: 'No parent',
+      to: parent.key + ': ' + parent.title,
+      to_reference: { href: '/tasks/' + parent.id },
+    });
     expect(third.labels).toEqual({
       kind: 'labels',
       field: 'labels',
@@ -172,11 +177,13 @@ test('every native field update is presented as old → new with names, not IDs'
       estimate: { kind: 'value', field: 'estimate', label: 'Estimate', from: '3', to: '0' },
       type: { kind: 'value', field: 'type', label: 'Type', from: 'Task', to: 'Epic' },
     });
-    // Display text never shows an ID; person IDs travel only in `from_id`/`to_id` (for avatars).
+    // Display text never shows an ID; identity IDs travel only in structured person/reference metadata, never labels.
     const text = JSON.stringify(
       events.map((e) => [
         e.summary,
-        e.changes.map((c) => Object.entries(c).filter(([key]) => !key.endsWith('_id'))),
+        e.changes.map((c) =>
+          Object.entries(c).filter(([key]) => !key.endsWith('_id') && !key.endsWith('_reference')),
+        ),
         e.details,
       ]),
     );

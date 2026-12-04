@@ -157,10 +157,23 @@ export type ActivityChange =
       to: string;
       from_id?: Id | null;
       to_id?: Id | null;
+      from_reference?: ActivityReference;
+      to_reference?: ActivityReference;
     }
   | { kind: 'labels'; field: 'labels'; label: string; added: string[]; removed: string[] }
   | { kind: 'text'; field: 'description'; label: string; from: string | null; to: string | null };
+export interface ActivityReference {
+  kind: 'task' | 'attachment' | 'comment';
+  id?: Id;
+  verb?: string;
+  label: string;
+  href?: string;
+  unavailable?: string;
+}
 export interface Activity {
+  issue_id?: Id;
+  operation?: string;
+  reference?: ActivityReference;
   summary?: string;
   details?: string[];
   changes?: ActivityChange[];

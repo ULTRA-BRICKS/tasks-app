@@ -1,5 +1,7 @@
+import { knownNativeNoop } from './activity-noop.mjs';
 import { uuid, targetId } from '../../../imports/linear-source.mjs';
 import { identityDirectory } from '../../core/source-people.mjs';
+import { nativeActivityReferences, decorateActivityReferences } from './activity-references.mjs';
 
 // Linear history suffix, display label, source collection, empty value, presented field.
 const fields = [
@@ -201,7 +203,7 @@ function references(events) {
 function sourceName(collection, record) {
   const label =
     collection === 'issues'
-      ? record.identifier
+      ? [text(record.identifier), text(record.title, 300)].filter(Boolean).join(': ')
       : (record.name ?? record.title ?? record.displayName);
   return text(label) || unavailable[collection];
 }
@@ -358,9 +360,34 @@ export function describeNativeChange(action, data, name) {
     summary = data.archived ? 'archived the task' : 'restored the task from the archive';
   return { summary, changes, details };
 }
+const noopFields = new Set([
+  ...nativeFields.map(([key]) => key),
+  'description',
+  'position',
+  'label_ids',
+]);
+function nativePresentation(row, raw, name) {
+  if (knownNativeNoop(row.action, raw, noopFields))
+    return {
+      summary: 'saved without changing task details',
+      operation: 'no-task-changes',
+      changes: [],
+      details: [],
+    };
+  const presentation = describeNativeChange(row.action, row.data, name);
+  const position = row.data.position;
+  if (
+    !Number.isFinite(position?.from) ||
+    !Number.isFinite(position?.to) ||
+    position.from === position.to
+  )
+    presentation.details = presentation.details.filter((detail) => detail !== 'reordered the task');
+  return presentation;
+}
 export async function presentActivity(tx, workspace, issueId, rows, links = []) {
   const parsed = rows.map((row) => ({ ...row, data: payload(row.data) }));
   const imported = parsed.filter((row) => row.action === 'linear_imported_change');
+  const nativeReferences = await nativeActivityReferences(tx, workspace, issueId, parsed);
   const refs = references(imported.map((row) => row.data));
   const name = await nativeNames(
     tx,
@@ -409,13 +436,19 @@ export async function presentActivity(tx, workspace, issueId, rows, links = []) 
   const directory = mentionsPeople ? await identityDirectory(tx, workspace) : null;
   // Payloads name Linear user IDs (source_id), not stored person IDs; issueDetails names the row actor.
   const person = (key) => directory?.bySource.get('linear:' + key);
-  return parsed.map((row) =>
+  return parsed.map((row, index) =>
     row.action === 'linear_imported_change'
       ? {
           ...row,
           ...describeImportedChange(row.data, resolve, person),
           actor_name: row.actor_source_id ? row.actor_name : 'Linear',
         }
-      : { ...row, ...describeNativeChange(row.action, row.data, name) },
+      : {
+          ...row,
+          ...decorateActivityReferences(
+            nativePresentation(row, rows[index].data, name),
+            nativeReferences.get(row),
+          ),
+        },
   );
 }

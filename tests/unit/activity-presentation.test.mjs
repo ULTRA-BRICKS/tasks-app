@@ -290,7 +290,7 @@ test('every history summary and fallback name uses task wording', async () => {
   );
   expect(nativeSummaries.slice(0, 7)).toEqual([
     'created the task',
-    'updated the task',
+    'saved without changing task details',
     'moved the task to trash',
     'restored the task',
     'added a comment',

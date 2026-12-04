@@ -171,14 +171,14 @@ test('expanded entry details retain every change and note', () => {
       event(2, { changes: [], details: ['reordered the task'] }),
     ),
   );
-  expect(entryLines(entry).map((line) => (line.kind === 'note' ? line.text : line.change))).toEqual(
-    [
-      { kind: 'value', field: 'status', label: 'Status', from: 'A', to: 'B' },
-      labels,
-      description,
-      'reordered the task',
-    ],
-  );
+  expect(
+    entryLines(entry).map((line) => (line.kind === 'change' ? line.change : line.text)),
+  ).toEqual([
+    { kind: 'value', field: 'status', label: 'Status', from: 'A', to: 'B' },
+    labels,
+    description,
+    'reordered the task',
+  ]);
 });
 
 test('events without field changes read as their verb; another verb leads its changes', () => {
@@ -186,9 +186,9 @@ test('events without field changes read as their verb; another verb leads its ch
   expect(line({ changes: [], details: ['reordered the task'] })).toEqual([
     { kind: 'note', text: 'reordered the task' },
   ]);
-  // A legacy row that recorded nothing presentable still says what happened.
+  // A legacy row that recorded nothing presentable makes its missing details explicit.
   expect(line({ changes: undefined, details: undefined })).toEqual([
-    { kind: 'note', text: 'updated the task' },
+    { kind: 'note', text: 'updated the task (details unavailable)' },
   ]);
   expect(line({ action: 'created', summary: 'created the task', changes: [] })).toEqual([
     { kind: 'note', text: 'created the task' },

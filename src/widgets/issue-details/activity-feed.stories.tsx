@@ -123,14 +123,20 @@ export const GroupedChanges: Story = {
     const entries = within(canvasElement).getAllByTestId('activity-entry');
     await expect(entries).toHaveLength(1);
     const [entry] = entries;
-    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 4 updates']);
+    await expect(lineTexts(entry)).toEqual([
+      'Alex Morgan changed Status, Assignee, Labels and Description; reordered the task',
+    ]);
     await expectOneLine(within(entry).getByTestId('activity-line'), entry.querySelector('time'));
-    const toggle = within(entry).getByRole('button', { name: 'View 4 updates' });
+    const toggle = within(entry).getByRole('button', {
+      name: 'View details: changed Status, Assignee, Labels and Description; reordered the task',
+    });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(within(entry).queryByTestId('activity-group-event')).toBeNull();
     toggle.focus();
     await userEvent.keyboard('{Enter}');
-    await expect(toggle).toHaveAccessibleName('Hide 4 updates');
+    await expect(toggle).toHaveAccessibleName(
+      'Hide details: changed Status, Assignee, Labels and Description; reordered the task',
+    );
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const events = within(entry).getAllByTestId('activity-group-event');
     await expect(events).toHaveLength(4);
@@ -155,7 +161,9 @@ export const GroupedChanges: Story = {
     await userEvent.click(diffToggle);
     await expect(events[3].querySelector('.activity-diff')).toHaveTextContent('Ship on Friday');
     await userEvent.click(toggle);
-    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 4 updates']);
+    await expect(lineTexts(entry)).toEqual([
+      'Alex Morgan changed Status, Assignee, Labels and Description; reordered the task',
+    ]);
     await expect(within(entry).queryByTestId('activity-group-event')).toBeNull();
   },
 };
@@ -174,8 +182,10 @@ export const GroupedAttachments: Story = {
   },
   play: async ({ canvasElement }) => {
     const [entry] = within(canvasElement).getAllByTestId('activity-entry');
-    await expect(lineTexts(entry)).toEqual(['Alex Morgan made 3 updates']);
-    await userEvent.click(within(entry).getByRole('button', { name: 'View 3 updates' }));
+    await expect(lineTexts(entry)).toEqual(['Alex Morgan attached 3 files']);
+    await userEvent.click(
+      within(entry).getByRole('button', { name: 'View details: attached 3 files' }),
+    );
     const events = within(entry).getAllByTestId('activity-group-event');
     await expect(events.map(lineTexts)).toEqual([
       ['attached a file', 'Desktop before'],
@@ -253,5 +263,103 @@ export const ImportedHistory: Story = {
       'Sam Lee archived the task',
       'changed Status Todo → Backlog',
     ]);
+  },
+};
+
+export const GroupedTaskLinks: Story = {
+  args: {
+    activity: newestFirst(
+      event(0, {
+        action: 'linked',
+        summary: 'linked a task',
+        operation: 'linked:related',
+        reference: {
+          kind: 'task',
+          verb: 'linked task',
+          id: 'one',
+          label: 'TS-42: Make everything good',
+          href: '/tasks/one',
+        },
+      }),
+      event(1, {
+        action: 'linked',
+        summary: 'linked a task',
+        operation: 'linked:related',
+        reference: {
+          kind: 'task',
+          verb: 'linked task',
+          id: 'two',
+          label: 'TS-43: Keep the task code and full title readable on narrow screens',
+          href: '/tasks/two',
+        },
+      }),
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const [entry] = within(canvasElement).getAllByTestId('activity-entry');
+    await expect(lineTexts(entry)).toEqual(['Alex Morgan linked 2 tasks']);
+    const toggle = within(entry).getByRole('button', { name: 'View details: linked 2 tasks' });
+    toggle.focus();
+    await userEvent.keyboard('{Enter}');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(
+      within(entry).getByRole('link', { name: 'TS-42: Make everything good' }),
+    ).toHaveAttribute('href', '/tasks/one');
+    await expect(
+      within(entry).getByRole('link', {
+        name: 'TS-43: Keep the task code and full title readable on narrow screens',
+      }),
+    ).toHaveAttribute('href', '/tasks/two');
+    toggle.focus();
+    await userEvent.keyboard(' ');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  },
+};
+
+export const UnavailableReferenceNames: Story = {
+  args: {
+    activity: newestFirst(
+      event(0, {
+        action: 'linked',
+        summary: 'linked a task',
+        reference: {
+          kind: 'task',
+          verb: 'linked task',
+          label: 'TS-42: Fix unavailable dashboard',
+          unavailable: 'Task deleted',
+        },
+      }),
+      event(30, {
+        action: 'attached',
+        summary: 'attached a file',
+        reference: {
+          kind: 'attachment',
+          verb: 'attached file',
+          label: 'unavailable.png',
+          unavailable: 'File unavailable',
+        },
+      }),
+      event(60, {
+        action: 'commented',
+        summary: 'added a comment',
+        reference: {
+          kind: 'comment',
+          verb: 'added comment',
+          label: 'Comment unavailable',
+          unavailable: 'Comment unavailable',
+        },
+      }),
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const entries = within(canvasElement).getAllByTestId('activity-entry');
+    await expect(lineTexts(entries[0])).toEqual([
+      'Alex Morgan linked task TS-42: Fix unavailable dashboard (Task deleted)',
+    ]);
+    await expect(lineTexts(entries[1])).toEqual([
+      'Alex Morgan attached file unavailable.png (File unavailable)',
+    ]);
+    await expect(lineTexts(entries[2])).toEqual(['Alex Morgan added comment Comment unavailable']);
+    await expect(within(canvasElement).queryByRole('link')).toBeNull();
   },
 };

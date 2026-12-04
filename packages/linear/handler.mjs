@@ -232,13 +232,7 @@ async function mutate(name, args, c) {
     };
   }
   if (name === 'issueRelationDelete') {
-    const r = await getRecord('IssueRelation', args.id, c);
-    const issue = await tickets.getIssue(tx, actor, r.source_id);
-    await tx.exec('DELETE FROM relations WHERE workspace_id=? AND id=?', [
-      actor.workspace_id,
-      r.id,
-    ]);
-    await tickets.recordActivity(tx, actor, issue, 'unlinked', { relation_id: r.id });
+    await tickets.removeRelation(tx, actor, args.id);
     return { success: true };
   }
   if (name === 'projectCreate')

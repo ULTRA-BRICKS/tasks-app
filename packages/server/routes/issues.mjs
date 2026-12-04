@@ -8,6 +8,7 @@ import { schemas, filters as filterSchema } from '../../contracts/schemas.mjs';
 import { validate } from '../../contracts/validate.mjs';
 import * as tickets from '../modules/tickets/service.mjs';
 import { validateImagePlacement } from '../modules/attachments/image-placement.mjs';
+import { activityCommentPreview } from '../modules/tickets/activity-references.mjs';
 
 async function listIssues({ url, run, signingKey }) {
   const filter = {};
@@ -121,7 +122,11 @@ async function editComment({ request, path, run, origin }) {
         now(),
         c.id,
       ]);
-      await tickets.recordActivity(tx, a, issue, 'edited comment', { comment_id: c.id });
+      if (c.body !== input.body)
+        await tickets.recordActivity(tx, a, issue, 'edited comment', {
+          comment_id: c.id,
+          comment_preview: activityCommentPreview(input.body),
+        });
       return { ...c, body: input.body, version: c.version + 1 };
     }),
   );
@@ -134,23 +139,7 @@ async function addRelation({ request, path, run }) {
   );
 }
 async function removeRelation({ path, run }) {
-  return json(
-    await run(false, async (tx, a) => {
-      requirePermission(a, 'write');
-      const relation = await tx.one('SELECT * FROM relations WHERE workspace_id=? AND id=?', [
-        a.workspace_id,
-        path.split('/').at(-1),
-      ]);
-      if (!relation) throw missing('Relation');
-      const issue = await tickets.getIssue(tx, a, relation.source_id);
-      await tx.exec('DELETE FROM relations WHERE workspace_id=? AND id=?', [
-        a.workspace_id,
-        relation.id,
-      ]);
-      await tickets.recordActivity(tx, a, issue, 'unlinked', relation);
-      return { ok: true };
-    }),
-  );
+  return json(await run(false, (tx, a) => tickets.removeRelation(tx, a, path.split('/').at(-1))));
 }
 async function subscription({ path, method, run }) {
   return json(

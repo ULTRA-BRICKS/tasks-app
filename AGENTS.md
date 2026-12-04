@@ -21,6 +21,10 @@ The internal REST API may expose tickets-app-specific features. Both transports 
 
 Use React, shadcn-style owned components on Base UI, and Feature-Sliced Design: app > pages > widgets > features > entities > shared. Import slices through their public index; do not import up or across the same layer. Keep server state in TanStack Query, UI preferences in Zustand, navigation/filter state in the URL. Read DESIGN.md before UI work. DTCG JSON is the executable token source; generated CSS and TypeScript must agree with it.
 
+## Information design review
+
+For frontend work and backend changes that affect UI/UX, follow [Information design](docs/INFORMATION-DESIGN.md). Review the actual visible action, object identity, outcome, counts, grouping, availability and recovery states. Require the dedicated information-design review role in addition to correctness, consistency and quality. Examples and acceptance rules apply to every event family, not only the reported string. Preserve screenshots and browser evidence from the exact reviewed commit.
+
 ## Security and operations
 
 Use parameterized SQL, workspace-scoped lookups, server-side access controls, hashed API tokens (finite by default; valid until revoked only when explicitly requested or after a CLI confirms it saved the credential) and expiring sessions, signature-verified webhooks, transactional inbox/outbox, and private object storage. Never seed demo credentials into production. Production database migrations are explicit and tested separately. Report deployment and integration configuration blockers precisely; never describe a configuration file as a completed deployment.

@@ -225,7 +225,10 @@ export async function uploadAttachment(tx, actor, attachmentId, bytes, storage) 
     record.id,
     actor.workspace_id,
   ]);
-  await recordActivity(tx, actor, issue, 'attached', { filename: record.filename });
+  await recordActivity(tx, actor, issue, 'attached', {
+    attachment_id: record.id,
+    filename: record.filename,
+  });
   return { id: record.id, filename: record.filename, mime: record.mime, bytes: record.bytes };
 }
 export async function authorizeDownload(tx, actor, attachmentId) {
