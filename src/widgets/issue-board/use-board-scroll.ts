@@ -16,9 +16,11 @@ import {
 export function useBoardScroll(dragging: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const board = ref.current;
-    const scroller = board?.closest<HTMLElement>('.issues-content');
-    if (!board || !scroller || dragging) return;
+    const mountedBoard = ref.current;
+    const mountedScroller = mountedBoard?.closest<HTMLElement>('.issues-content');
+    if (!mountedBoard || !mountedScroller || dragging) return;
+    const board: HTMLDivElement = mountedBoard;
+    const scroller: HTMLElement = mountedScroller;
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0,
       wheelTimer = 0,
