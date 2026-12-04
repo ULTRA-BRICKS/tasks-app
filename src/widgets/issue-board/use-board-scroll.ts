@@ -216,8 +216,9 @@ export function useBoardScroll(dragging: boolean) {
       wheelY += wheelDistance(dy, event.deltaMode, viewport('y'));
       wheelAxis ??= chooseScrollAxis(wheelX, wheelY);
       wheelTimer = window.setTimeout(finishWheel, 160);
-      if (!wheelAxis) return;
-      const axis = wheelAxis;
+      if (wheelAxis) applyWheel(wheelAxis);
+    }
+    function applyWheel(axis: ScrollAxis) {
       const next = wheelPosition(
         axis === 'x' ? x : y,
         axis === 'x' ? wheelX : wheelY,
@@ -232,7 +233,11 @@ export function useBoardScroll(dragging: boolean) {
     }
     function finishWheel() {
       wheelTimer = 0;
-      const axis = wheelAxis;
+      let axis = wheelAxis;
+      if (!axis && (wheelX || wheelY)) {
+        axis = Math.abs(wheelX) > Math.abs(wheelY) ? 'x' : 'y';
+        applyWheel(axis);
+      }
       wheelAt = wheelX = wheelY = 0;
       wheelAxis = null;
       // Trackpads already send momentum events; adding a second fling would double it.

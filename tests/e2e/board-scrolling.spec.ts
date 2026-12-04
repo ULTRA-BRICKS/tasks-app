@@ -214,6 +214,17 @@ test('small trackpad jitter cannot choose the wrong axis for the gesture', async
   expect((await geometry(page)).top).toBe(90);
 });
 
+test('small wheel gestures still scroll when each burst ends below the intent threshold', async ({
+  page,
+}) => {
+  await boardPage(page);
+  const scroller = page.locator('.issues-content');
+  for (const top of [8, 16]) {
+    await scroller.dispatchEvent('wheel', { deltaY: 8, bubbles: true, cancelable: true });
+    await expect.poll(async () => (await geometry(page)).top).toBe(top);
+  }
+});
+
 test('pagination below the board remains reachable with the wheel', async ({ page }) => {
   await boardPage(page, true);
   await page
