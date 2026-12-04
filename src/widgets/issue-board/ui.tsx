@@ -21,6 +21,8 @@ import { useIssueUpdate, useIssueWriteBusy, useTaskActions } from '@/features/is
 import { selectedPerson } from '@/shared/lib/people';
 import { ErrorState, Button } from '@/shared/ui';
 import { errorMessage } from '@/shared/api/client';
+import { useBoardScroll } from './use-board-scroll';
+import './scroll.css';
 /** The page's assignee control for one card (features/issue-edit IssueAssignee). */
 type AssigneeControl = (issue: Issue) => ReactNode;
 /** A board card whose assignee name and photo come from the shared person projection. */
@@ -140,6 +142,7 @@ export function IssueBoard({
   const [active, setActive] = useState<Issue | null>(null),
     mutation = useIssueUpdate(),
     busy = useIssueWriteBusy();
+  const boardRef = useBoardScroll(Boolean(active));
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor),
@@ -166,7 +169,7 @@ export function IssueBoard({
         onDragEnd={end}
         onDragCancel={() => setActive(null)}
       >
-        <div className="board">
+        <div className="board" ref={boardRef}>
           {statuses.map((s) => (
             <Column
               key={s.id}

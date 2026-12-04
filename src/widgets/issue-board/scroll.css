@@ -1,0 +1,11 @@
+.issues-content[data-board-scroll] {
+  /* Reserve native two-finger zoom; one-finger scrolling is locked before the browser pans. */
+  touch-action: pinch-zoom;
+}
+.board {
+  transform: translateX(var(--board-pull-x, 0px));
+}
+.board-cards {
+  /* Header siblings remain still during vertical edge resistance. */
+  transform: translateY(var(--board-pull-y, 0px));
+}
