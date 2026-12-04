@@ -57,6 +57,16 @@ jobs:
             playwright-report/
           if-no-files-found: warn
           retention-days: 7
+      - name: Retain board gesture browser evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: board-scroll-evidence
+          path: |
+            test-results/**/board-*.png
+            test-results/**/board-gesture-provenance.json
+          if-no-files-found: error
+          retention-days: 14
       # The following visual run owns and cleans its output root; retain this E2E proof first.
       - name: Retain source-link browser evidence
         if: ${{ always() }}
