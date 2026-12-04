@@ -1,0 +1,53 @@
+name: Capture pre-change board layout
+on:
+  push:
+    branches: [evidence/tasks-board-scroll-baseline-UB351-20261204]
+  workflow_dispatch:
+jobs:
+  board-layout-baseline:
+    runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 10
+    env:
+      CI: true
+      DO_NOT_TRACK: 1
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          path: evidence-tools
+          persist-credentials: false
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          ref: 88595078fefa8416a86c29200ddcb41e7a7c88cf
+          path: baseline
+          persist-credentials: false
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          ref: f7ec72c6990b692470131a79895a6c27e246ce68
+          path: candidate
+          persist-credentials: false
+      - run: apt-get update && apt-get install -y --no-install-recommends unzip
+      - uses: https://github.com/oven-sh/setup-bun@v2
+        with:
+          bun-version-file: baseline/.bun-version
+      - run: bun install --frozen-lockfile && bun run prepare:generated
+        working-directory: baseline
+      - run: bun x --no-install playwright install --with-deps webkit
+        working-directory: baseline
+      # Extract only the reviewed synthetic data fixture; every tracked application file stays old.
+      - run: bun evidence-tools/scripts/capture-board-layout-baseline.mjs baseline candidate
+      - run: bun run test:e2e tests/e2e/board-layout-baseline.spec.ts --project=webkit
+        working-directory: baseline
+      - name: Verify the application source stayed unchanged
+        run: git diff --exit-code
+        working-directory: baseline
+      - name: Retain genuine pre-change layout evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: board-scroll-layout-before
+          path: |
+            baseline/test-results/
+            baseline/playwright-report/
+          if-no-files-found: error
+          retention-days: 14
