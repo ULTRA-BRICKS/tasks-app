@@ -1,0 +1,14 @@
+{
+  "at": "2026-12-05T05:28:09.196522+00:00",
+  "project": "tasks-app",
+  "canonical_project": "https://git.hyperide.ai/ultrabricks/tasks-app",
+  "repository": "alex-mextner/archive-tasks-app-worktrees",
+  "clone_url": "https://github.com/alex-mextner/archive-tasks-app-worktrees.git",
+  "html_url": "https://github.com/alex-mextner/archive-tasks-app-worktrees",
+  "private": true,
+  "owner_id": 111590326,
+  "created_this_run": true,
+  "existing_project_private": false,
+  "actions_enabled": false,
+  "ci_policy": "Actions disabled and read back before source/history push; no collaborators added."
+}
