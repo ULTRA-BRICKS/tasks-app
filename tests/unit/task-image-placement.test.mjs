@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
 import { fixture } from './helpers.mjs';
-import { teamSourceFixture } from './linear-import-fixture.mjs';
-import { collections, targetId } from '../../packages/imports/linear-source.mjs';
+import { seedImageArchive } from './imported-image-fixture.mjs';
 
 const outside = 'https://images.example.test/editor.png';
 const runPage = 'https://github.com/example/product/actions/runs/123';
@@ -47,51 +46,15 @@ function refused(response) {
   expect(response.data.error.message).toContain('[description](url)');
 }
 
-async function importLegacyImage(f) {
-  const source = teamSourceFixture('OLD');
-  source.data.issues[0].description += '\n\n' + picture(importedSource, 'Original editor');
-  const created = await f.request('POST', '/api/v1/imports/linear', { manifest: source.manifest });
-  expect(created.status).toBe(201);
-  const run = created.data.id;
-  for (const collection of collections)
-    if (source.data[collection].length) {
-      const staged = await f.request('POST', '/api/v1/imports/linear/' + run + '/records', {
-        collection,
-        records: source.data[collection],
-      });
-      expect(staged.status).toBe(200);
-    }
-  const plan = (await f.request('POST', '/api/v1/imports/linear/' + run + '/plan')).data;
-  for (const file of plan.files) {
-    const uploaded = await f.request(
-      'PUT',
-      '/api/v1/imports/linear/' + run + '/files/' + file.id + '/content',
-      png,
-      {
-        raw: true,
-        headers: {
-          'content-type': 'image/png',
-          'x-file-sha256': new Bun.CryptoHasher('sha256').update(png).digest('hex'),
-          'x-file-name': 'editor.png',
-        },
-      },
-    );
-    expect(uploaded.status).toBe(200);
-  }
-  const ready = (await f.request('POST', '/api/v1/imports/linear/' + run + '/plan')).data;
-  expect(
-    (
-      await f.request('POST', '/api/v1/imports/linear/' + run + '/apply', {
-        plan_hash: ready.plan_hash,
-      })
-    ).status,
-  ).toBe(200);
-  return {
-    id: targetId(f.init.workspace_id, source.ids.org, 'issues', source.ids.child),
-  };
+async function seedLegacyImage(f) {
+  const archive = await seedImageArchive(f, {
+    description: picture(importedSource, 'Original editor'),
+    files: [{ source_url: importedSource, bytes: png, filename: 'editor.png' }],
+  });
+  return { id: archive.child };
 }
 
-// These HTTP, import and fault-boundary cases run in the canonical unit CI job.
+// These HTTP, stored archive and fault-boundary cases run in the canonical unit CI job.
 test('new tasks reject external or provisional image embeds before creating a task', () =>
   withFixture(async (f) => {
     const before = (await f.request('GET', '/api/v1/issues')).data.data.length;
@@ -266,7 +229,7 @@ test('comment edits preserve their own legacy references and cannot borrow anoth
 
 test('verified imported images can change caption only within their existing object association', () =>
   withFixture(async (f) => {
-    const issue = await importLegacyImage(f);
+    const issue = await seedLegacyImage(f);
     const before = (await f.request('GET', issuePath(issue))).data;
     expect(before.imported_images.some((file) => file.source_url === importedSource)).toBe(true);
     const changed = await f.request('PATCH', issuePath(issue), {
@@ -286,65 +249,6 @@ test('verified imported images can change caption only within their existing obj
         description: picture(importedSource),
       }),
     );
-  }));
-
-const gql = (f, query, variables) => f.request('POST', '/graphql', { query, variables });
-const createMutation =
-  'mutation($input:IssueCreateInput!){issueCreate(input:$input){success issue{id description}}}';
-const updateMutation =
-  'mutation($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,input:$input){success issue{id description}}}';
-const commentMutation =
-  'mutation($input:CommentCreateInput!){commentCreate(input:$input){success comment{id body}}}';
-
-function graphRefused(response) {
-  expect(response.status).toBe(200);
-  expect(response.data.errors[0].extensions.code).toBe('IMAGE_PLACEMENT_REQUIRED');
-  expect(response.data.errors[0].message).toContain('task attach');
-}
-
-test('GraphQL issueCreate, issueUpdate and commentCreate use the same placement guard', () =>
-  withFixture(async (f) => {
-    graphRefused(
-      await gql(f, createMutation, {
-        input: { teamId: f.init.team_id, title: 'Unplaced image', description: picture(outside) },
-      }),
-    );
-    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
-    const created = await gql(f, createMutation, {
-      input: {
-        teamId: f.init.team_id,
-        title: 'An editable task',
-        description: 'Original purpose.',
-      },
-    });
-    expect(created.data.errors).toBeUndefined();
-    const issue = created.data.data.issueCreate.issue;
-    const before = (await f.request('GET', issuePath(issue))).data;
-    graphRefused(
-      await gql(f, updateMutation, {
-        id: issue.id,
-        input: { description: picture(outside) },
-      }),
-    );
-    graphRefused(
-      await gql(f, commentMutation, {
-        input: { issueId: issue.id, body: picture(outside) },
-      }),
-    );
-    const rejected = (await f.request('GET', issuePath(issue))).data;
-    expect(rejected.description).toBe(before.description);
-    expect(rejected.version).toBe(before.version);
-    expect(rejected.comments).toEqual([]);
-    expect(rejected.activity).toEqual(before.activity);
-
-    const file = await upload(f, issue);
-    const body = picture(f.env.APP_URL + contentPath(file));
-    const updated = await gql(f, updateMutation, { id: issue.id, input: { description: body } });
-    expect(updated.data.errors).toBeUndefined();
-    expect(updated.data.data.issueUpdate.issue.description).toBe(body);
-    const comment = await gql(f, commentMutation, { input: { issueId: issue.id, body } });
-    expect(comment.data.errors).toBeUndefined();
-    expect(comment.data.data.commentCreate.comment.body).toBe(body);
   }));
 
 test('bulk placement rejection leaves every body, version and activity unchanged', () =>

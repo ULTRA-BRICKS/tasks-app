@@ -1,8 +1,7 @@
 import { AppError } from '../../packages/server/core/errors.mjs';
 import { expect, test } from 'bun:test';
 import { fixture } from './helpers.mjs';
-import { teamSourceFixture } from './linear-import-fixture.mjs';
-import { collections, targetId } from '../../packages/imports/linear-source.mjs';
+import { seedImageArchive } from './imported-image-fixture.mjs';
 
 const original = 'https://uploads.linear.app/fixture/original.png';
 const mismatch = 'https://uploads.linear.app/fixture/mismatch.png';
@@ -12,58 +11,27 @@ const png = Buffer.from(
   'base64',
 );
 
-async function importImages(f, teamKey = 'SRC') {
-  const source = teamSourceFixture(teamKey);
-  source.data.issues[0].description +=
-    '\n\n![Reference](' +
+async function seedImages(f) {
+  const description =
+    '![Reference](' +
     original +
     ')\n\n![Other](' +
     mismatch +
     ')\n\n[Download only](' +
     plainLink +
     ')';
-  const created = await f.request('POST', '/api/v1/imports/linear', { manifest: source.manifest });
-  expect(created.status).toBe(201);
-  const run = created.data.id;
-  for (const collection of collections)
-    if (source.data[collection].length) {
-      const staged = await f.request('POST', '/api/v1/imports/linear/' + run + '/records', {
-        collection,
-        records: source.data[collection],
-      });
-      expect(staged.status).toBe(200);
-    }
-  const plan = (await f.request('POST', '/api/v1/imports/linear/' + run + '/plan')).data;
-  for (const file of plan.files) {
-    const bytes =
-      file.source_url === mismatch ? Buffer.from('<html>not a raster image</html>') : png;
-    const result = await f.request(
-      'PUT',
-      '/api/v1/imports/linear/' + run + '/files/' + file.id + '/content',
-      bytes,
-      {
-        raw: true,
-        headers: {
-          'content-type': 'image/png',
-          'x-file-sha256': new Bun.CryptoHasher('sha256').update(bytes).digest('hex'),
-          'x-file-name': 'reference.png',
-        },
-      },
-    );
-    expect(result.status).toBe(200);
-  }
-  const ready = (await f.request('POST', '/api/v1/imports/linear/' + run + '/plan')).data;
-  const applied = await f.request('POST', '/api/v1/imports/linear/' + run + '/apply', {
-    plan_hash: ready.plan_hash,
+  const archive = await seedImageArchive(f, {
+    description,
+    files: [
+      { source_url: original, bytes: png },
+      { source_url: mismatch, bytes: Buffer.from('<html>not a raster image</html>') },
+      { source_url: plainLink, bytes: png },
+    ],
   });
-  expect(applied.status).toBe(200);
   return {
-    run,
-    child: targetId(f.init.workspace_id, source.ids.org, 'issues', source.ids.child),
-    parent: targetId(f.init.workspace_id, source.ids.org, 'issues', source.ids.issue),
-    file: plan.files.find((file) => file.source_url === original),
-    mismatch: plan.files.find((file) => file.source_url === mismatch),
-    source,
+    ...archive,
+    file: archive.files.find((file) => file.source_url === original),
+    mismatch: archive.files.find((file) => file.source_url === mismatch),
   };
 }
 const imagePath = (issue, file) => '/api/v1/issues/' + issue + '/imported-files/' + file + '/image';
@@ -71,9 +39,9 @@ const imagePath = (issue, file) => '/api/v1/issues/' + issue + '/imported-files/
 test('imported images are served inline only for the current task and preserve original download behavior', async () => {
   const f = await fixture();
   try {
-    const { child, parent, file, source } = await importImages(f);
+    const { child, parent, file, description } = await seedImages(f);
     const detail = await f.request('GET', '/api/v1/issues/' + child);
-    expect(detail.data.description).toBe(source.data.issues[0].description);
+    expect(detail.data.description).toBe(description);
     expect(detail.data.imported_images.map((image) => image.source_url)).toEqual(
       expect.arrayContaining([original, mismatch]),
     );
@@ -109,7 +77,7 @@ test('imported images are served inline only for the current task and preserve o
 test('declared raster MIME never bypasses the existing byte signature validation', async () => {
   const f = await fixture();
   try {
-    const { child, mismatch: file } = await importImages(f);
+    const { child, mismatch: file } = await seedImages(f);
     const response = await f.request('GET', imagePath(child, file.id));
     expect(response.status).toBe(415);
     expect(response.data.error.code).toBe('MEDIA_MISMATCH');
@@ -121,8 +89,8 @@ test('declared raster MIME never bypasses the existing byte signature validation
 test('task images and catalog downloads choose the same completed import even when verification order differs', async () => {
   const f = await fixture();
   try {
-    const first = await importImages(f),
-      second = await importImages(f, 'NEXT');
+    const first = await seedImages(f),
+      second = await seedImages(f);
     await f.db.transaction(async (tx) => {
       await tx.exec('UPDATE linear_imports SET completed_at=? WHERE id=?', [
         '2025-01-01T00:00:00Z',
@@ -160,7 +128,7 @@ test('task images and catalog downloads choose the same completed import even wh
 test('duplicate reference definitions authorize the image Markdown actually renders', async () => {
   const f = await fixture();
   try {
-    const { child, file, mismatch: other } = await importImages(f);
+    const { child, file, mismatch: other } = await seedImages(f);
     const current = (await f.request('GET', '/api/v1/issues/' + child)).data;
     const changed = await f.request('PATCH', '/api/v1/issues/' + child, {
       version: current.version,
@@ -179,7 +147,7 @@ test('duplicate reference definitions authorize the image Markdown actually rend
 test('an empty first reference destination does not authorize a later imported image', async () => {
   const f = await fixture();
   try {
-    const { child, file } = await importImages(f);
+    const { child, file } = await seedImages(f);
     const before = (await f.request('GET', '/api/v1/issues/' + child)).data;
     const description = '![Proof][proof]\n\n> [proof]: <>\n\n[proof]: ' + original;
     expect(
@@ -204,7 +172,7 @@ test('an empty first reference destination does not authorize a later imported i
 test('private byte capability serves retained images only after task authorization', async () => {
   const f = await fixture();
   try {
-    const { child, parent, file, mismatch: invalidFile } = await importImages(f);
+    const { child, parent, file, mismatch: invalidFile } = await seedImages(f);
     let activeTransactions = 0;
     const transaction = f.db.transaction.bind(f.db);
     f.db.transaction = async (...args) => {
@@ -260,7 +228,7 @@ test('private byte capability serves retained images only after task authorizati
 test('private byte routes preserve retained checksum and size gates', async () => {
   const f = await fixture();
   try {
-    const { child, file } = await importImages(f);
+    const { child, file } = await seedImages(f);
     const path = imagePath(child, file.id);
     f.storage.download = async () => ({ url: 'https://source.example.test/original.png' });
     for (const bytes of [Buffer.from(png).fill(0), png.subarray(0, png.length - 1)]) {
@@ -278,71 +246,10 @@ test('private byte routes preserve retained checksum and size gates', async () =
   }
 });
 
-test('import upload verifies private S3 bytes before marking the source ready', async () => {
-  const f = await fixture();
-  try {
-    const source = teamSourceFixture('SDK');
-    source.data.issues[0].description += '\n\n![Reference](' + original + ')';
-    const created = await f.request('POST', '/api/v1/imports/linear', {
-      manifest: source.manifest,
-    });
-    expect(created.status).toBe(201);
-    const run = created.data.id;
-    for (const collection of collections)
-      if (source.data[collection].length)
-        expect(
-          (
-            await f.request('POST', '/api/v1/imports/linear/' + run + '/records', {
-              collection,
-              records: source.data[collection],
-            })
-          ).status,
-        ).toBe(200);
-    const plan = (await f.request('POST', '/api/v1/imports/linear/' + run + '/plan')).data;
-    const file = plan.files.find((item) => item.source_url === original);
-    let corrupt = true;
-    f.storage.readBytes = async (key, { maxBytes }) => {
-      const value = Buffer.from(f.objects.get(key));
-      expect(maxBytes).toBe(png.length);
-      if (corrupt) value[value.length - 1] ^= 1;
-      return value;
-    };
-    f.storage.download = async () => {
-      throw new Error('Import readback must use private bytes, not a signed redirect');
-    };
-    const upload = () =>
-      f.request('PUT', '/api/v1/imports/linear/' + run + '/files/' + file.id + '/content', png, {
-        raw: true,
-        headers: {
-          'content-type': 'image/png',
-          'x-file-sha256': new Bun.CryptoHasher('sha256').update(png).digest('hex'),
-          'x-file-name': 'reference.png',
-        },
-      });
-    const rejected = await upload();
-    expect(rejected.status).toBe(502);
-    expect(rejected.data.error.code).toBe('IMPORTED_READBACK_MISMATCH');
-    const pending = await f.db.transaction(
-      (tx) => tx.one('SELECT status FROM linear_import_files WHERE id=?', [file.id]),
-      { readOnly: true },
-    );
-    expect(pending.status).toBe('pending');
-    corrupt = false;
-    expect((await upload()).status).toBe(200);
-    const ready = await f.db.transaction(
-      (tx) => tx.one('SELECT status FROM linear_import_files WHERE id=?', [file.id]),
-      { readOnly: true },
-    );
-    expect(ready.status).toBe('ready');
-  } finally {
-    await f.close();
-  }
-});
-
 test('retained-image HTTP failures distinguish provider I/O from configuration and access errors', async () => {
   const f = await fixture();
   try {
-    const { child, file } = await importImages(f);
+    const { child, file } = await seedImages(f);
     for (const [failure, status, code] of [
       [new Error('Provider connection reset'), 502, 'IMPORTED_FILE_UNAVAILABLE'],
       [

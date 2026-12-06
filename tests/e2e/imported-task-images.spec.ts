@@ -2,17 +2,15 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { login } from './session-fixture';
-import { teamSourceFixture } from '../unit/linear-import-fixture.mjs';
-import { collections, targetId } from '../../packages/imports/linear-source.mjs';
+import {
+  importedGalleryLogin,
+  importedGalleryReferences,
+  importedGalleryDescription,
+} from './imported-gallery-fixture.mjs';
 
 const fixtureRoot = 'tests/e2e/__screenshots__/linux-x64/visual.spec.ts/';
-const references = [
-  { file: 'issue-detail-visual.png', kind: 'creation', source: 'task-details.png' },
-  { file: 'issues-mobile-visual.png', kind: 'implementation', source: 'phone-tasks.png' },
-];
+const references = importedGalleryReferences;
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const headers = (page: Page) => ({ Origin: new URL(page.url()).origin, 'x-tickets-csrf': '1' });
 test.use({ hasTouch: true });
 
 async function capture(page: Page, info: TestInfo, name: string, files: string[]) {
@@ -28,8 +26,19 @@ test('existing two-paragraph imported image rows form a gallery without rewritin
 }, info) => {
   const screenshots: string[] = [];
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await login(page);
-  const source = teamSourceFixture(browserName === 'chromium' ? 'IGC' : 'IGW');
+  await page.goto('/login');
+  await page.getByLabel('Email', { exact: true }).fill(importedGalleryLogin.email);
+  await page.getByLabel('Password', { exact: true }).fill(importedGalleryLogin.password);
+  const [login] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/auth/login' &&
+        response.request().method() === 'POST',
+    ),
+    page.getByRole('button', { name: 'Continue', exact: true }).click(),
+  ]);
+  expect(login.ok()).toBe(true);
+  await expect(page.getByTestId('issue-row').first()).toBeVisible();
   const images = await Promise.all(
     references.map(async (reference) => {
       const bytes = await readFile(fixtureRoot + reference.file);
@@ -41,62 +50,10 @@ test('existing two-paragraph imported image rows form a gallery without rewritin
       };
     }),
   );
-  const description =
-    '## Imported references\n\n' +
-    images
-      .map((image) => '* ' + image.kind + ':\n\n  ![' + image.kind + '](' + image.sourceUrl + ')')
-      .join('\n\n');
-  (source.data.issues[0] as { description: string }).description = description;
-  const created = await page.request.post('/api/v1/imports/linear', {
-    headers: headers(page),
-    data: { manifest: source.manifest },
-  });
-  expect(created.status()).toBe(201);
-  const run = (await created.json()).id;
-  for (const collection of collections)
-    if (source.data[collection].length) {
-      const staged = await page.request.post('/api/v1/imports/linear/' + run + '/records', {
-        headers: headers(page),
-        data: { collection, records: source.data[collection] },
-      });
-      expect(staged.ok()).toBe(true);
-    }
-  const plan = await (
-    await page.request.post('/api/v1/imports/linear/' + run + '/plan', { headers: headers(page) })
-  ).json();
-  for (const image of images) {
-    const file = plan.files.find(
-      (file: { source_url: string }) => file.source_url === image.sourceUrl,
-    );
-    expect(file).toBeTruthy();
-    expect(
-      (
-        await page.request.put('/api/v1/imports/linear/' + run + '/files/' + file.id + '/content', {
-          headers: {
-            ...headers(page),
-            'content-type': 'image/png',
-            'x-file-sha256': image.sha256,
-            'x-file-name': image.source,
-          },
-          data: image.bytes,
-        })
-      ).ok(),
-    ).toBe(true);
-  }
-  const ready = await (
-    await page.request.post('/api/v1/imports/linear/' + run + '/plan', { headers: headers(page) })
-  ).json();
-  expect(
-    (
-      await page.request.post('/api/v1/imports/linear/' + run + '/apply', {
-        headers: headers(page),
-        data: { plan_hash: ready.plan_hash },
-      })
-    ).ok(),
-  ).toBe(true);
-  const me = await (await page.request.get('/api/v1/me')).json();
-  const issueId = targetId(me.workspace_id, source.ids.org, 'issues', source.ids.child);
-  const before = await (await page.request.get('/api/v1/issues/' + issueId)).json();
+  const description = importedGalleryDescription;
+  const key = browserName === 'webkit' ? 'IMG-2' : 'IMG-1';
+  const before = await (await page.request.get('/api/v1/issues/' + key)).json();
+  const issueId = before.id;
   expect(before.description).toBe(description);
   const remote: string[] = [];
   page.on('request', (request) => {

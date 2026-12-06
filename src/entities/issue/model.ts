@@ -6,10 +6,8 @@ import type {
   IssueFilters,
   Page,
   PreCanonicalCodeHistory,
-  SourceTaskReference,
 } from '@tickets/contracts';
 import { api } from '@/shared/api/client';
-import type { sourceTaskReference } from '@/shared/lib/task-reference';
 export function useIssues(
   filters: IssueFilters,
   options: { live?: boolean; enabled?: boolean } = {},
@@ -50,29 +48,6 @@ export const usePreCanonicalCode = (code: string | null) =>
     enabled: Boolean(code),
   });
 
-/** Re-resolve each source-link visit; cached mappings or errors are not fresh observations. */
-export const useSourceTaskReference = (
-  reference: ReturnType<typeof sourceTaskReference>,
-  workspaceId: string | undefined,
-) =>
-  useQuery({
-    queryKey: [
-      'source-task-reference',
-      workspaceId,
-      reference?.organizationId,
-      reference?.sourceId,
-    ],
-    queryFn: ({ signal }) =>
-      api<SourceTaskReference>(
-        '/v1/task-references/linear/' +
-          encodeURIComponent(reference!.organizationId) +
-          '/' +
-          encodeURIComponent(reference!.sourceId),
-        { signal },
-      ),
-    enabled: Boolean(reference && workspaceId),
-    refetchOnMount: 'always',
-  });
 export const priorities = [
   { value: '0', label: 'No priority' },
   { value: '1', label: 'Urgent' },

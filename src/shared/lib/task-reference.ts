@@ -15,17 +15,3 @@ export function preCanonicalCode(segment: string): string | null {
   const reference = taskReference(segment);
   return reference && !UUID.test(reference) ? reference : null;
 }
-
-const SOURCE_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-
-/** Source links accept two exact, already-decoded UUID segments, never task codes or slugs. */
-export function sourceTaskReference(organizationId: string, sourceId: string) {
-  if (
-    organizationId.length !== 36 ||
-    sourceId.length !== 36 ||
-    !SOURCE_UUID.test(organizationId) ||
-    !SOURCE_UUID.test(sourceId)
-  )
-    return null;
-  return { organizationId: organizationId.toLowerCase(), sourceId: sourceId.toLowerCase() };
-}

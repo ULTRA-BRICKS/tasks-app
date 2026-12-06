@@ -18,7 +18,7 @@ const UB35_SHAPED = [
   '',
   '- [ ] Visible headings/buttons/toasts/labels and accessible names use Task/Tasks.',
   '- [ ] Legacy issue search words remain aliases where useful.',
-  '- [ ] Do not rename compatible GraphQL Issue fields,REST /api/v1/issues or database tables.',
+  '- [ ] Do not rename REST /api/v1/issues or database tables.',
   '',
   '## Evidence and scope',
   '',
@@ -50,16 +50,16 @@ const TEMPLATE_SHAPED = [
   '',
 ].join('\n');
 
-// Constructs seen in Linear-imported and agent-written production bodies.
-const LINEAR_SHAPED = [
-  'Imported from Linear.',
+// Constructs seen in imported and agent-written production bodies.
+const IMPORTED_SHAPED = [
+  'Imported from the previous tracker.',
   '',
   '* creation:',
   '',
-  '  ![creation](https://uploads.linear.app/workspace/image-1)',
+  '  ![creation](https://uploads.example.test/workspace/image-1)',
   '* details:',
   '',
-  '  ![details](https://uploads.linear.app/workspace/image-2)',
+  '  ![details](https://uploads.example.test/workspace/image-2)',
   '',
   '\\## What is concretely wrong',
   '',
@@ -134,7 +134,12 @@ test('the UB-35 body opens as rich headings, a task list and paragraphs with no 
 });
 
 test('saving an unchanged document returns every fixture byte for byte', () => {
-  for (const markdown of [UB35_SHAPED, TEMPLATE_SHAPED, LINEAR_SHAPED, '\n\nLeading blank lines\n'])
+  for (const markdown of [
+    UB35_SHAPED,
+    TEMPLATE_SHAPED,
+    IMPORTED_SHAPED,
+    '\n\nLeading blank lines\n',
+  ])
     expect(unchanged(markdown)).toBe(markdown);
 });
 
@@ -160,8 +165,8 @@ test('empty sections of the task template stay rich headings and keep their blan
   expect(result).toBe(TEMPLATE_SHAPED.replace('Deployed: no', 'Deployed: no (verified)'));
 });
 
-test('Linear-imported constructs stay rich; only unsupported elements become read-only atoms', () => {
-  expect(types(LINEAR_SHAPED)).toEqual([
+test('Imported constructs stay rich; only unsupported elements become read-only atoms', () => {
+  expect(types(IMPORTED_SHAPED)).toEqual([
     'paragraph',
     'bulletList',
     'paragraph',
@@ -174,7 +179,7 @@ test('Linear-imported constructs stay rich; only unsupported elements become rea
     'preservedMarkdownBlock',
     'preservedMarkdownBlock',
   ]);
-  expect(atoms(loadDescription(LINEAR_SHAPED).doc)).toEqual([
+  expect(atoms(loadDescription(IMPORTED_SHAPED).doc)).toEqual([
     'preservedMarkdownInline:<Routes>',
     'preservedMarkdownInline:[reference link][guide]',
     'preservedMarkdownInline:[^1]',
@@ -182,24 +187,27 @@ test('Linear-imported constructs stay rich; only unsupported elements become rea
     'preservedMarkdownBlock:[guide]: https://example.test/guide',
     'preservedMarkdownBlock:[^1]: Footnote text.',
   ]);
-  const images = blocks(LINEAR_SHAPED)[1].content?.map((item) => item.content?.length);
+  const images = blocks(IMPORTED_SHAPED)[1].content?.map((item) => item.content?.length);
   expect(images).toEqual([2, 2]);
 });
 
 test('editing one paragraph leaves every other block byte-identical', () => {
-  const result = edited(LINEAR_SHAPED, (doc) =>
+  const result = edited(IMPORTED_SHAPED, (doc) =>
     appendText(
-      findBlock(doc, (node) => textOf(node) === 'Imported from Linear.'),
+      findBlock(doc, (node) => textOf(node) === 'Imported from the previous tracker.'),
       ' Edited.',
     ),
   );
   expect(result).toBe(
-    LINEAR_SHAPED.replace('Imported from Linear.', 'Imported from Linear. Edited.'),
+    IMPORTED_SHAPED.replace(
+      'Imported from the previous tracker.',
+      'Imported from the previous tracker. Edited.',
+    ),
   );
 });
 
 test('editing text around a read-only inline element keeps the element verbatim', () => {
-  const result = edited(LINEAR_SHAPED, (doc) =>
+  const result = edited(IMPORTED_SHAPED, (doc) =>
     appendText(
       findBlock(doc, (node) => textOf(node).startsWith('The route')),
       ' Fixed.',
@@ -208,7 +216,9 @@ test('editing text around a read-only inline element keeps the element verbatim'
   const line = result.split('\n').find((text) => text.startsWith('The route')) ?? '';
   expect(line).toContain(' <Routes> twice');
   expect(line.endsWith(' Fixed.')).toBe(true);
-  expect(result.replace(line, '')).toBe(LINEAR_SHAPED.replace(LINEAR_SHAPED.split('\n')[11], ''));
+  expect(result.replace(line, '')).toBe(
+    IMPORTED_SHAPED.replace(IMPORTED_SHAPED.split('\n')[11], ''),
+  );
 });
 
 test('toggling one checkbox changes exactly one line', () => {
@@ -249,12 +259,12 @@ test('removing, adding and reordering blocks keeps separators valid and trailing
 });
 
 test('deleting a read-only element is an explicit edit; untouched ones keep their bytes', () => {
-  const result = edited(LINEAR_SHAPED, (doc) => {
+  const result = edited(IMPORTED_SHAPED, (doc) => {
     doc.content = doc.content?.filter(
       (node) => !String(node.attrs?.markdown ?? '').startsWith('<!--'),
     );
   });
-  expect(result).toBe(LINEAR_SHAPED.replace('<!-- tasklib:msgref-quote:8982 -->\n\n', ''));
+  expect(result).toBe(IMPORTED_SHAPED.replace('<!-- tasklib:msgref-quote:8982 -->\n\n', ''));
 });
 
 test('text that already contains the private-use placeholder characters is kept verbatim', () => {

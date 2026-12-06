@@ -97,17 +97,6 @@ test('OAuth discovery, explicit consent, task tools, idempotent meeting actions 
       (await f.call('/api/v1/me', { headers: { authorization: 'Bearer ' + f.token.access_token } }))
         .status,
     ).toBe(401);
-    for (const authorization of [f.token.access_token, 'Bearer ' + f.token.access_token]) {
-      expect(
-        (
-          await f.call('/graphql', {
-            method: 'POST',
-            headers: { authorization },
-            data: { query: '{ viewer { id } }' },
-          })
-        ).status,
-      ).toBe(401);
-    }
     const catalog = await f.rpc('catalog');
     expect(catalog.data.result.structuredContent.people[0].email).toBe('owner@example.test');
     const input = {

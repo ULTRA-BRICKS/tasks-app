@@ -45,17 +45,17 @@ test('another actor, a same-named imported person or a non-update event breaks a
     sam = event(1, { actor_id: 'sam', actor_name: 'Sam' }),
     importedAlex = event(2, {
       actor_id: 'sam',
-      actor_source_id: 'linear-alex',
+      actor_source_id: 'imported-alex',
       actor_name: 'Alex',
     }),
     comment = event(3, {
       actor_id: 'sam',
-      actor_source_id: 'linear-alex',
+      actor_source_id: 'imported-alex',
       action: 'commented',
       summary: 'added a comment',
       changes: [],
     }),
-    after = event(4, { actor_id: 'sam', actor_source_id: 'linear-alex', actor_name: 'Alex' });
+    after = event(4, { actor_id: 'sam', actor_source_id: 'imported-alex', actor_name: 'Alex' });
   const entries = groupActivity(newestFirst(alex, sam, importedAlex, comment, after));
   expect(entries.map((entry) => entry.events.length)).toEqual([1, 1, 1, 1, 1]);
   expect(entries.map((entry) => entry.summary)).toEqual([

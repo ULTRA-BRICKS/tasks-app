@@ -26,7 +26,7 @@ const directoryIndexes = new WeakMap<PersonDirectory, DirectoryIndex>();
 const emptyResolution: IdentityResolution = { people: [], conflicts: [] };
 const providerLabels: Record<string, string> = {
   tasks: 'Member',
-  linear: 'Linear',
+  linear: 'Imported',
   slack: 'Slack',
 };
 export const providerLabel = (provider: string) =>

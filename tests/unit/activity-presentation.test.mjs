@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test';
 import { fixture } from './helpers.mjs';
-import { sourceFixture } from './linear-import-fixture.mjs';
-import { targetId } from '../../packages/imports/linear-source.mjs';
+import { seedImportedHistory } from './imported-history-fixture.mjs';
+import { targetId } from '../../packages/server/modules/imported-history/source-ids.mjs';
 
 // Structured field changes are the presentation contract; `from → to` keeps assertions readable.
 const pair = (event, field) => {
@@ -10,74 +10,8 @@ const pair = (event, field) => {
 };
 
 async function importedFixture() {
-  const f = await fixture(),
-    source = sourceFixture();
-  const done = crypto.randomUUID();
-  source.data.workflowStates.push({
-    ...source.data.workflowStates[0],
-    id: done,
-    name: 'Done',
-    type: 'completed',
-  });
-  source.data.issueHistory[0].history.nodes = [
-    {
-      ...source.data.issueHistory[0].history.nodes[0],
-      fromStateId: source.ids.state,
-      toStateId: done,
-      fromTitle: null,
-      toTitle: null,
-    },
-    {
-      id: crypto.randomUUID(),
-      createdAt: '2024-03-02T00:00:00Z',
-      actorId: null,
-      updatedDescription: true,
-    },
-    {
-      id: crypto.randomUUID(),
-      createdAt: '2024-03-03T00:00:00Z',
-      actorId: source.ids.user,
-      fromPriority: 0,
-      toPriority: 1,
-      toAssigneeId: source.ids.user,
-      fromAssigneeId: null,
-      addedLabelIds: [source.ids.label],
-      changes: { toProjectMilestoneId: source.ids.milestone },
-    },
-    {
-      id: crypto.randomUUID(),
-      createdAt: '2024-03-04T00:00:00Z',
-      actorId: source.ids.user,
-      relationChanges: [{ type: 'ar', identifier: 'SRC-8' }],
-    },
-  ];
-  source.manifest.counts = Object.fromEntries(
-    Object.entries(source.data).map(([k, v]) => [k, v.length]),
-  );
-  const created = await f.request('POST', '/api/v1/imports/linear', { manifest: source.manifest });
-  expect(created.status).toBe(201);
-  for (const [collection, records] of Object.entries(source.data))
-    if (records.length) {
-      expect(
-        (
-          await f.request('POST', `/api/v1/imports/linear/${created.data.id}/records`, {
-            collection,
-            records,
-          })
-        ).status,
-      ).toBe(200);
-    }
-  const plan = await f.request('POST', `/api/v1/imports/linear/${created.data.id}/plan`);
-  expect(plan.status).toBe(200);
-  expect(
-    (
-      await f.request('POST', `/api/v1/imports/linear/${created.data.id}/apply`, {
-        plan_hash: plan.data.plan_hash,
-      })
-    ).status,
-  ).toBe(200);
-  const issue = targetId(f.init.workspace_id, source.ids.org, 'issues', source.ids.issue);
-  return { f, source, issue };
+  const f = await fixture();
+  return { f, ...(await seedImportedHistory(f)) };
 }
 
 test('already-imported activity resolves original values without rewriting audit records', async () => {
@@ -102,11 +36,11 @@ test('already-imported activity resolves original values without rewriting audit
       { kind: 'value', field: 'status', label: 'Status', from: 'Todo', to: 'Done' },
     ]);
     const description = events.find((a) => a.data.updatedDescription);
-    // Linear history records that the description changed, never its text.
+    // Imported history records that the description changed, never its text.
     expect(description.changes).toEqual([
       { kind: 'text', field: 'description', label: 'Description', from: null, to: null },
     ]);
-    expect(description.actor_name).toBe('Linear');
+    expect(description.actor_name).toBe('Automation');
     const combined = events.find((a) => a.data.toPriority === 1);
     expect(pair(combined, 'priority')).toBe('No priority → Urgent');
     expect(pair(combined, 'assignee')).toBe('Unassigned → Source author');
@@ -156,7 +90,7 @@ test('unresolved and unsupported historical values stay readable without leaking
     row = (await f.request('GET', '/api/v1/issues/' + issue)).data.activity.find(
       (a) => a.id === record.id,
     );
-    expect(row.summary).toBe('updated the task in Linear');
+    expect(row.summary).toBe('updated the task in the previous tracker');
     expect(row.details).toEqual([]);
     expect(row.changes).toEqual([]);
     expect(
@@ -171,7 +105,7 @@ test('historical booleans and empty selections are distinguished from source met
   const { describeImportedChange } =
     await import('../../packages/server/modules/tickets/activity.mjs');
   expect(describeImportedChange({ archivedAt: '2024-01-01T00:00:00Z' }).summary).toBe(
-    'updated the task in Linear',
+    'updated the task in the previous tracker',
   );
   expect(describeImportedChange({ archived: true }).summary).toBe('archived the task');
   expect(describeImportedChange({ archived: false }).summary).toBe(
@@ -188,7 +122,7 @@ test('historical booleans and empty selections are distinguished from source met
     describeImportedChange({ changes: { descriptionUpdatedByIds: ['source-author'] } }).changes,
   ).toEqual([{ kind: 'text', field: 'description', label: 'Description', from: null, to: null }]);
   expect(describeImportedChange('{broken')).toEqual({
-    summary: 'updated the task in Linear',
+    summary: 'updated the task in the previous tracker',
     changes: [],
     details: [],
   });
@@ -305,7 +239,7 @@ test('every history summary and fallback name uses task wording', async () => {
     archived: true,
     trashed: true,
   });
-  expect(imported.summary).toBe('created the task in Linear');
+  expect(imported.summary).toBe('created the task in the previous tracker');
   expect(imported.changes).toEqual([
     {
       kind: 'value',

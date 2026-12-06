@@ -23,7 +23,7 @@ async function duplicatePeople(page: Page) {
         email: person.email,
         avatar_url: photo,
         provider: 'linear',
-        source_id: 'old-linear-author',
+        source_id: 'old-imported-author',
       },
     ];
     await route.fulfill({ response, json: data });

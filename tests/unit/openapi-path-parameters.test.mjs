@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { generateOpenAPI } from '../../scripts/openapi.mjs';
-import { TASK_CODE_PATTERN } from '../../packages/server/modules/linear-numbering/history.mjs';
+import { TASK_CODE_PATTERN } from '../../packages/server/modules/tickets/code-history.mjs';
 
 const document = generateOpenAPI();
 
@@ -35,16 +35,21 @@ test('each operation declares every template placeholder exactly once', () => {
 });
 
 test('existing identity and task-code path schemas retain their contract', () => {
-  const identity =
-    document.paths['/v1/task-references/linear/{organizationId}/{sourceId}'].get.parameters;
-  for (const name of ['organizationId', 'sourceId']) {
-    expect(identity.find((parameter) => parameter.name === name)).toEqual({
-      name,
+  expect(document.paths['/v1/imported-source/{collection}/{id}'].get.parameters).toEqual([
+    {
+      name: 'collection',
       in: 'path',
       required: true,
-      schema: { type: 'string', format: 'uuid' },
-    });
-  }
+      schema: { type: 'string' },
+    },
+    {
+      name: 'id',
+      in: 'path',
+      required: true,
+      schema: { type: 'string' },
+      description: 'Resource identifier',
+    },
+  ]);
   expect(document.paths['/v1/issues/pre-canonical/{code}'].get.parameters).toContainEqual({
     name: 'code',
     in: 'path',

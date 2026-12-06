@@ -5,12 +5,12 @@ import {
   resolveIdentities,
 } from '../../src/shared/lib/canonical-people.mjs';
 const member = { id: 'member', name: 'Alex', email: 'ultra@example.test' };
-const linear = {
+const imported = {
   id: 'source',
   name: 'Ultra',
   email: 'ULTRA@example.test',
   provider: 'linear',
-  source_id: 'linear-id',
+  source_id: 'imported-id',
 };
 const slack = {
   id: 'slack',
@@ -30,7 +30,7 @@ const ids = (people) =>
     .map((person) => [...person.aliases].sort((a, b) => a.localeCompare(b)))
     .sort((a, b) => (a.join() < b.join() ? -1 : 1));
 test('one unambiguous identity keeps every legacy alias and prefers Slack presentation', () => {
-  const records = [{ ...linear }, { ...slack }];
+  const records = [{ ...imported }, { ...slack }];
   const before = JSON.stringify(records);
   const result = canonicalPeople([member], records);
   expect(result).toHaveLength(1);
@@ -45,25 +45,27 @@ test('one unambiguous identity keeps every legacy alias and prefers Slack presen
   expect(JSON.stringify(records)).toBe(before);
 });
 test('same names do not merge and ambiguous duplicate provider emails stay separate', () => {
-  expect(canonicalPeople([member], [{ ...linear, email: 'another@example.test' }])).toHaveLength(2);
+  expect(canonicalPeople([member], [{ ...imported, email: 'another@example.test' }])).toHaveLength(
+    2,
+  );
   expect(
-    canonicalPeople([member], [linear, { ...linear, id: 'conflict', source_id: 'other' }]),
+    canonicalPeople([member], [imported, { ...imported, id: 'conflict', source_id: 'other' }]),
   ).toHaveLength(3);
   expect(
     canonicalPeople(
       [],
       [
-        { id: 'a', name: 'Linear' },
-        { id: 'b', name: 'Linear' },
+        { id: 'a', name: 'Imported' },
+        { id: 'b', name: 'Imported' },
       ],
     ),
   ).toHaveLength(2);
 });
 test('email matching does not strip dots/plus aliases or invent photos', () => {
   expect(
-    canonicalPeople([member], [{ ...linear, email: 'ultra+alias@example.test' }]),
+    canonicalPeople([member], [{ ...imported, email: 'ultra+alias@example.test' }]),
   ).toHaveLength(2);
-  const [only] = canonicalPeople([member], [linear]);
+  const [only] = canonicalPeople([member], [imported]);
   expect(only.id).toBe('member');
   expect(only.avatar_url).toBeNull();
   expect(only.names).toEqual(expect.arrayContaining(['Alex', 'Ultra']));
@@ -73,7 +75,7 @@ test('same names and photos never merge when emails differ or are missing', () =
   const people = canonicalPeople(
     [{ ...member, avatar_url: photo }],
     [
-      { ...linear, name: 'Alex', email: 'someone-else@example.test', avatar_url: photo },
+      { ...imported, name: 'Alex', email: 'someone-else@example.test', avatar_url: photo },
       { id: 'no-email', name: 'Alex', email: null, provider: 'slack', avatar_url: photo },
     ],
   );
@@ -84,7 +86,7 @@ test('explicit Slack binding joins a member and its Slack profile despite differ
   const boundSlack = { ...slack, email: 'personal@example.test' };
   const { people, conflicts } = resolveIdentities(
     [member],
-    [boundSlack, linear],
+    [boundSlack, imported],
     [bind('member', 'slack')],
   );
   expect(conflicts).toEqual([]);
@@ -92,7 +94,7 @@ test('explicit Slack binding joins a member and its Slack profile despite differ
   expect(people[0]).toMatchObject({ id: 'member', name: 'Ultra Slack', needs_review: false });
   expect(new Set(people[0].aliases)).toEqual(new Set(['member', 'slack', 'source']));
   // Without the binding, differing emails keep the Slack profile separate.
-  expect(canonicalPeople([member], [boundSlack, linear])).toHaveLength(2);
+  expect(canonicalPeople([member], [boundSlack, imported])).toHaveLength(2);
 });
 test('conflicting and unresolved bindings are refused and reported, never guessed', () => {
   const second = { id: 'member-2', name: 'Danny', email: 'danny@example.test' };
@@ -138,17 +140,17 @@ test('two Slack profiles bound to one member bind to neither; the member is mark
   expect(ids(single.people)).toEqual([['member', 'slack'], ['slack-2']]);
 });
 test('a Slack profile bound to an imported person gives that person its Slack name and photo', () => {
-  const lone = { ...linear, id: 'linear-only', email: 'lin@example.test', name: 'Lin' };
+  const lone = { ...imported, id: 'imported-only', email: 'lin@example.test', name: 'Lin' };
   const photo = { ...slack, email: null };
   const toPerson = {
-    person_id: 'linear-only',
+    person_id: 'imported-only',
     source_person_id: 'slack',
     via: 'slack_source_person_map',
   };
   const { people, conflicts } = resolveIdentities([member], [lone, photo], [toPerson]);
   expect(conflicts).toEqual([]);
-  expect(ids(people)).toEqual([['linear-only', 'slack'], ['member']]);
-  expect(people.find((person) => person.id === 'linear-only')).toMatchObject({
+  expect(ids(people)).toEqual([['imported-only', 'slack'], ['member']]);
+  expect(people.find((person) => person.id === 'imported-only')).toMatchObject({
     name: 'Ultra Slack',
     avatar_url: slack.avatar_url,
     names: ['Lin', 'Ultra Slack'],
@@ -169,14 +171,19 @@ test('a Slack profile bound to an imported person gives that person its Slack na
   }
   // Bound to a member and to an imported person at once, the Slack profile binds to neither.
   const both = resolveIdentities([member], [lone, photo], [bind('member', 'slack'), toPerson]);
-  expect(ids(both.people)).toEqual([['linear-only'], ['member'], ['slack']]);
+  expect(ids(both.people)).toEqual([['imported-only'], ['member'], ['slack']]);
   expect(both.conflicts.map((conflict) => conflict.kind)).toEqual(['conflicting_binding']);
 });
 test('same-provider duplicate emails stay separate and are marked for review', () => {
-  const duplicate = { ...linear, id: 'linear-2', source_id: 'linear-other', name: 'Ultra (old)' };
+  const duplicate = {
+    ...imported,
+    id: 'imported-2',
+    source_id: 'imported-other',
+    name: 'Ultra (old)',
+  };
   const bystander = { id: 'other', name: 'Other', email: 'other@example.test' };
-  const { people, conflicts } = resolveIdentities([member, bystander], [linear, duplicate]);
-  expect(ids(people)).toEqual([['linear-2'], ['member'], ['other'], ['source']]);
+  const { people, conflicts } = resolveIdentities([member, bystander], [imported, duplicate]);
+  expect(ids(people)).toEqual([['imported-2'], ['member'], ['other'], ['source']]);
   expect(conflicts).toEqual([
     {
       kind: 'same_provider_email',
@@ -198,7 +205,7 @@ test('same-provider duplicate emails stay separate and are marked for review', (
           avatar_url: null,
         },
         {
-          id: 'linear-2',
+          id: 'imported-2',
           name: 'Ultra (old)',
           provider: 'linear',
           email: 'ULTRA@example.test',
@@ -208,7 +215,7 @@ test('same-provider duplicate emails stay separate and are marked for review', (
     },
   ]);
   const review = Object.fromEntries(people.map((person) => [person.id, person.needs_review]));
-  expect(review).toEqual({ member: true, source: true, 'linear-2': true, other: false });
+  expect(review).toEqual({ member: true, source: true, 'imported-2': true, other: false });
 });
 test('binding plus email that would add a second profile of one provider is ambiguous', () => {
   const bound = { ...slack, email: 'personal@example.test' };
@@ -229,10 +236,15 @@ test('binding plus email that would add a second profile of one provider is ambi
   expect(accounts.conflicts).toMatchObject([{ kind: 'ambiguous_email', providers: ['tasks'] }]);
 });
 test('projection does not depend on input order', () => {
-  // Each email alone is unambiguous, but together they would give one person two Linear profiles.
+  // Each email alone is unambiguous, but together they would give one person two Imported profiles.
   const bound = { ...slack, email: 'personal@example.test' };
-  const viaMember = { ...linear, id: 'linear-a', source_id: 'a' };
-  const viaSlack = { ...linear, id: 'linear-b', source_id: 'b', email: 'personal@example.test' };
+  const viaMember = { ...imported, id: 'imported-a', source_id: 'a' };
+  const viaSlack = {
+    ...imported,
+    id: 'imported-b',
+    source_id: 'b',
+    email: 'personal@example.test',
+  };
   const sources = [bound, viaMember, viaSlack];
   const outcomes = new Set(
     [sources, [...sources].reverse(), [viaSlack, bound, viaMember]].map((order) => {
@@ -245,7 +257,7 @@ test('projection does not depend on input order', () => {
   );
   expect(outcomes.size).toBe(1);
   const { people, conflicts } = resolveIdentities([member], sources, [bind('member', 'slack')]);
-  expect(ids(people)).toEqual([['linear-a'], ['linear-b'], ['member', 'slack']]);
+  expect(ids(people)).toEqual([['imported-a'], ['imported-b'], ['member', 'slack']]);
   expect(conflicts.map((c) => c.kind + ' ' + c.email).sort((a, b) => a.localeCompare(b))).toEqual([
     'ambiguous_email personal@example.test',
     'ambiguous_email ultra@example.test',
@@ -253,7 +265,11 @@ test('projection does not depend on input order', () => {
 });
 test('bots never join a human by email or binding and stay marked as bots', () => {
   const bot = { ...slack, id: 'bot', name: 'Deploy bot', bot: true };
-  const { people, conflicts } = resolveIdentities([member], [bot, linear], [bind('member', 'bot')]);
+  const { people, conflicts } = resolveIdentities(
+    [member],
+    [bot, imported],
+    [bind('member', 'bot')],
+  );
   expect(ids(people)).toEqual([['bot'], ['member', 'source']]);
   expect(people.find((person) => person.id === 'bot')).toMatchObject({ bot: true });
   expect(people.find((person) => person.id === 'member')).toMatchObject({
@@ -264,13 +280,13 @@ test('bots never join a human by email or binding and stay marked as bots', () =
 });
 test('resolution never mutates members, sources or bindings', () => {
   const members = [{ ...member }];
-  const sources = [{ ...linear }, { ...slack, email: 'personal@example.test' }];
+  const sources = [{ ...imported }, { ...slack, email: 'personal@example.test' }];
   const bindings = [bind('member', 'slack')];
   const before = JSON.stringify({ members, sources, bindings });
   resolveIdentities(members, sources, bindings);
   expect(JSON.stringify({ members, sources, bindings })).toBe(before);
 });
-test('Linear OAuth-app and system addresses are bots and keep their own entries', () => {
+test('Imported OAuth-app and system addresses are bots and keep their own entries', () => {
   const app = {
     id: 'codex',
     name: 'Codex',
@@ -278,16 +294,16 @@ test('Linear OAuth-app and system addresses are bots and keep their own entries'
     provider: 'linear',
   };
   const system = {
-    id: 'linear',
-    name: 'Linear',
-    email: 'linear-x@linear.linear.app',
+    id: 'imported',
+    name: 'Imported',
+    email: 'imported-x@linear.linear.app',
     provider: 'linear',
   };
-  const human = { ...linear, email: 'person@linear.app' };
+  const human = { ...imported, email: 'person@linear.app' };
   const people = canonicalPeople([], [app, system, human]);
   expect(Object.fromEntries(people.map((person) => [person.id, person.bot]))).toEqual({
     codex: true,
-    linear: true,
+    imported: true,
     source: false,
   });
   expect(isBotProfile({ ...app, provider: 'slack' })).toBe(false);

@@ -1,5 +1,5 @@
 // References keep audit identity separate from current display codes. Every lookup is scoped.
-import { uuid } from '../../../imports/linear-source.mjs';
+import { uuid } from '../imported-history/source-ids.mjs';
 import { parseMarkdown } from '../../../generated/server-markdown.mjs';
 
 const codePattern = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,14}$/;

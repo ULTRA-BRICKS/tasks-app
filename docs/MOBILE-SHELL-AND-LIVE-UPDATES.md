@@ -4,7 +4,7 @@ Base: d58f445. This release keeps the current authenticated MCP connector, exist
 
 ## Implemented behavior
 
-The public application shell has a versioned Service Worker. Build-time precaching installs the HTML, JS, CSS and public registration assets together. A warm navigation returns cached public HTML immediately and checks for a compatible update in the background. New code waits for an explicit Reload to update action; there is no automatic reload while editing. API responses, GraphQL, one-time account-link pages, OAuth metadata, cross-origin requests and mutations are excluded from CacheStorage.
+The public application shell has a versioned Service Worker. Build-time precaching installs the HTML, JS, CSS and public registration assets together. A warm navigation returns cached public HTML immediately and checks for a compatible update in the background. New code waits for an explicit Reload to update action; there is no automatic reload while editing. API responses, one-time account-link pages, OAuth metadata, cross-origin requests and mutations are excluded from CacheStorage.
 
 This is **public-shell caching**, not completed persistent caching of authenticated workspace content. Private read-model restoration, revocation-aware persisted identity and offline workspace data remain open and must not be inferred from cached JavaScript.
 

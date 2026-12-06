@@ -1,8 +1,8 @@
 # tasks-app
 
-Modular, keyboard-first issue tracking for a small team. React + Base UI, Bun, Oxc, PostgreSQL, private attachments, a CLI and a schema-checked subset of Linear GraphQL.
+Modular, keyboard-first issue tracking for a small team. React + Base UI, Bun, Oxc, PostgreSQL, private attachments, a CLI, an MCP endpoint and a documented REST API.
 
-**[Open Tasks](https://tasks.glide.vc)** · **[Release verification](docs/RELEASE-2026-09-13.md)** · **[Source: Forgejo](https://git.hyperide.ai/ultrabricks/tasks-app)** · **[Operations](docs/OPERATIONS.md)** · **[Design](DESIGN.md)** · **[GraphQL schema](packages/linear/schema.graphql)**
+**[Open Tasks](https://tasks.glide.vc)** · **[Release verification](docs/RELEASE-2026-09-13.md)** · **[Source: Forgejo](https://git.hyperide.ai/ultrabricks/tasks-app)** · **[Operations](docs/OPERATIONS.md)** · **[Design](DESIGN.md)** · **[REST API](docs/openapi.json)**
 
 The current service runs on bread; deployment and synchronization routing are described in [Operations](docs/OPERATIONS.md).
 
@@ -10,7 +10,7 @@ The current service runs on bread; deployment and synchronization routing are de
 
 ## Latest review — 13 September 2026
 
-[Current verification and remaining acceptance](docs/RELEASE-2026-09-13.md). The mobile capsule actions, preview/keyboard fixes and responsive title editor were verified in an isolated working copy. No global 90% Linear similarity or newly provisioned production account is claimed.
+[Current verification and remaining acceptance](docs/RELEASE-2026-09-13.md). The mobile capsule actions, preview/keyboard fixes and responsive title editor were verified in an isolated working copy. No newly provisioned production account is claimed.
 
 ## The interface
 
@@ -30,17 +30,9 @@ New issues, projects and cycles open directly as document pages. Title, Markdown
 
 </details>
 
-These are browser captures of the real React app on synthetic local data. [Current capture settings](docs/screenshots/release/capture.json). [Provenance](docs/screenshots/parity/provenance.json) records viewport, DPR, source revision and hashes.
+These are browser captures of the real React app on synthetic local data. [Current capture settings](docs/screenshots/release/capture.json).
 
-### Comparison with Linear
-
-The public Linear issue demo is captured at the same 1440×1000 viewport and DPR 1. The audit produces a **50% pixel overlay**, an absolute difference image (4× gain) and DOM measurements, without scaling, warping or shifting screenshots.
-
-![Document-region overlay: Linear and tickets-app](docs/screenshots/parity/document-overlay.png)
-
-[Full overlay](docs/screenshots/parity/issue-detail-overlay.png) · [Difference image](docs/screenshots/parity/document-diff-x4.png)
-
-This is not a claim of 100% parity: font rendering, navigation modules, data, avatars and activity differ. Page-first creation intentionally follows this project's requirement rather than the public demo's modal. The current release implements long press, press–slide–release, peek and mobile navigation, but no screenshot implies complete native-iOS or 50-screen parity.
+The current release implements long press, press–slide–release, peek and mobile navigation, but no screenshot implies complete native-iOS or 50-screen parity.
 
 ## Run locally
 
@@ -68,7 +60,7 @@ Explicit local demo credentials: `demo@example.test` / `local-demo-password`. Re
 | Attachments           | Authenticated private local, S3/R2 or Vercel Blob storage; size/MIME checks and workspace limits.                                                                                   |
 | Provider integrations | Signed GitHub/Slack events, deduplication and durable inbox/outbox. Own provider credentials/installations are required for live delivery.                                          |
 
-Optional modules are gated by the server, not only navigation. This is a modular monolith, not an untrusted plugin runtime. GraphQL and REST share domain services, workspace boundaries, audit history and transactional validation.
+Optional modules are gated by the server, not only navigation. This is a modular monolith, not an untrusted plugin runtime. REST and MCP share domain services, workspace boundaries, audit history and transactional validation.
 
 In **Settings → Security**, owners/admins can edit `allowed_email_domains`. It is checked both when sending and accepting invites, including older tokens. Domains match exactly, normalize IDNA/case and do not automatically include subdomains. Existing users are not unexpectedly locked out by changing invitation policy.
 
@@ -84,31 +76,7 @@ No full realtime collaboration, offline synchronization or account/password-reco
 
 ## API and CLI
 
-`POST /graphql` and `/api/graphql` implement the supported Linear schema subset. The [allowlist](packages/linear/contract.mjs) and pinned upstream schema drive generation; CI checks names, arguments, input/output types and nullability. Unsupported selections fail explicitly. This does not imply every generated query in the full official Linear SDK is supported.
-
-```graphql
-query WorkQueue {
-  issues(first: 20, filter: { priority: { lte: 2 } }) {
-    nodes {
-      id
-      identifier
-      title
-      state {
-        name
-        type
-      }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}
-```
-
-Use a token issued by this installation, not by Linear. Raw or Bearer authorization is accepted for GraphQL; browser writes additionally require same-origin CSRF protection. Pagination cursors are signed and scoped; depth/complexity limits and parameterized filters protect the service.
-
-The internal REST contract is [docs/openapi.json](docs/openapi.json). It exposes installation-specific features such as modules, conflict versions and workspace policy.
+The REST contract is [docs/openapi.json](docs/openapi.json). It exposes installation-specific features such as modules, conflict versions and workspace policy.
 
 ```sh
 bun packages/cli/tickets.mjs --help
@@ -147,20 +115,15 @@ bun --bun playwright test --project=webkit
 bun run test:visual
 ```
 
-PostgreSQL acceptance requires an explicit isolated `TEST_DATABASE_URL`; it never falls back to SQLite. Visual baseline generation is an explicit review action, not a passing regression comparison. To audit Linear from an isolated local test server:
-
-```sh
-TEST_BASE_URL=http://localhost:5173 bun scripts/reference-audit.mjs
-```
-
+PostgreSQL acceptance requires an explicit isolated `TEST_DATABASE_URL`; it never falls back to SQLite. Visual baseline generation is an explicit review action, not a passing regression comparison.
 The scanner rejects private runtime files even if force-added to Git. Keep `.env*`, credentials, databases, browser sessions and build output out of commits. A secret scan is not a security audit.
 
 ## Deployment and remaining acceptance
 
 Deploy the canonical service at `https://tasks.glide.vc` through the reviewed glide-infra source pin on Bread. The [operations runbook](docs/OPERATIONS.md) covers deployment, migrations, owner access, storage and provider installations. A private Blob store needs `STORAGE_DRIVER=blob` and `BLOB_READ_WRITE_TOKEN`; S3/R2 uses its own server-only variables. Defaults are 3 MiB per file and 500 MiB per workspace. No antivirus, full media pipeline or physical-object garbage collector is claimed.
 
-Record fresh authenticated readiness and live acceptance for the actual deployed revision. Provider installation and delivery checks are separate from application health. `bun run worker` processes one integration/account-email batch and accepts only `TASKS_WORKER_SCOPE=all`. The production worker runs continuously and supports `TASKS_WORKER_SCOPE=linear` for Linear scheduling and processing. During the [canonical Linear writer handover](docs/CANONICAL-ORIGIN-OPERATOR.md), keep the production worker disabled until the original writer is fenced, migration is verified and the first reconciliation plan is accepted.
+Record fresh authenticated readiness and live acceptance for the actual deployed revision. Provider installation and delivery checks are separate from application health. `bun run worker` processes one integration/account-email batch; the production worker runs the same two queues continuously.
 
 ## License
 
-Independent implementation, not a Linear product. Original code is MIT; the pinned upstream schema retains its license under `vendor/linear`. Public reference screenshots are used for comparison, not as application assets. Contributions follow [AGENTS.md](AGENTS.md).
+Original code is MIT. Contributions follow [AGENTS.md](AGENTS.md).

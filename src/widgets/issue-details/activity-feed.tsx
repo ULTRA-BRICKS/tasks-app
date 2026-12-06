@@ -190,7 +190,7 @@ function ChangeLine({ lead, change }: { lead: ReactNode; change: ActivityChange 
     return change.from === null || change.to === null ? (
       <Line lead={lead}>
         edited the description{' '}
-        <span className="activity-note">(Linear history does not include the text)</span>
+        <span className="activity-note">(imported history does not include the text)</span>
       </Line>
     ) : (
       <DescriptionLine lead={lead} label={change.label} from={change.from} to={change.to} />

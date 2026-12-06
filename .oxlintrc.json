@@ -7,7 +7,6 @@
   "ignorePatterns": [
     "dist/**",
     "storybook-static/**",
-    "vendor/**",
     "node_modules/**",
     "docs/openapi.json",
     "src/shared/config/tokens.ts",

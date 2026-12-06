@@ -1,4 +1,3 @@
-import { queueNativeLinearChange } from '../../core/linear-events.mjs';
 import { resolvePerson } from '../../core/source-people.mjs';
 import { id, now } from '../../core/crypto.mjs';
 import { assert, missing, conflict, requirePermission } from '../../core/errors.mjs';
@@ -92,7 +91,6 @@ export async function createProject(tx, actor, input) {
       project.id,
       team,
     ]);
-  await queueNativeLinearChange(tx, actor, 'projects', project.id, project.version);
   return { ...project, team_ids: input.team_ids };
 }
 export async function updateProject(tx, actor, projectId, input) {
@@ -169,7 +167,6 @@ export async function updateProject(tx, actor, projectId, input) {
         team,
       ]);
   }
-  await queueNativeLinearChange(tx, actor, 'projects', projectId, current.version + 1);
   return { ...next, version: current.version + 1, ...(teamIds ? { team_ids: teamIds } : {}) };
 }
 export async function createMilestone(tx, actor, input) {
@@ -196,7 +193,6 @@ export async function createMilestone(tx, actor, input) {
     'INSERT INTO milestones(id,workspace_id,project_id,name,target_date,position) VALUES(?,?,?,?,?,?)',
     Object.values(result),
   );
-  await queueNativeLinearChange(tx, actor, 'projectMilestones', result.id, result.version ?? 1);
   return result;
 }
 export async function createCycle(tx, actor, input) {
@@ -231,7 +227,6 @@ export async function createCycle(tx, actor, input) {
     'INSERT INTO cycles(id,workspace_id,team_id,name,start_date,end_date,version) VALUES(?,?,?,?,?,?,?)',
     Object.values(result),
   );
-  await queueNativeLinearChange(tx, actor, 'cycles', result.id, result.version ?? 1);
   return result;
 }
 
@@ -259,6 +254,5 @@ export async function updateCycle(tx, actor, cycleId, input) {
     'UPDATE cycles SET name=?,start_date=?,end_date=?,version=version+1 WHERE workspace_id=? AND id=?',
     [next.name, next.start_date, next.end_date, actor.workspace_id, cycleId],
   );
-  await queueNativeLinearChange(tx, actor, 'cycles', cycleId, current.version + 1);
   return { ...next, version: current.version + 1 };
 }

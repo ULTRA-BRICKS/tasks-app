@@ -122,7 +122,7 @@ test.describe('desktop', () => {
   test('search finds a person by email and by the name of another linked profile', async ({
     page,
   }) => {
-    // Jamie's Slack name leads (UB-29), so the member name and the Linear handle are aliases.
+    // Jamie's Slack name leads (UB-29), so the member name and the imported handle are aliases.
     await identityFixture(page);
     await page.reload();
     const taylor = (await seededPeople(page)).find((person) => person.name === 'Taylor Park')!;

@@ -207,7 +207,7 @@ test('synthetic: 429 preserves attempts and receipt persists after paced retry; 
   }
 });
 
-test('synthetic: real GraphQL and OAuth MCP mutations wake after commit; integration echoes and rollback stay silent', async () => {
+test('synthetic: real REST and OAuth MCP mutations wake after commit; integration echoes and rollback stay silent', async () => {
   const f = await setup();
   try {
     const deferred = [],
@@ -232,15 +232,12 @@ test('synthetic: real GraphQL and OAuth MCP mutations wake after commit; integra
       return response.json();
     };
     const authHeaders = { cookie: f.session, origin: f.env.APP_URL, 'x-tickets-csrf': '1' };
-    const graph = await call(
-      '/graphql',
-      {
-        query: 'mutation($input:IssueCreateInput!){issueCreate(input:$input){success issue{id}}}',
-        variables: { input: { teamId: f.init.team_id, title: 'GraphQL notification' } },
-      },
+    const created = await call(
+      '/api/v1/issues',
+      { team_id: f.init.team_id, title: 'REST notification' },
       authHeaders,
     );
-    assert.equal(graph.data.issueCreate.success, true);
+    assert(created.id);
     await Promise.all(deferred);
     assert.equal(sent.length, 1);
     const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -318,7 +315,7 @@ test('synthetic: real GraphQL and OAuth MCP mutations wake after commit; integra
       role: 'owner',
       scopes: ['read', 'write', 'admin'],
     };
-    for (const flag of [{ integration: true }, { syncOrigin: 'linear' }])
+    for (const flag of [{ integration: true }])
       await f.db.transaction((tx) =>
         createIssue(tx, { ...actor, ...flag }, { team_id: f.init.team_id, title: 'Echo' }),
       );
@@ -413,7 +410,7 @@ test('synthetic: unrelated successful or failed HTTP routes never republish an e
         send: async (_topic, value) => sent.push(value),
       },
     );
-    for (const path of ['/graphql', '/api/mcp', '/api/v1/issues'])
+    for (const path of ['/api/mcp', '/api/v1/issues'])
       await wrapped.fetch(new Request('https://example.test' + path, { method: 'POST' }));
     await Promise.all(deferred);
     assert.equal(deferred.length, 0);
@@ -424,7 +421,7 @@ test('synthetic: unrelated successful or failed HTTP routes never republish an e
       { fetch: async () => new Response('', { status: 409 }) },
       { db: f.db, env: f.env, defer: (work) => deferred.push(work) },
     );
-    await failed.fetch(new Request('https://example.test/graphql', { method: 'POST' }));
+    await failed.fetch(new Request('https://example.test/api/mcp', { method: 'POST' }));
     assert.equal(deferred.length, 0);
     assert.equal(
       (await f.request('GET', '/api/internal/slack-notifications', undefined, { anonymous: true }))

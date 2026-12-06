@@ -1,5 +1,5 @@
 {
-  "$description": "tickets-app design tokens. DTCG 2025.10 format subset; original Linear-inspired palette.",
+  "$description": "tickets-app design tokens. DTCG 2025.10 format subset; original palette.",
   "palette": {
     "dark": {
       "canvas": {
@@ -745,7 +745,7 @@
     }
   },
   "document": {
-    "$description": "Document geometry measured against the public Linear desktop issue at 1440\u00d71000; visual regions remain in native coordinates.",
+    "$description": "Document geometry measured at 1440\u00d71000; visual regions remain in native coordinates.",
     "mainTop": {
       "$type": "dimension",
       "$value": {

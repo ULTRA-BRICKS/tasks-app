@@ -5,7 +5,7 @@ test('server Markdown parsing does not load virtual filesystem aliases missing f
   const build = await Bun.build({
     entrypoints: [
       fileURLToPath(
-        new URL('../../packages/server/modules/linear-import/source-contract.mjs', import.meta.url),
+        new URL('../../packages/server/modules/attachments/image-placement.mjs', import.meta.url),
       ),
     ],
     target: 'bun',

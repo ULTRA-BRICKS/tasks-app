@@ -8,10 +8,6 @@ test('readiness separates a live function from an initialized private workspace'
     const ready = await f.request('GET', '/api/ready', undefined, { anonymous: true });
     expect(ready.status).toBe(200);
     expect(ready.data).toEqual({ status: 'ready' });
-    const a = await f.request('POST', '/graphql', { query: '{ viewer { id name } }' });
-    const b = await f.request('POST', '/api/graphql', { query: '{ viewer { id name } }' });
-    expect(b.status).toBe(a.status);
-    expect(b.data).toEqual(a.data);
   } finally {
     await f.close();
   }

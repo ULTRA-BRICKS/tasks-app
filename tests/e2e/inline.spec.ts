@@ -57,6 +57,16 @@ test('keyboard list navigation, opening and return do not capture editor input',
   await page.keyboard.press('g');
   await page.keyboard.press('p');
   await expect(page).toHaveURL(/\/projects$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/tasks$/);
+  // A chord typed on /tasks must not survive a round trip through another route back to /tasks.
+  await page.keyboard.press('g');
+  await page.goBack();
+  await expect(page).not.toHaveURL(/\/tasks$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await page.keyboard.press('c');
+  await expect(page).toHaveURL(/\/tasks\/new$/);
 });
 test('estimate and dates chosen during inline creation persist on the server', async ({ page }) => {
   await login(page);

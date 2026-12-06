@@ -6,7 +6,7 @@ import { chromium, webkit } from '@playwright/test';
 const root = resolve('dist');
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
-  if (path.startsWith('/api/') || path === '/graphql') {
+  if (path.startsWith('/api/')) {
     response.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     response.end(
       JSON.stringify({

@@ -8,8 +8,8 @@ const source = (id: string, name: string, email: string | null, provider: string
   provider,
   source_id: id,
 });
-/** Synthetic identities around the demo members: an email-matched Linear alias and a bound Slack
- * profile for Jamie, two Linear profiles sharing Sam's email, and a Linear OAuth app.
+/** Synthetic identities around the demo members: an email-matched Imported alias and a bound Slack
+ * profile for Jamie, two imported profiles sharing Sam's email, and an imported OAuth app.
  * `samName` renames Sam's member record in the catalog only. */
 export async function identityFixture(page: Page, { samName }: { samName?: string } = {}) {
   await page.route('**/api/v1/catalog', async (route) => {

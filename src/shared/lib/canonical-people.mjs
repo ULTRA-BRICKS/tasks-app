@@ -14,9 +14,10 @@
 /** Trim and lower-case only: dots and `+tags` can be different mailboxes.
  * @param {string|null|undefined} email @returns {string|null} */
 export const normalizeEmail = (email) => email?.trim().toLowerCase() || null;
-/** Linear gives OAuth applications (for example Codex, Cursor) and its own system user
- * addresses on these reserved domains; no human mailbox lives there. */
-const LINEAR_APP_EMAIL = /@(?:oauthapp\.linear\.app|linear\.linear\.app)$/;
+/** The previous tracker gave OAuth applications (for example Codex, Cursor) and its own system user
+ * addresses on these reserved domains; no human mailbox lives there. Imported profiles keep the stored
+ * provider key `linear`. */
+const RETIRED_TRACKER_APP_EMAIL = /@(?:oauthapp\.linear\.app|linear\.linear\.app)$/;
 /** A provider-supplied flag, or an address that only provider automation can have.
  * Tasks members are accounts and always count as humans.
  * @param {Profile} profile @returns {boolean} */
@@ -24,7 +25,8 @@ export function isBotProfile(profile) {
   if (profile.provider === 'tasks') return false;
   if (profile.bot === true) return true;
   return (
-    profile.provider === 'linear' && LINEAR_APP_EMAIL.test(normalizeEmail(profile.email) ?? '')
+    profile.provider === 'linear' &&
+    RETIRED_TRACKER_APP_EMAIL.test(normalizeEmail(profile.email) ?? '')
   );
 }
 /** @param {Profile[]} members @param {Profile[]} sources @param {Binding[]} bindings

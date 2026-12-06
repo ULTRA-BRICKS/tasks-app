@@ -42,7 +42,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - run: bun run tokens:check && bun run api:check && bun run graphql:check
+      - run: bun run tokens:check && bun run api:check
       - run: bun run check
       - run: bun run typecheck:tsc
       - run: bun run check:secrets

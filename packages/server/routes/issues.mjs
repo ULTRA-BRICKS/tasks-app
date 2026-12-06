@@ -1,6 +1,5 @@
-import { resolveLinearTaskReference } from '../modules/tickets/source-reference.mjs';
 import { json, body } from '../http.mjs';
-import { resolvePreCanonicalCode } from '../modules/linear-numbering/history.mjs';
+import { resolvePreCanonicalCode } from '../modules/tickets/code-history.mjs';
 import { createIdempotently } from '../core/idempotency.mjs';
 import { assert, missing, conflict, requirePermission } from '../core/errors.mjs';
 import { now } from '../core/crypto.mjs';
@@ -51,12 +50,6 @@ async function bulkUpdateIssues({ request, run, origin }) {
   const input = await body(request, schemas.IssueBulk);
   return json(
     await run(false, (tx, a) => tickets.bulkUpdate(tx, a, input.updates, { imageOrigin: origin })),
-  );
-}
-async function linearTaskReference({ path, run }) {
-  const [, , , , , organizationId, sourceId] = path.split('/');
-  return json(
-    await run(true, (tx, actor) => resolveLinearTaskReference(tx, actor, organizationId, sourceId)),
   );
 }
 async function preCanonicalIssue({ path, run }) {
@@ -164,11 +157,6 @@ export const issuesRoutes = [
   { method: 'GET', path: '/api/v1/issues', handle: listIssues },
   { method: 'POST', path: '/api/v1/issues', handle: createIssue },
   { method: 'PATCH', path: '/api/v1/issues/bulk', handle: bulkUpdateIssues },
-  {
-    method: 'GET',
-    pattern: /^\/api\/v1\/task-references\/linear\/[^/]+\/[^/]+$/,
-    handle: linearTaskReference,
-  },
   {
     method: 'GET',
     pattern: /^\/api\/v1\/issues\/pre-canonical\/[^/]+$/,

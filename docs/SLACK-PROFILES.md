@@ -15,18 +15,18 @@ The operator chose variant B on 29 September 2026 (evidence outside Git: `~/xp/.
 The Slack module configuration (`PATCH /api/v1/integrations/slack`, administrators only) has two maps, both keyed by Slack user ID:
 
 - `user_map` → a Tasks member ID. This is unchanged: the member can also create tasks from Slack commands.
-- `source_person_map` → an imported (non-Slack) source person ID, for example a Linear author without a Tasks account. This gives about ten Linear-only people their Slack photo. A mapping to an imported person grants nothing: Slack commands from that Slack user are still refused with `USER_NOT_MAPPED`, because no member stands behind them.
+- `source_person_map` → an imported (non-Slack) source person ID, for example an imported author without a Tasks account. This gives about ten imported-only people their Slack photo. A mapping to an imported person grants nothing: Slack commands from that Slack user are still refused with `USER_NOT_MAPPED`, because no member stands behind them.
 
 Saving refuses, with 422:
 
-| Case                                                                          | Code                    |
-| ----------------------------------------------------------------------------- | ----------------------- |
-| `user_map` value that is not a member of this workspace (existing check)      | `INVALID_MEMBER`        |
-| `source_person_map` value that does not exist or belongs to another workspace | `INVALID_SOURCE_PERSON` |
-| `source_person_map` value that is itself a Slack profile                      | `INVALID_SOURCE_PERSON` |
-| `source_person_map` value that is a bot (provider flag or Linear app address) | `BOT_MAPPING`           |
-| One Slack user ID in both maps                                                | `AMBIGUOUS_MAPPING`     |
-| Two Slack user IDs mapped to one imported person                              | `AMBIGUOUS_MAPPING`     |
+| Case                                                                            | Code                    |
+| ------------------------------------------------------------------------------- | ----------------------- |
+| `user_map` value that is not a member of this workspace (existing check)        | `INVALID_MEMBER`        |
+| `source_person_map` value that does not exist or belongs to another workspace   | `INVALID_SOURCE_PERSON` |
+| `source_person_map` value that is itself a Slack profile                        | `INVALID_SOURCE_PERSON` |
+| `source_person_map` value that is a bot (provider flag or imported app address) | `BOT_MAPPING`           |
+| One Slack user ID in both maps                                                  | `AMBIGUOUS_MAPPING`     |
+| Two Slack user IDs mapped to one imported person                                | `AMBIGUOUS_MAPPING`     |
 
 Two Slack user IDs may still map to one member, as before, so both Slack accounts can run commands. When both Slack profiles exist, the projection binds neither of them to the member and reports `conflicting_binding`: the member is marked for review and each Slack profile stays its own entry, because one person cannot show two Slack names and photos.
 
@@ -53,7 +53,7 @@ The response and the Settings summary report `mapped`, `created`, `updated`, `un
 
 ### Stored flags and audit trail — no migration
 
-`source_people` already has every profile column (`name`, `avatar_url`, `provider`, `source_id`). It has no column for the bot or deactivated flags. They are kept, with the audit trail, in a private settings row `module_settings(module='slack-profiles')`, following the `linear-numbering` precedent. That row is not a module: it is not listed, cannot be toggled, and administrators cannot overwrite it through the Slack configuration endpoint. It contains:
+`source_people` already has every profile column (`name`, `avatar_url`, `provider`, `source_id`). It has no column for the bot or deactivated flags. They are kept, with the audit trail, in a private settings row `module_settings(module='slack-profiles')`, following the precedent of the retired numbering settings row. That row is not a module: it is not listed, cannot be toggled, and administrators cannot overwrite it through the Slack configuration endpoint. It contains:
 
 - `profiles`: `{ "<team>:<user>": { "bot": true, "deactivated": true } }`, only the flags that are set.
 - `runs`: the last 20 sync attempts, newest first: `{ at, actor_id, outcome, counts? }`. `outcome` is `ok` or the error code. Failed Slack reads are recorded too, in their own transaction. A request refused during a pause never called Slack, so it is not recorded.

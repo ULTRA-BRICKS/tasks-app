@@ -239,7 +239,7 @@ export const ImportedHistory: Story = {
     activity: newestFirst(
       event(0, {
         action: 'linear_imported_change',
-        actor_source_id: 'story-linear-sam',
+        actor_source_id: 'story-imported-sam',
         actor_name: 'Sam Lee',
         changes: [
           { kind: 'text', field: 'description', label: 'Description', from: null, to: null },
@@ -247,7 +247,7 @@ export const ImportedHistory: Story = {
       }),
       event(30, {
         action: 'linear_imported_change',
-        actor_source_id: 'story-linear-sam',
+        actor_source_id: 'story-imported-sam',
         actor_name: 'Sam Lee',
         summary: 'archived the task',
         changes: [status],
@@ -257,7 +257,7 @@ export const ImportedHistory: Story = {
   play: async ({ canvasElement }) => {
     const entries = within(canvasElement).getAllByTestId('activity-entry');
     await expect(lineTexts(entries[0])).toEqual([
-      'Sam Lee edited the description (Linear history does not include the text)',
+      'Sam Lee edited the description (imported history does not include the text)',
     ]);
     await expect(lineTexts(entries[1])).toEqual([
       'Sam Lee archived the task',

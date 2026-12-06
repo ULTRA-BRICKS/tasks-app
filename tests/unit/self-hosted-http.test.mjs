@@ -75,13 +75,13 @@ test('self-hosted configuration requires an explicit writer, durable DB, HTTPS o
     AUTH_SECRET: 'fixture-only-'.repeat(4),
     TASKS_DEPLOYMENT_ID: 'k3s-fixture-1',
   };
-  expect(productionEnvironment(valid).LINEAR_QUEUE_DRIVER).toBe('postgres');
+  expect(productionEnvironment(valid).TASKS_QUEUE_DRIVER).toBe('postgres');
   expect(productionEnvironment(valid).NODE_ENV).toBe('production');
   for (const key of ['APP_URL', 'DATABASE_URL', 'AUTH_SECRET', 'TASKS_DEPLOYMENT_ID'])
     expect(() => productionEnvironment({ ...valid, [key]: undefined })).toThrow();
   expect(() => productionEnvironment({ ...valid, APP_URL: 'http://tasks.example.test' })).toThrow();
   expect(() => productionEnvironment({ ...valid, VERCEL_DEPLOYMENT_ID: 'different' })).toThrow();
-  expect(() => productionEnvironment({ ...valid, LINEAR_QUEUE_DRIVER: 'vercel' })).toThrow();
+  expect(() => productionEnvironment({ ...valid, TASKS_QUEUE_DRIVER: 'vercel' })).toThrow();
   const files = await staticFixture();
   try {
     const { createPublicApp } = await import('../../packages/server/public-app.mjs');

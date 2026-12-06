@@ -1,8 +1,8 @@
 import { test, expect } from 'bun:test';
-import { numberingSetup, renumber } from './linear-numbering-fixture.mjs';
+import { numberingSetup, renumber } from './code-history-fixture.mjs';
 const history = (f, code, options) =>
   f.request('GET', '/api/v1/issues/pre-canonical/' + code, undefined, options);
-/** Source fixture order: records[0] is Child (SRC-8), records[1] is Parent (SRC-7). */
+/** Fixture order: records[0] is Child (SRC-8), records[1] is Parent (SRC-7). */
 const swapped = (input) => ({
   ...input,
   records: input.records.map((record, index) => ({

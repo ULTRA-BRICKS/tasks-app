@@ -5,21 +5,17 @@ import { waitUntil } from '@vercel/functions';
 import { createDatabase } from '../packages/db/index.mjs';
 import { applicationOrigin } from '../packages/config/development.mjs';
 import { createApp } from '../packages/server/app.mjs';
-import { withLinear } from '../packages/linear/handler.mjs';
 // This assembly is shared by the deployed initializer and isolated HTTP acceptance tests.
 export function createApplication({ db, env, ...options }) {
   db = trackSlackTransactions(db);
-  return withSlackWake(
-    withMcp(withLinear(createApp({ db, env, ...options }), { db, env }), { db, env }),
-    {
-      db,
-      env,
-      defer: options.defer,
-      send: options.slackQueueSend,
-      clock: options.slackDeliveryClock,
-      logger: options.logger,
-    },
-  );
+  return withSlackWake(withMcp(createApp({ db, env, ...options }), { db, env }), {
+    db,
+    env,
+    defer: options.defer,
+    send: options.slackQueueSend,
+    clock: options.slackDeliveryClock,
+    logger: options.logger,
+  });
 }
 async function initialize(environment) {
   const env = { ...environment, NODE_ENV: 'production' };

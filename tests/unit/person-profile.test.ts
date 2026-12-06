@@ -10,7 +10,7 @@ const catalog = () =>
     ],
     source_people: [
       {
-        id: 'linear-jamie',
+        id: 'imported-jamie',
         name: 'Jamie C.',
         email: 'jamie@example.test',
         provider: 'linear',
@@ -26,7 +26,7 @@ const catalog = () =>
         avatar_url: 'https://avatars.example.test/jamie.png',
       },
       {
-        id: 'linear-riley',
+        id: 'imported-riley',
         name: 'Riley Imported',
         email: null,
         provider: 'linear',
@@ -42,9 +42,9 @@ const catalog = () =>
         avatar_url: null,
         bot: true,
       },
-      // Two Linear users sharing Sam's address: kept apart and marked for review (UB-29).
+      // Two imported profiles sharing Sam's address: kept apart and marked for review (UB-29).
       {
-        id: 'linear-sam-a',
+        id: 'imported-sam-a',
         name: 'Sam A',
         email: 'sam@example.test',
         provider: 'linear',
@@ -52,7 +52,7 @@ const catalog = () =>
         avatar_url: null,
       },
       {
-        id: 'linear-sam-b',
+        id: 'imported-sam-b',
         name: 'Sam B',
         email: 'sam@example.test',
         provider: 'linear',
@@ -70,42 +70,42 @@ test('every alias of a person opens the same canonical profile with linked accou
     avatar_url: 'https://avatars.example.test/jamie.png',
     email: 'jamie@example.test',
     membership: 'Admin',
-    accounts: ['Tasks', 'Linear', 'Slack'],
+    accounts: ['Tasks', 'Imported', 'Slack'],
     bot: false,
     needs_review: false,
     is_viewer: false,
     tasks_href: '/tasks?assignee_id=jamie',
   };
-  for (const id of ['jamie', 'linear-jamie', 'slack-jamie'])
+  for (const id of ['jamie', 'imported-jamie', 'slack-jamie'])
     expect(personProfile(c, id, member)).toEqual(expected);
 });
 
 test('imported people without an account and bots say so instead of claiming a workspace role', () => {
   const c = catalog();
-  expect(personProfile(c, 'linear-riley', member)).toMatchObject({
-    id: 'linear-riley',
+  expect(personProfile(c, 'imported-riley', member)).toMatchObject({
+    id: 'imported-riley',
     membership: 'No Tasks account',
-    accounts: ['Linear'],
+    accounts: ['Imported'],
     email: null,
     bot: false,
-    tasks_href: '/tasks?assignee_id=linear-riley',
+    tasks_href: '/tasks?assignee_id=imported-riley',
   });
   expect(personProfile(c, 'codex', member)).toMatchObject({
     id: 'codex',
     membership: 'Bot',
-    accounts: ['Linear'],
+    accounts: ['Imported'],
     bot: true,
   });
 });
 
 test('conflict-separated profiles carry the needs-review marker and stay distinct', () => {
   const c = catalog();
-  const a = personProfile(c, 'linear-sam-a', member),
-    b = personProfile(c, 'linear-sam-b', member);
+  const a = personProfile(c, 'imported-sam-a', member),
+    b = personProfile(c, 'imported-sam-b', member);
   expect(a?.needs_review).toBe(true);
   expect(b?.needs_review).toBe(true);
   expect(a?.id).not.toBe(b?.id);
-  expect(a?.tasks_href).toBe('/tasks?assignee_id=linear-sam-a');
+  expect(a?.tasks_href).toBe('/tasks?assignee_id=imported-sam-a');
 });
 
 test('email is withheld until the signed-in actor is known, and shown to every role the catalog serves', () => {

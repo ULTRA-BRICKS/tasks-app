@@ -36,7 +36,7 @@ export default defineConfig({
     host: '127.0.0.1',
     port: config.webPort,
     strictPort: true,
-    proxy: { '/api': proxy, '/graphql': proxy },
+    proxy: { '/api': proxy },
   },
   build: { sourcemap: true, target: 'es2022' },
 });

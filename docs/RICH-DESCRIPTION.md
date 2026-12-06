@@ -4,14 +4,14 @@ User requirement (UB-75, 29 September 2026): the production task 53e322fa-26b4-4
 
 ## Root cause
 
-`RichDescription` switched the whole description to a source textarea whenever a regular expression found `<!--`, anything shaped like an HTML tag, a footnote or a reference definition. The regex also matched Linear-style link destinations such as `[label](<https://…>)`, so UB-35 fell back because of one ordinary link. On the 1,791 production descriptions read on 29 September, 656 (39%) fell back: 537 because of `](<…>)` links, 176 because of text such as `<CODE>` or `<Routes>`, 13 because of comments and 2 because of footnotes.
+`RichDescription` switched the whole description to a source textarea whenever a regular expression found `<!--`, anything shaped like an HTML tag, a footnote or a reference definition. The regex also matched angle-bracketed link destinations such as `[label](<https://…>)`, so UB-35 fell back because of one ordinary link. On the 1,791 production descriptions read on 29 September, 656 (39%) fell back: 537 because of `](<…>)` links, 176 because of text such as `<CODE>` or `<Routes>`, 13 because of comments and 2 because of footnotes.
 
 ## Design
 
 Storage stays Markdown. The editor stays Tiptap 3.30.3 with the same extensions; the change is how a Markdown string becomes a document and back.
 
-1. **Block segmentation.** `micromark` with GFM (the parser the server already uses for Linear source comparison) splits the stored Markdown into top-level blocks. Each block keeps its exact source bytes and the exact whitespace that follows it.
-2. **Per-block verification.** Each block is parsed by Tiptap and serialized again. The block is rich-editable only when the reserialized Markdown has the same CommonMark/GFM syntax tree as the original (positions and list looseness ignored, exactly as the server's `markdownEquivalent` does), and the Tiptap document passes the schema check.
+1. **Block segmentation.** `micromark` with GFM (the same micromark parser used elsewhere in the client) splits the stored Markdown into top-level blocks. Each block keeps its exact source bytes and the exact whitespace that follows it.
+2. **Per-block verification.** Each block is parsed by Tiptap and serialized again. The block is rich-editable only when the reserialized Markdown has the same CommonMark/GFM syntax tree as the original (positions and list looseness ignored), and the Tiptap document passes the schema check.
 3. **Read-only elements instead of source mode.** An element the editor cannot represent is kept as an atom that renders its original Markdown as text and serializes it byte-for-byte:
    - inline: raw HTML text (`<CODE>`, `<Routes>`, `<!-- … -->`, `<issue id="…" />`), footnote references and reference-style links/images keep the surrounding paragraph, list item or table editable;
    - block: HTML blocks, reference and footnote definitions, and any block whose Tiptap round trip changes meaning (for example a link whose text is inline code, which Tiptap's schema cannot hold).
@@ -19,7 +19,7 @@ Storage stays Markdown. The editor stays Tiptap 3.30.3 with the same extensions;
 4. **Byte-preserving save.** On every edit the current top-level nodes are matched to the original blocks (longest common subsequence over their serialized Markdown). An original block that is still present unchanged is written with its original bytes and original following whitespace; only edited, added or moved blocks use Tiptap's serializer. Opening a description and leaving it unchanged never writes anything; editing one paragraph leaves every other block byte-identical.
 5. **Task lists.** GFM task items render as labelled checkboxes. Toggling one saves immediately (the same commit path as blur), so the change survives a reload without another click.
 
-Two small schema adjustments make Linear-imported bodies round-trip: images are inline nodes inside paragraphs (a Markdown image is inline; the previous block image merged "caption:\n\n![image](…)" list items into one paragraph), and a paragraph whose text starts with `#` is written as `\#` so it cannot turn into a heading. Images still render as a link with the alt text; external images are not loaded.
+Two small schema adjustments make imported bodies round-trip: images are inline nodes inside paragraphs (a Markdown image is inline; the previous block image merged "caption:\n\n![image](…)" list items into one paragraph), and a paragraph whose text starts with `#` is written as `\#` so it cannot turn into a heading. Images still render as a link with the alt text; external images are not loaded.
 
 ## Supported constructs
 
@@ -31,16 +31,16 @@ Measured on the same production snapshot (1,673 non-empty descriptions, includin
 
 ## Acceptance → tests
 
-| Acceptance                                                                                  | Test                                                                           |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| UB-35-shaped and Linear-shaped bodies load as rich blocks; unchanged save is byte-identical | `tests/unit/description-markdown.test.ts`                                      |
-| Editing one block leaves every other block byte-identical; checkbox toggle changes one line | `tests/unit/description-markdown.test.ts`                                      |
-| Unsupported constructs become read-only atoms that keep their exact bytes                   | `tests/unit/description-markdown.test.ts`                                      |
-| Task page shows headings and checkboxes, no textarea, no notice                             | `tests/e2e/inline.spec.ts` "structured descriptions open in the rich editor …" |
-| Toggling a checkbox persists after reload; editing a heading saves                          | `tests/e2e/inline.spec.ts`                                                     |
-| Title-only edits, Escape and the command menu keep extended Markdown unchanged              | existing `tests/e2e/inline.spec.ts` cases, now asserting the rich surface      |
-| Storybook: rich surface, read-only elements, Escape, checkbox toggle commits                | `src/shared/ui/document/document.stories.tsx` `StructuredMarkdown`             |
-| A 120,000-character body with a comment opens rich, stays editable, survives a reload       | `tests/e2e/knowledge-performance.spec.ts`                                      |
+| Acceptance                                                                                    | Test                                                                           |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| UB-35-shaped and imported-shaped bodies load as rich blocks; unchanged save is byte-identical | `tests/unit/description-markdown.test.ts`                                      |
+| Editing one block leaves every other block byte-identical; checkbox toggle changes one line   | `tests/unit/description-markdown.test.ts`                                      |
+| Unsupported constructs become read-only atoms that keep their exact bytes                     | `tests/unit/description-markdown.test.ts`                                      |
+| Task page shows headings and checkboxes, no textarea, no notice                               | `tests/e2e/inline.spec.ts` "structured descriptions open in the rich editor …" |
+| Toggling a checkbox persists after reload; editing a heading saves                            | `tests/e2e/inline.spec.ts`                                                     |
+| Title-only edits, Escape and the command menu keep extended Markdown unchanged                | existing `tests/e2e/inline.spec.ts` cases, now asserting the rich surface      |
+| Storybook: rich surface, read-only elements, Escape, checkbox toggle commits                  | `src/shared/ui/document/document.stories.tsx` `StructuredMarkdown`             |
+| A 120,000-character body with a comment opens rich, stays editable, survives a reload         | `tests/e2e/knowledge-performance.spec.ts`                                      |
 
 Visual proof: desktop 1440×900 Chromium and phone 390×844 WebKit and Chromium, at rest and while editing, stored with the UB-75 evidence outside Git.
 

@@ -8,7 +8,6 @@ test('Vercel catch-all routing must not synthesize named API query parameters', 
   // The application dispatches by original pathname and needs no captured parameter.
   expect(config.rewrites).toEqual([
     { source: '/.well-known/(.*)', destination: '/api/index' },
-    { source: '/graphql', destination: '/api/index' },
     { source: '/api', destination: '/api/index' },
     { source: '/api/(.*)', destination: '/api/index' },
     { source: '/(.*)', destination: '/index.html' },
@@ -25,10 +24,8 @@ test('API catch-all precedes SPA routing without claiming similarly named pages'
     '/api/v1/issues/TKT-1',
     '/api/v1/attachments/file/content',
     '/api/ready',
-    '/api/graphql',
   ])
     expect(route(path)?.destination).toBe('/api/index');
-  expect(route('/graphql')?.destination).toBe('/api/index');
   for (const path of ['/issues/new', '/api-docs', '/projects/project'])
     expect(route(path)?.destination).toBe('/index.html');
 });
