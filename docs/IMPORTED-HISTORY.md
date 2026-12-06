@@ -6,7 +6,7 @@ The issue detail API now supplies `summary` and `details`. Imported state, assig
 
 Reference labels are resolved from the immutable records of the matching import in the same workspace, not today's renamed entities. Lookup uses the already-loaded source link, validates the deterministic issue ID and queries collection-keyed indexes. It is bounded to 2,000 distinct references with one query per collection, without reverse source-map scans. Missing source entities receive a readable unavailable-value label rather than an internal UUID. Unknown events receive a neutral description instead of exposing an action code or guessing their meaning.
 
-The abbreviated relationship operation codes of the previous tracker are not interpreted speculatively. The message lists the affected issue identifiers. An event with no source actor is attributed to Automation, not the account that performed the import and not an unverified claim about automation.
+The abbreviated relationship operation codes of the previous tracker are not interpreted speculatively. The message lists the affected issue identifiers. Events without a source actor show **Unknown actor**. Recorded source identities remain unchanged.
 
 The browser renders the API's text as ordinary React text, preserving escaping and avoiding raw JSON/HTML. Multi-change events wrap on narrow screens. A fallback for an older API response never exposes the internal action code.
 

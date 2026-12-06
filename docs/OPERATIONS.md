@@ -22,7 +22,9 @@ An older deployment is not a replacement database or an authentication fallback.
    Heavy suites, coverage, browser suites and adversarial or mutation testing run only
    in established CI or RunPod. A build or an interrupted job is not an acceptance receipt.
 3. Change the Tasks source pin through the normal reviewed glide-infra release. Keep the
-   worker enablement as declared there. Deploy with `glide deploy`.
+   general worker stopped during tracker retirement and preserve the declared dedicated
+   Slack consumer. Review the remaining integration and account-mail backlog before
+   explicitly enabling the general worker. Deploy with `glide deploy`.
 4. Read `/api/health` and `/api/ready` at the canonical origin, verify the deployed source
    identity and generated assets, and perform the authenticated behavior checks for the
    changed feature. Anonymous `/api/v1/me` must remain unauthorized.
@@ -39,6 +41,14 @@ general worker disabled when deploying the dedicated Slack notification worker. 
 
 `TASKS_QUEUE_DRIVER=postgres` keeps Slack continuation dispatch in PostgreSQL instead of
 publishing Vercel queue messages. The production runtime sets it by default.
+
+The production worker refuses the retired `TASKS_WORKER_SCOPE` setting before opening the
+database or processing jobs. Remove it only after reviewing the remaining queues and
+explicitly choosing to activate the general worker.
+
+This release removes the retired tracker's API, synchronization and source lookup links,
+as required by [UB-238](https://tasks.glide.vc/issues/bef004d7-e01b-40e5-bced-239a52cfe47b).
+Existing imported issues and history remain readable at their current Tasks URLs.
 
 ## Origin-bound access and drafts
 

@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test';
 import { fixture } from './helpers.mjs';
 
-test('GraphQL unlink records the same target snapshot and direction as REST', async () => {
+test('REST unlink retains the target snapshot and relationship direction', async () => {
   const f = await fixture();
   try {
     const source = (await f.create({ title: 'Blocking task' })).data;
@@ -12,12 +12,8 @@ test('GraphQL unlink records the same target snapshot and direction as REST', as
         type: 'blocks',
       })
     ).data;
-    const result = await f.request('POST', '/graphql', {
-      query: 'mutation($id:String!){issueRelationDelete(id:$id){success}}',
-      variables: { id: relation.id },
-    });
-    expect(result.data.errors).toBeUndefined();
-    expect(result.data.data.issueRelationDelete.success).toBe(true);
+    const result = await f.request('DELETE', '/api/v1/relations/' + relation.id);
+    expect(result.status).toBe(200);
     const detail = (await f.request('GET', '/api/v1/issues/' + source.id)).data;
     const removed = detail.activity.find((event) => event.action === 'unlinked');
     expect(removed.operation).toBe('unlinked:blocks');

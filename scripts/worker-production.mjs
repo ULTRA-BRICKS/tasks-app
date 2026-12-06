@@ -5,6 +5,11 @@ import { runWorker } from '../packages/server/modules/integrations/service.mjs';
 import { deliverAccountEmails } from '../packages/server/modules/email/service.mjs';
 import { inspectReadiness } from '../packages/server/readiness.mjs';
 
+if (process.env.TASKS_WORKER_SCOPE !== undefined)
+  throw new Error(
+    'TASKS_WORKER_SCOPE is retired; stop the worker and review pending integration jobs and account email before removing it',
+  );
+
 const env = productionEnvironment(process.env);
 const db = await createDatabase({ url: env.DATABASE_URL, production: true });
 const abort = new AbortController();

@@ -40,7 +40,7 @@ test('already-imported activity resolves original values without rewriting audit
     expect(description.changes).toEqual([
       { kind: 'text', field: 'description', label: 'Description', from: null, to: null },
     ]);
-    expect(description.actor_name).toBe('Automation');
+    expect(description.actor_name).toBe('Unknown actor');
     const combined = events.find((a) => a.data.toPriority === 1);
     expect(pair(combined, 'priority')).toBe('No priority → Urgent');
     expect(pair(combined, 'assignee')).toBe('Unassigned → Source author');

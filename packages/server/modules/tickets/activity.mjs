@@ -443,7 +443,7 @@ export async function presentActivity(tx, workspace, issueId, rows, links = []) 
       ? {
           ...row,
           ...describeImportedChange(row.data, resolve, person),
-          actor_name: row.actor_source_id ? row.actor_name : 'Automation',
+          actor_name: row.actor_source_id ? row.actor_name : 'Unknown actor',
         }
       : {
           ...row,

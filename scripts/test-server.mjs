@@ -6,6 +6,8 @@ import { createDatabase, migrate } from '../packages/db/index.mjs';
 import { seedDemo } from '../packages/server/demo.mjs';
 import { createApp } from '../packages/server/app.mjs';
 import { nodeHandler } from '../packages/server/node-adapter.mjs';
+import { createStorage } from '../packages/server/modules/attachments/service.mjs';
+import { seedImportedGallery } from '../tests/e2e/imported-gallery-fixture.mjs';
 const db = await createDatabase({ sqlitePath: ':memory:' });
 await migrate(db);
 await seedDemo(db);
@@ -24,18 +26,14 @@ await db.transaction(async (tx) => {
   for (const table of ['issues', 'comments', 'projects'])
     await tx.exec(`UPDATE ${table} SET updated_at=?`, ['2026-09-10T10:00:00.000Z']);
 });
-const server = createServer(
-  nodeHandler(
-    createApp({
-      db,
-      env: {
-        NODE_ENV: 'test',
-        APP_URL: dev.appUrl,
-        AUTH_SECRET: 'synthetic-e2e-secret-not-used-in-production',
-      },
-    }),
-  ),
-);
+const env = {
+  NODE_ENV: 'test',
+  APP_URL: dev.appUrl,
+  AUTH_SECRET: 'synthetic-e2e-secret-not-used-in-production',
+};
+const storage = createStorage(env);
+await seedImportedGallery(db, storage);
+const server = createServer(nodeHandler(createApp({ db, env, storage })));
 await new Promise((resolve) => server.listen(dev.apiPort, dev.apiHost, resolve));
 const vite = spawn(process.execPath, ['run', 'dev:web'], {
   stdio: 'inherit',
