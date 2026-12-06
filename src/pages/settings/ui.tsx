@@ -431,7 +431,7 @@ export function SettingsPage() {
           )}
           {tab === 'integrations' && admin && (
             <>
-              <h2>Connected work, fewer loose ends.</h2>
+              <h2>Service connections</h2>
               <p className="settings-description">
                 Credentials stay in deployment environment variables. A green connection requires
                 actual configured secrets, not just an enabled module.
