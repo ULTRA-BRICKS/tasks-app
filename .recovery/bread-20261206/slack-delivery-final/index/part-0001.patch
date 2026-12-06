@@ -1,0 +1,1936 @@
+diff --git a/.env.example b/.env.example
+index 7fe0e0eba79af89fe91402581f533a433f6c01aa..f851ab991a89cd0cbe6b0f672f402baa28d9927d 100644
+--- a/.env.example
++++ b/.env.example
+@@ -28,6 +28,11 @@ WORKSPACE_STORAGE_BYTES=524288000
+ # Integration credentials belong to ONE explicitly configured workspace.
+ INTEGRATIONS_WORKSPACE_ID=
+ GITHUB_REPOSITORY=
++# Comma-separated owner/repo names whose webhooks are accepted; defaults to GITHUB_REPOSITORY.
++# GITHUB_REPOSITORIES=
++# integration preserves the normal issue import/export workflow.
++# notifications queues only Slack issue activity; use with the dedicated Slack worker.
++GITHUB_DELIVERY_MODE=integration
+ GITHUB_WEBHOOK_SECRET=
+ GITHUB_TOKEN=
+ SLACK_TEAM_ID=
+diff --git a/AGENTS.md b/AGENTS.md
+index fb36d49c7cf968c900416e725116b6d3b457cd03..127f91afa0c7e45cad86e77abe8cbc75afd64e15 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -23,7 +23,7 @@ Use React, shadcn-style owned components on Base UI, and Feature-Sliced Design:
+ 
+ ## Security and operations
+ 
+-Use parameterized SQL, workspace-scoped lookups, server-side access controls, expiring hashed API tokens and sessions, signature-verified webhooks, transactional inbox/outbox, and private object storage. Never seed demo credentials into production. Production database migrations are explicit and tested separately. Report deployment and integration configuration blockers precisely; never describe a configuration file as a completed deployment.
++Use parameterized SQL, workspace-scoped lookups, server-side access controls, hashed API tokens (finite by default; valid until revoked only when explicitly requested or after a CLI confirms it saved the credential) and expiring sessions, signature-verified webhooks, transactional inbox/outbox, and private object storage. Never seed demo credentials into production. Production database migrations are explicit and tested separately. Report deployment and integration configuration blockers precisely; never describe a configuration file as a completed deployment.
+ 
+ Agent skills and generated design context belong under `.agents/`, not a separate `agents/` directory.
+ 
+diff --git a/README.md b/README.md
+index f6070eac5077c66c21d91079cfc994987bfdb6dc..69be782513ada9a61c8769279b90f6ef5a402aa5 100644
+--- a/README.md
++++ b/README.md
+@@ -58,7 +58,7 @@ Explicit local demo credentials: `demo@example.test` / `local-demo-password`. Re
+ 
+ | Module                | Implemented behavior                                                                                                                                                                |
+ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+-| Identity              | Workspaces, teams, owner/admin/member/viewer roles, password sessions, scoped expiring tokens, invitations and exact-domain invitation policy.                                      |
++| Identity              | Workspaces, teams, owner/admin/member/viewer roles, password sessions, scoped tokens (finite unless explicitly until-revoked), invitations and exact-domain invitation policy.      |
+ | Tickets               | Identifiers, statuses, labels, assignees, priorities, Markdown, dates, estimates, comments, activity, epics/subissues, blocking/related/duplicate links, archive and soft deletion. |
+ | Planning              | Projects, leads, health/status, dates, milestones, team cycles and versioned edits. Projects/cycles use shared inline document pages.                                               |
+ | Views                 | Search, URL filters, list/board modes, ordering, bulk updates and saved views.                                                                                                      |
+@@ -116,9 +116,11 @@ bun packages/cli/tickets.mjs issues get TKT-1 --json
+ bun packages/cli/tickets.mjs issues update TKT-1 --version 1 --priority 2
+ ```
+ 
+-`auth login` signs in through your browser: the CLI listens on `127.0.0.1` (random port), opens `/cli/authorize` with a random `state` and an S256 PKCE challenge, you approve while signed in to the web app, and the CLI exchanges the one-time code for a 90-day read/write personal token (never admin; viewers get read only) and stores it in `~/.config/tickets-app/config.json` (mode 0600). Without a usable browser, or with `--device`, it prints a URL and a code that you type on that page on any device instead; that token lives 30 days, not 90, and the code is single use. The device flow is open to social engineering (RFC 8628 section 5.4: anyone can start a code and ask a member to type it), so the page asks you to approve only a sign-in you started yourself. The approval is also bound to the browser session that gave it, so logging out or resetting the password voids it. `--login-timeout SECONDS` bounds the wait (default 300). Piping a token from Settings → API & CLI remains available as `auth login --with-token < token.txt`.
++`auth login` signs in through your browser: the CLI listens on `127.0.0.1` (random port), opens `/cli/authorize` with a random `state` and an S256 PKCE challenge, you approve while signed in to the web app, and the CLI exchanges the one-time code for a read/write personal token valid until revoked (never admin; viewers get read only) and stores it in `~/.config/tickets-app/config.json` (mode 0600). Without a usable browser, or with `--device`, it prints a URL and a code that you type on that page on any device instead; that token also remains valid until revoked, while the approval code is single use and expires after at most ten minutes. The device flow is open to social engineering (RFC 8628 section 5.4: anyone can start a code and ask a member to type it), so the page asks you to approve only a sign-in you started yourself. The approval is also bound to the browser session that gave it, so logging out or resetting the password voids it. `--login-timeout SECONDS` bounds the wait (default 300). Piping a token from Settings → API & CLI remains available as `auth login --with-token < token.txt`.
+ 
+-The credential is bound to the origin you typed: the callback issuer and the token response must name exactly that origin, `--url` must be `https://` (plain `http://` only for localhost) and carry no path, and a stored token is refused when `--url` names a different origin. The server side lives in `packages/server/modules/identity/cli-auth.mjs` (routes in `cli-auth-routes.mjs`) and needs no schema change (one-time proofs share the `mcp_oauth_codes` table under HMAC-keyed row hashes); the server negative cases (expired or replayed code, non-loopback redirect, session-less approval, forged device codes, typos in the code) are in `tests/unit/cli-auth.test.mjs`, and the CLI ones (wrong state, foreign origin or issuer, timeout, hostile requests to the loopback port) in `tests/unit/cli-browser-login.test.mjs`.
++The credential is bound to the origin you typed: the callback issuer and the token response must name exactly that origin, for browser sign-in `--url` must be `https://` (plain `http://` only for localhost) and carry no path (`--with-token` keeps accepting any URL and stores only its origin), and a stored token is refused when `--url` names a different origin. The server side lives in `packages/server/modules/identity/cli-auth.mjs` (routes in `cli-auth-routes.mjs`) and requires schema migration 0010 for explicit nonexpiring tokens and registered pending device requests (one-time approval proofs still share the `mcp_oauth_codes` table under HMAC-keyed row hashes); the server negative cases (expired or replayed code, non-loopback redirect, session-less approval, forged device codes, typos in the code) are in `tests/unit/cli-auth.test.mjs`, and the CLI ones (wrong state, foreign origin or issuer, timeout, hostile requests to the loopback port) in `tests/unit/cli-browser-login.test.mjs`.
++
++A successful exchange is saved atomically before an authenticated completion request makes the credential permanent. Until completion, a device credential expires after 30 days and a loopback credential after 90 days; credentials received by older CLI versions stay finite: their saved configuration has no pending marker, so a newer CLI does not complete them; run `auth login` again to get a credential valid until revoked. The exact exchange response can be recovered for sixty seconds using the same proof and a delivery record encrypted under a key derived from that proof (which the server does not store); the CLI repeats the identical exchange after a network error, a lost response body or a server error (each attempt waits at most 20 seconds so a retry fits in the window), so a lost response does not mint another credential. A failed first save revokes the newly delivered token when the server is reachable, so a credential that was never stored is not made permanent. If completion fails for any reason other than a rejected token, `auth login` and every later command still succeed with a one-line warning; the next CLI command retries it, except after a 403 or 404, which this server will never accept, where the CLI stops retrying and keeps the finite credential. Login, logout and completion change the local file under one lock file (`config.json.lock`), so a completion cannot restore a credential that a concurrent logout removed or a concurrent login replaced. The lock covers only the local write, not the completion request: a command loads the pending credential, asks the server to complete it, and then writes under the lock. If a concurrent logout or replacement login changes the file anywhere between that load and the locked write, the server has already made the token valid until revoked while no local file holds it. Revoke such a token under Settings → API & CLI; logout does not revoke server tokens yet (UB-123). A symlinked `config.json` is written through: the link stays and its target receives the credential, and logout clears the target. A later profile request cannot discard the stored grant. Expired or unregistered device codes are rejected on the approval page. Existing personal tokens keep their original finite expiry. The personal-token API accepts `never_expires: true` instead of `days` when an explicit revocable credential without expiry is wanted; only a browser session or a workspace owner may request it (any other caller gets 403 `NEVER_EXPIRES_FORBIDDEN`). Revocation, password reset, current workspace membership and permission reductions still apply.
+ 
+ Alternatively use `TICKETS_URL` and `TICKETS_TOKEN`. Credentials are not passed in command-line arguments. SDK/CLI writes are not blindly retried.
+ 
+diff --git a/api/linear-consumer.mjs b/api/linear-consumer.mjs
+index 762519a76cc56df3478bbc842bf39878189db874..02f05103da0882969f237f2fcdf75baddb39208b 100644
+--- a/api/linear-consumer.mjs
++++ b/api/linear-consumer.mjs
+@@ -1,7 +1,34 @@
+ import { handleCallback } from '@vercel/queue';
+ import { createDatabase } from '../packages/db/index.mjs';
+ import { processLinearMessage } from '../packages/server/modules/linear-live/dispatch.mjs';
++import {
++  trackSlackTransactions,
++  withSlackRequest,
++} from '../packages/server/modules/integrations/slack-wake.mjs';
++import { dispatchSlackNotifications } from '../packages/server/modules/integrations/slack-delivery.mjs';
+ import { uuid } from '../packages/imports/linear-source.mjs';
++// Publish only jobs committed during this callback, including when later work fails.
++export async function processLinearWithSlackWake(db, env, message, options = {}) {
++  const tracked = trackSlackTransactions(db);
++  return withSlackRequest(async (scope, nested) => {
++    try {
++      return await processLinearMessage(tracked, env, message, options);
++    } finally {
++      if (!nested && scope.jobs.size) {
++        // A failed wake must not fail a finished Linear job or mask its error; the daily recovery
++        // cron publishes the still-pending Slack rows.
++        await dispatchSlackNotifications(tracked, env, {
++          send: options.slackQueueSend,
++          clock: options.clock,
++          deadline: options.slackDeadline ?? options.deadline,
++          jobIds: [...scope.jobs],
++        }).catch(() => {
++          console.error({ code: 'SLACK_QUEUE_UNAVAILABLE' });
++        });
++      }
++    }
++  });
++}
+ let database;
+ export default {
+   fetch: handleCallback(
+@@ -9,7 +36,11 @@ export default {
+       if (!uuid(message?.jobId) || !uuid(message?.generation))
+         throw Error('Invalid queue identity');
+       database ??= await createDatabase({ url: process.env.DATABASE_URL, production: true });
+-      await processLinearMessage(database, process.env, message, { deadline: Date.now() + 45000 });
++      const started = Date.now();
++      await processLinearWithSlackWake(database, process.env, message, {
++        deadline: started + 45000,
++        slackDeadline: started + 55000,
++      });
+     },
+     {
+       visibilityTimeoutSeconds: 90,
+diff --git a/docs/OPERATIONS.md b/docs/OPERATIONS.md
+index f9ca982017486b2afe1ddd7f573e4acf5fae2f45..dbc3091dfe8acd863f7d37810bd2851b7bec848c 100644
+--- a/docs/OPERATIONS.md
++++ b/docs/OPERATIONS.md
+@@ -1,10 +1,19 @@
+-# Operations — Forgejo release, 12 September 2026
++# Operations — Forgejo release
+ 
+ ## Current service
+ 
+-Production origin: **https://tasks-ultrabricks.vercel.app**.
++Production origin: **https://tasks.glide.vc**.
+ Source of truth: **https://git.hyperide.ai/ultrabricks/tasks-app**.
+ 
++The current service runs on Bread. Release the reviewed Tasks source through the
++`glide-infra` package pin and the normal Glide deployment workflow. Keep the general
++worker disabled when deploying the dedicated Slack notification worker described below.
++
++## Historical Vercel service (September 2026)
++
++The following Vercel service details and deployment procedure preserve the September
++2026 release record.
++
+ The existing Vercel project is `tasks-app` (renamed from `tickets-app`, ID unchanged) (`prj_BicxQsqDlb394HzvMuXZKB883EdY`), under `inventorems-projects`. No second Vercel project was created. The Neon production schema and owner already exist: the public `/api/ready` endpoint returns HTTP 200 with `{"status":"ready"}`. This supersedes the earlier empty-database observation.
+ 
+ The former `tickets-app-sandy.vercel.app` address belongs to a different project. It is not a valid address for this release. `APP_URL` is now the canonical origin above. Do not weaken exact Origin/CSRF validation to accommodate unrelated preview URLs.
+@@ -13,7 +22,7 @@ The obsolete GitHub publisher has been disconnected. Source changes are pushed t
+ 
+ Vercel Standard Protection leaves the production domain accessible and protects preview/unique deployment URLs. Application sessions and workspace authorization still protect all private data. An anonymous request to `/api/v1/me` returns 401.
+ 
+-## Deployment procedure
++## Historical Vercel deployment procedure
+ 
+ Use the existing project link and native CLI authorization. Never place credentials in the repository, its logs, PRs, or screenshots. Production migrations are explicit; builds and requests never initialize or reset a database. Sensitive Vercel variables cannot be safely reconstructed from placeholder values returned by environment exports, so never pull or re-create them for a deploy.
+ 
+@@ -109,20 +118,34 @@ The function deadline is 60 seconds and pool acquisition remains capped at 30 se
+ 
+ ## Slack notifications installation and recovery
+ 
+-Use `plugins/tasks/slack-app-manifest.json` to create a notifications-only Slack app, or apply its minimal notification capability to the existing Tasks app instead of creating a conflicting app. The public manifest requests only bot `chat:write`: no user, history, DM, or profile-reading scopes. Absent `_metadata` uses Slack manifest v1. The manifest is an installation recipe, not an installation receipt. See [Slack manifest reference](https://docs.slack.dev/reference/app-manifest/) and [Slack app manifests](https://docs.slack.dev/app-manifests/).
++Use `plugins/tasks/slack-app-manifest.json` to create a notifications-only Slack app, or apply its minimal notification capability to the existing Tasks app instead of creating a conflicting app. The public manifest requests only bot `chat:write`: no user, history, DM, or profile-reading scopes. When extending the existing Tasks app, preserve its installed scopes and capabilities, including `users:read` for profile sync; the minimal manifest must not replace them. Absent `_metadata` uses Slack manifest v1. The manifest is an installation recipe, not an installation receipt. See [Slack manifest reference](https://docs.slack.dev/reference/app-manifest/) and [Slack app manifests](https://docs.slack.dev/app-manifests/).
+ 
+ Install with authorized workspace consent and invite the bot into the intended channel. Set `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` and the existing `INTEGRATIONS_WORKSPACE_ID` through the provider dashboard's secret configuration. Never send secret values in chat or export them to env files. Preserve existing profile maps and settings. An administrator explicitly saves Slack settings with `notify:true`; this records a channel activation watermark and generation. Enabling a module alone does not activate notifications. Disabling notifications or the module clears activation; changing the configured channel requires saving the settings again. Historical outbox events are suppressed rather than replayed; disable/re-enable starts a new generation even when timestamps tie. The notifications-only manifest does not provision slash commands or profile sync; those independent capabilities retain their existing configuration.
+ 
+-Successful REST, GraphQL and MCP HTTP mutations wake the `tasks-slack-notifications` queue after commit. `api/slack-consumer.mjs` drains the durable outbox with database leases and per-channel pacing. `/api/internal/slack-notifications` is a CRON_SECRET-protected daily recovery drain; the account-email and Linear schedules remain unchanged. Recovery drains up to 20 notifications with one-second pacing, then publishes a delayed continuation for the next job. Each queue callback targets its own job and continues the chain. If continuation publication fails after a successful Slack receipt, callback redelivery republishes the continuation without resending that completed message. Queue publication failure leaves durable jobs recoverable for a later wake or scheduled recovery. The manual jobs endpoint and worker remain available. Preview deployments do not publish. HTTP 429 pauses delivery for the full Retry-After floor, including waits beyond one hour, without consuming attempts. Queue wakeups recheck persisted due times before any provider request. Valid Slack channel/timestamp receipts are stored with jobs; ambiguous transport timeouts remain at-least-once delivery and require reconciliation, not an exactly-once claim.
++On Vercel, successful REST, GraphQL and MCP HTTP mutations wake the `tasks-slack-notifications` queue after commit. The Bread runtime uses the dedicated worker to poll the PostgreSQL outbox; `LINEAR_QUEUE_DRIVER=postgres` keeps Slack continuation dispatch in PostgreSQL and does not publish Vercel wakes. `api/slack-consumer.mjs` drains the durable outbox with database leases and per-channel pacing. `/api/internal/slack-notifications` is a CRON_SECRET-protected daily recovery drain; the account-email and Linear schedules remain unchanged. Recovery drains up to 20 notifications with one-second pacing, then publishes a delayed continuation for the next job. Each queue callback delivers the oldest due notification and continues the chain; a notification in retry backoff is skipped, so later due notifications may be posted before it. If continuation publication fails after a successful Slack receipt, callback redelivery republishes the continuation without resending that completed message. Queue publication failure leaves durable jobs recoverable for a later wake or scheduled recovery. The manual jobs endpoint and worker remain available. Preview deployments do not publish. HTTP 429 pauses delivery for the full Retry-After floor, including waits beyond one hour, without consuming attempts. Queue wakeups recheck persisted due times before any provider request. Valid Slack channel/timestamp receipts are stored with jobs; ambiguous transport timeouts remain at-least-once delivery and require reconciliation, not an exactly-once claim.
+ 
+ This implementation does not install an app, configure production secrets, activate an account, apply production migrations, deploy, promote or rebind Linear. Those require the existing authorized operator/account boundary.
+ 
+-The integrations API reports notification `armed` (an explicit activation exists), `ready` (matching workspace/channel, enabled module, notify on, bot credential configured and production environment), and `delivery_verified` (a valid receipt from the current activation and destination). Compatibility `active` requires both readiness and that receipt. None of these proves present account connectivity; a channel setting or manifest alone is not an installed bot or a live-message receipt. Old deployment callbacks and publishers cannot claim or publish a different destination's jobs. Team links use the real `/tasks?team_id=...` filter route; task/comment links use `/tasks/<id>` without fabricated comment anchors.
++The integrations API reports notification `armed` (an explicit activation exists), `ready` (matching workspace/channel, enabled module, notify on, bot credential configured and production environment), and `delivery_verified` (a valid receipt from the current activation and destination). Compatibility `active` requires both readiness and that receipt. None of these proves present account connectivity; a channel setting or manifest alone is not an installed bot or a live-message receipt. Old deployment callbacks and publishers cannot claim or publish a different destination's jobs. Team links use the real `/tasks?team_id=...` filter route; task/comment links use `/tasks/<key>` when the snapshot includes a task code, with `/tasks/<id>` as fallback and no fabricated comment anchors.
+ 
+-Queue wake delivery is deployment-specific; see [Vercel Queues](https://vercel.com/docs/queues). Slack guards use explicit job identity, workspace and destination rather than changing the independent Linear writer binding. Existing cron schedules, OAuth permissions and Slack person maps are preserved.
++Queue wake delivery is deployment-specific; see [Vercel Queues](https://vercel.com/docs/queues). Slack guards use the configured workspace and destination rather than changing the independent Linear writer binding. Existing cron schedules, OAuth permissions and Slack person maps are preserved.
+ 
+ ### Linear and Tasks messages come in pairs
+ 
+ Every mirrored Linear change (creation, field update, status change, comment) is announced by Tasks exactly once, in addition to Linear's own bot, so each Linear post has a Tasks twin. The synchronization account is the configuring administrator, so a Linear creation or comment names the Linear author (`source_people`) and other Linear changes are attributed to `Linear`; the actor never appears as the administrator. Only Linear changes dated at or after the activation time are announced, so a backlog drained by a restarted worker stays silent. A Tasks-origin change produces one Tasks message and one outbound Linear change; the echo of that change from Linear merges to nothing, writes no activity and queues no job, so there is no second message and no ping-pong (`tests/unit/linear-slack-pairs.test.mjs`). Pairing needs the PostgreSQL worker (`tasks-worker`) running with `LINEAR_SYNC_WORKSPACE_ID`, `LINEAR_API_TOKEN`, `LINEAR_WEBHOOK_SECRET`, `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `INTEGRATIONS_WORKSPACE_ID` and an activation saved with `notify:true`. Links use `APP_URL`, which must be the canonical origin.
+ 
+ An inactive Linear writer is logged by the worker as one JSON line `{"event":"linear-worker-inactive","reason":"..."}` when the reason changes and at most every ten minutes while it persists. Reasons: `SYNC_NOT_CONFIGURED` (no `LINEAR_SYNC_WORKSPACE_ID` or no saved Linear settings), `SYNC_DISABLED`, `SYNC_DEPLOYMENT_CHANGED` (stored writer id differs from this deployment's `TASKS_DEPLOYMENT_ID`) and `SYNC_ACTOR_REVOKED` (the configuring administrator lost owner/admin).
++
++## GitHub issue notifications for multiple repositories
++
++The incoming GitHub webhook endpoint uses one explicitly configured workspace (`INTEGRATIONS_WORKSPACE_ID`), one signature secret (`GITHUB_WEBHOOK_SECRET`), and an exact repository allowlist. Set `GITHUB_REPOSITORIES` to comma-separated `owner/repo` names; the entries are case-insensitive. If absent, the existing `GITHUB_REPOSITORY` value is the only allowed incoming repository. A blank value counts as absent; a malformed list, or no repository at all, fails closed. Edits of GitHub comments are not announced; only new comments are. `GITHUB_REPOSITORY` remains the single target for explicit outbound issue exports; the incoming list does not broaden export targets.
++
++For Slack delivery without importing source issues into Tasks, set `GITHUB_DELIVERY_MODE=notifications` and run `scripts/slack-worker-production.mjs`. Signed `issues` and `issue_comment` deliveries persist their notification-only kind at intake. Both workers honor that stored kind even if the environment later changes. The dedicated worker consumes only those incoming jobs and the Slack outbox; it leaves ordinary GitHub integration jobs, exports, Linear jobs, and incoming Slack commands for their existing workers. Notification-only jobs do not create Tasks issues, comments, external links, or Linear jobs. No `GITHUB_TOKEN` is needed for this mode. Keep the general worker stopped for this rollout before enabling hooks or arming notifications. There is no historical scan or backfill.
++
++The default `GITHUB_DELIVERY_MODE=integration` preserves the normal import, pairing, and explicit export behavior. Its incoming jobs require the general worker. An unrecognized mode refuses new deliveries with `GITHUB_DELIVERY_MODE_INVALID`; the authenticated integration status reports the effective mode and incoming repository list. Do not enable the general worker solely to deliver Slack notifications.
++
++Notification-only mode announces issue creation, title/description edits, closed/reopened status, and new issue comments. Comment edits and PR comments remain silent. Source event timestamps must be after Slack activation. Identical source deliveries deduplicate while their durable records remain present; distinct issue edits at the same timestamp remain separate. Status transitions use the GitHub delivery GUID, which [stays unchanged on redelivery](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks#use-the-x-github-delivery-header), so closed/reopened/closed events within one timestamp remain separate. Cards retain their GitHub issue/comment URLs. Native Tasks cards use the configured canonical `APP_URL`.
++
++Provision each authorized repository's webhook to `https://tasks.glide.vc/api/webhooks/github`, with HTTPS, the configured HMAC secret, and only `issues` and `issue_comment` events. Keep the exact approved repository/event/origin configuration in the deployment source and verify it idempotently through the provider API. Preserve unrelated hooks and excluded repositories. Use the normal credential provisioner for the secret and the authenticated application API for Slack activation.
++
++Configure the Slack module and verify an actual webhook delivery and Slack bot receipt; configuration or mock tests alone are not live delivery evidence. Coordinate the new hooks with removal of the old issue feed to avoid persistent duplicates. The official GitHub Slack app's comments subscription also covers PR comments, so preserve the required PR-comment route when switching it. Disable workflow subscriptions independently. Keep excluded repository settings unchanged.
+diff --git a/docs/SLACK-PROFILES.md b/docs/SLACK-PROFILES.md
+index 2dbf761bdbf866d5339981cd1b892abcac9aeb9c..9af3ffbc4bdd6d808601e9bc4dcd9c4da2e139fb 100644
+--- a/docs/SLACK-PROFILES.md
++++ b/docs/SLACK-PROFILES.md
+@@ -123,7 +123,7 @@ The worker's `chat.postMessage` text links to `<APP_URL>/tasks/<issue id>`, the
+ | Admin-only, clear not-configured errors                                                                        | _only administrators can run the sync…_; e2e _Settings syncs Slack profiles…_, _…disabled with an explanation…_, _members do not see…_                                                                                                                                                                     |
+ | Imported-person binding in the projection                                                                      | `tests/unit/canonical-people.test.mjs` — _a Slack profile bound to an imported person…_                                                                                                                                                                                                                    |
+ | Two Slack user IDs on one member are held apart and marked for review                                          | `tests/unit/canonical-people.test.mjs` — _two Slack profiles bound to one member bind to neither…_                                                                                                                                                                                                         |
+-| Outbound links use /tasks/<id>                                                                                 | `tests/unit/transport.test.mjs` — _signed Slack slash command…_ asserts the posted text; _GitHub issue export links the canonical task route_                                                                                                                                                              |
++| Slack links use /tasks/<key>; GitHub exports use /tasks/<id>                                                   | `tests/unit/transport.test.mjs` — _signed Slack slash command…_ asserts the posted text; _GitHub issue export links the canonical task route_                                                                                                                                                              |
+ | Malformed Slack pages and mappings saved mid-sync are never reported as not found                              | _a malformed page cursor fails the sync…_; _a mapping saved while the sync reads Slack waits for the next sync…_                                                                                                                                                                                           |
+ 
+ ## Rejected alternatives
+diff --git a/docs/openapi.json b/docs/openapi.json
+index 4a4f1d6aa7e8b417c00eff48cb9d32c8cd8efb77..2ad318b82f3c33440e10a79bd3ba1aa943d4754e 100644
+--- a/docs/openapi.json
++++ b/docs/openapi.json
+@@ -2,7 +2,7 @@
+   "openapi": "3.1.0",
+   "info": {
+     "title": "tasks-app API",
+-    "version": "0.3.0",
++    "version": "0.4.0",
+     "description": "Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL."
+   },
+   "servers": [
+@@ -2136,9 +2136,68 @@
+         "parameters": []
+       }
+     },
++    "/auth/cli/complete": {
++      "post": {
++        "summary": "The authenticated CLI token acknowledges durable local storage and becomes valid until revoked; idempotent for the same completed CLI token",
++        "operationId": "post_auth_cli_complete",
++        "x-required-scope": "read",
++        "tags": [
++          "auth"
++        ],
++        "responses": {
++          "200": {
++            "description": "Successful operation. Creates usually return 201; queued GitHub export and webhook requests return 202."
++          },
++          "201": {
++            "description": "Created"
++          },
++          "202": {
++            "description": "Accepted for background processing; not a delivery receipt"
++          },
++          "400": {
++            "description": "Malformed request"
++          },
++          "401": {
++            "description": "Unauthenticated"
++          },
++          "403": {
++            "description": "Insufficient scope, role, or CSRF protection"
++          },
++          "404": {
++            "description": "Resource not found in this workspace"
++          },
++          "409": {
++            "description": "Version conflict (error.details.current), dependency conflict, or duplicate"
++          },
++          "410": {
++            "description": "Expired or already-used account link"
++          },
++          "422": {
++            "description": "Validation error"
++          },
++          "429": {
++            "description": "Rate limit"
++          },
++          "503": {
++            "description": "Provider or production configuration missing"
++          }
++        },
++        "parameters": [],
++        "requestBody": {
++          "required": true,
++          "content": {
++            "application/json": {
++              "schema": {
++                "$ref": "#/components/schemas/CliComplete"
++              }
++            }
++          }
++        }
++      }
++    },
+     "/auth/cli/device": {
+       "post": {
+-        "summary": "Start a CLI device-code sign-in; returns a signed device code and a user code, writes nothing",
++        "summary": "Start a CLI device-code sign-in and register its bounded approval window; returns a signed device code and a user code",
+         "operationId": "post_auth_cli_device",
+         "x-required-scope": "public",
+         "tags": [
+@@ -2183,7 +2242,17 @@
+           }
+         },
+         "security": [],
+-        "parameters": []
++        "parameters": [],
++        "requestBody": {
++          "required": false,
++          "content": {
++            "application/json": {
++              "schema": {
++                "$ref": "#/components/schemas/CliDeviceStart"
++              }
++            }
++          }
++        }
+       }
+     },
+     "/auth/cli/authorize": {
+@@ -2306,7 +2375,7 @@
+     },
+     "/auth/cli/token": {
+       "post": {
+-        "summary": "Exchange a one-time code (PKCE) or an approved device code for a token bound to this origin (90 days; 30 days for a device code) with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
++        "summary": "Exchange a one-time code (PKCE) or an approved device code for a finite pending CLI token bound to this origin; exact response recovery lasts sixty seconds and authenticated completion after durable storage makes it valid until revoked with the approver's read/write scopes (viewers: read), never admin; a device code is single use",
+         "operationId": "post_auth_cli_token",
+         "x-required-scope": "public",
+         "tags": [
+@@ -3102,7 +3171,7 @@
+         "parameters": []
+       },
+       "post": {
+-        "summary": "Create an expiring scoped token; secret returned once",
++        "summary": "Create a scoped token, finite by default; never_expires only from a browser session or a workspace owner (otherwise 403 NEVER_EXPIRES_FORBIDDEN); secret returned once",
+         "operationId": "post_v1_tokens",
+         "x-required-scope": "read",
+         "tags": [
+@@ -6730,6 +6799,31 @@
+         ],
+         "additionalProperties": false
+       },
++      "CliComplete": {
++        "type": "object",
++        "properties": {
++          "id": {
++            "type": "string",
++            "format": "uuid"
++          }
++        },
++        "required": [
++          "id"
++        ],
++        "additionalProperties": false
++      },
++      "CliDeviceStart": {
++        "type": "object",
++        "properties": {
++          "expires_in": {
++            "type": "integer",
++            "minimum": 1,
++            "maximum": 600
++          }
++        },
++        "required": [],
++        "additionalProperties": false
++      },
+       "CliDeviceApprove": {
+         "type": "object",
+         "properties": {
+@@ -6934,6 +7028,9 @@
+             "type": "integer",
+             "minimum": 1,
+             "maximum": 365
++          },
++          "never_expires": {
++            "type": "boolean"
+           }
+         },
+         "required": [
+diff --git a/package.json b/package.json
+index 0a6bf221da0b7e89698e87dfa5a1be8e8ce87fc3..f1c2e78a41a5d7609b97ae2f6102e813fbab5657 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "tasks-app",
+-  "version": "0.3.0",
++  "version": "0.4.0",
+   "private": true,
+   "description": "Modular, API-first issue tracking for small teams. React + Base UI; PostgreSQL in production.",
+   "license": "MIT",
+diff --git a/packages/cli/auth-login.mjs b/packages/cli/auth-login.mjs
+index f313c62f5357c8f3503a0d48a44065a74a0c971f..c3ef8c89dd7701d03e391b1f6f4b6759538888ae 100644
+--- a/packages/cli/auth-login.mjs
++++ b/packages/cli/auth-login.mjs
+@@ -1,8 +1,9 @@
+ // `tasks-app auth login`, and the rule that a stored credential never leaves its origin. They live
+-// here, not in tickets.mjs, because that file's `main` already carries every other command.
++// here, not in tickets.mjs, because that file already carries every other command.
+ import { fstatSync } from 'node:fs';
+ import { TicketsClient } from '../sdk/index.mjs';
+ import { browserLogin } from './browser-login.mjs';
++import { completeStoredCredentialOrWarn } from './credential-completion.mjs';
+ 
+ const usageError = (message, code) => Object.assign(new Error(message), { status: 422, code });
+ 
+@@ -53,12 +54,21 @@ async function browserFlow({ o, target, timeout, required, terminal }) {
+     device: o.device,
+   });
+   console.error(`Signed in as ${terminal(login.user?.email)} (${terminal(login.workspace?.name)})`);
+-  return { token: login.token, stored: { url: login.origin, expires_at: login.expires_at } };
++  return {
++    token: login.token,
++    stored: {
++      url: login.origin,
++      id: login.id,
++      expires_at: login.expires_at,
++      ...(login.delivery_pending === true ? { pending_completion: true } : {}),
++    },
++  };
+ }
+ 
+-export async function authLogin({ o, url, config, timeout, required, terminal, save }) {
++export async function authLogin({ o, url, config, timeout, required, terminal, save, load, lock }) {
+   const { token, stored } = o['with-token']
+-    ? { token: await readPipedToken(required), stored: { url } }
++    ? // As before browser sign-in existed: any URL is accepted and the credential binds to its origin.
++      { token: await readPipedToken(required), stored: { url: new URL(url).origin } }
+     : await browserFlow({
+         o,
+         target: o.url || process.env.TICKETS_URL || config.url,
+@@ -66,8 +76,23 @@ export async function authLogin({ o, url, config, timeout, required, terminal, s
+         required,
+         terminal,
+       });
+-  await new TicketsClient({ url: stored.url, token, timeout }).request('/api/v1/me');
+-  await save({ ...stored, token });
++  const client = new TicketsClient({ url: stored.url, token, timeout });
++  if (o['with-token']) {
++    const profile = await client.request('/api/v1/me');
++    if (profile.token_id) stored.id = profile.token_id;
++    if (Object.hasOwn(profile, 'token_expires_at')) stored.expires_at = profile.token_expires_at;
++    if (profile.delivery_pending === true) stored.pending_completion = true;
++  }
++  const credential = { ...stored, token };
++  try {
++    await lock(() => save(credential));
++  } catch (error) {
++    // Only our newly delivered grant is eligible for cleanup, never an existing pasted token.
++    if (!o['with-token'] && stored.pending_completion && stored.id)
++      await client.request('/api/v1/tokens/' + stored.id, { method: 'DELETE' }).catch(() => {});
++    throw error;
++  }
++  await completeStoredCredentialOrWarn({ config: credential, save, load, lock, client }, terminal);
+   console.log('Authenticated. Credential stored in local 0600 file.');
+ }
+ 
+diff --git a/packages/cli/browser-login.mjs b/packages/cli/browser-login.mjs
+index c0ceff75eab2052633c0aa902e1c545c2560bff6..33065b213a0edd0777c73b5ca7ebf4dd3faa18eb 100644
+--- a/packages/cli/browser-login.mjs
++++ b/packages/cli/browser-login.mjs
+@@ -102,7 +102,7 @@ function openBrowser(url, options) {
+ }
+ 
+ async function post(fetcher, origin, path, body, timeout) {
+-  let response;
++  let response, text;
+   try {
+     response = await fetcher(new URL(path, origin), {
+       method: 'POST',
+@@ -112,10 +112,11 @@ async function post(fetcher, origin, path, body, timeout) {
+       redirect: 'error',
+       signal: AbortSignal.timeout(timeout),
+     });
++    // A reset or timeout while the body streams loses the response just like one before the headers.
++    text = await response.text();
+   } catch (cause) {
+     throw fail(`Cannot reach ${origin}: ${cause.message}`, 'NETWORK');
+   }
+-  const text = await response.text();
+   let data;
+   try {
+     data = text ? JSON.parse(text) : null;
+@@ -139,10 +140,27 @@ function accepted(origin, data) {
+       'Refusing the credential: the server sent a token in an unexpected format',
+       'BAD_RESPONSE',
+     );
++  if (
++    data.delivery_pending === true &&
++    (typeof data.id !== 'string' ||
++      !/^[0-9a-f-]{36}$/i.test(data.id) ||
++      !Number.isFinite(Date.parse(data.expires_at)))
++  )
++    throw fail('Refusing an incomplete credential delivery response', 'BAD_RESPONSE');
+   return data;
+ }
+ 
+-async function loopbackLogin({ origin, fetcher, timeout, waitMs, say, env, platform, opener }) {
++async function loopbackLogin({
++  origin,
++  fetcher,
++  timeout,
++  waitMs,
++  say,
++  env,
++  platform,
++  opener,
++  delay,
++}) {
+   const { verifier, challenge } = pkcePair();
+   const state = randomBytes(24).toString('base64url');
+   const server = createServer();
+@@ -238,20 +256,18 @@ async function loopbackLogin({ origin, fetcher, timeout, waitMs, say, env, platf
+         );
+       }),
+     ]).finally(() => clearTimeout(timer));
+-    const exchanged = await post(
+-      fetcher,
++    return await exchangeCode({
+       origin,
+-      '/api/auth/cli/token',
+-      {
++      fetcher,
++      timeout,
++      delay,
++      body: {
+         grant_type: 'authorization_code',
+         code,
+         code_verifier: verifier,
+         redirect_uri: redirectUri,
+       },
+-      timeout,
+-    );
+-    if (!exchanged.ok) throw serverError(exchanged);
+-    return accepted(origin, exchanged.data);
++    });
+   } finally {
+     server.close();
+     server.closeIdleConnections?.();
+@@ -285,11 +301,45 @@ function checkedDevice(device, origin) {
+   return verification;
+ }
+ 
+-/** A lost connection or a 5xx may pass before the user finishes approving; anything else is final. */
+-const retryable = (error) =>
+-  error.code === 'NETWORK' || (error.code === 'BAD_RESPONSE' && error.status >= 500);
++/** A lost connection or a 5xx may be transient; anything else is final. */
++const retryable = (error) => error.code === 'NETWORK' || error.status >= 500;
++
++// The server replays a committed exchange to the identical proof for sixty seconds
++// (cli-credential-delivery.mjs); the window starts no earlier than our first request.
++const RECOVERY_MS = 60_000;
++const RETRY_MS = 1000;
++// One hung request must not use up the recovery window: at least one retry has to fit after it.
++const EXCHANGE_TIMEOUT_MS = 20_000;
++const exchangeTimeout = (timeout) => Math.min(timeout, EXCHANGE_TIMEOUT_MS);
++
++/** Repeats the identical exchange after a lost response or a 5xx, so it recovers the same grant. */
++async function exchangeCode({ origin, fetcher, timeout, delay, body }) {
++  const until = Date.now() + RECOVERY_MS;
++  while (true) {
++    let exchanged;
++    try {
++      exchanged = await post(
++        fetcher,
++        origin,
++        '/api/auth/cli/token',
++        body,
++        exchangeTimeout(timeout),
++      );
++    } catch (error) {
++      if (!retryable(error) || Date.now() + RETRY_MS > until) throw error;
++      await delay(RETRY_MS);
++      continue;
++    }
++    if (exchanged.ok) return accepted(origin, exchanged.data);
++    const error = serverError(exchanged);
++    if (!retryable(error) || Date.now() + RETRY_MS > until) throw error;
++    await delay(RETRY_MS);
++  }
++}
++
++const timedOut = () => fail('Timed out waiting for the code to be approved', 'LOGIN_TIMEOUT');
+ 
+-/** One poll: the token, or `retry` when the server says wait or failed in a way that may pass. */
++/** One poll: the token, or `retry` when the server says wait; `lost` when a grant may be unseen. */
+ async function pollOnce({ origin, fetcher, timeout, device }) {
+   let polled;
+   try {
+@@ -298,15 +348,17 @@ async function pollOnce({ origin, fetcher, timeout, device }) {
+       origin,
+       '/api/auth/cli/token',
+       { grant_type: 'device_code', device_code: device.device_code },
+-      timeout,
++      exchangeTimeout(timeout),
+     );
+   } catch (error) {
+-    if (retryable(error)) return { retry: true };
++    if (retryable(error)) return { retry: true, lost: true };
+     throw error;
+   }
+   if (polled.ok) return { token: accepted(origin, polled.data) };
+-  if (polled.data?.error?.code === 'authorization_pending' || polled.status >= 500)
+-    return { retry: true };
++  if (polled.status >= 500) return { retry: true, lost: true };
++  if (polled.data?.error?.code === 'authorization_pending') return { retry: true };
++  // The code's expiry and the login deadline are the same moment; either way the wait ran out.
++  if (polled.data?.error?.code === 'expired_token') throw timedOut();
+   throw serverError(polled);
+ }
+ 
+@@ -315,14 +367,27 @@ async function pollDevice({ origin, fetcher, timeout, delay, device, deadline })
+   while (true) {
+     const result = await pollOnce({ origin, fetcher, timeout, device });
+     if (result.token) return result.token;
+-    if (Date.now() + interval > deadline)
+-      throw fail('Timed out waiting for the code to be approved', 'LOGIN_TIMEOUT');
++    if (Date.now() + interval > deadline) {
++      if (!result.lost) throw timedOut();
++      // That poll may have committed a grant whose response never arrived; the server still
++      // replays it to this device code, so ask once more instead of orphaning it. An expired code
++      // is still a timeout; any other refusal (for example a code already used) is the real error.
++      const last = await pollOnce({ origin, fetcher, timeout, device });
++      if (last.token) return last.token;
++      throw timedOut();
++    }
+     await delay(interval);
+   }
+ }
+ 
+ async function deviceLogin({ origin, fetcher, timeout, waitMs, say, delay }) {
+-  const started = await post(fetcher, origin, '/api/auth/cli/device', undefined, timeout);
++  const started = await post(
++    fetcher,
++    origin,
++    '/api/auth/cli/device',
++    { expires_in: Math.min(600, Math.max(1, Math.floor(waitMs / 1000))) },
++    timeout,
++  );
+   if (!started.ok) throw serverError(started);
+   const device = started.data,
+     verification = checkedDevice(device, origin);
+@@ -360,6 +425,7 @@ export async function browserLogin({
+       env,
+       platform,
+       opener,
++      delay,
+     });
+     if (result) return result;
+     say('No browser could be opened here; using the device code instead.');
+diff --git a/packages/cli/credential-completion.mjs b/packages/cli/credential-completion.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b746381f527929f984d34e07ecc3852077f71c66
+--- /dev/null
++++ b/packages/cli/credential-completion.mjs
+@@ -0,0 +1,73 @@
++const badResponse = (message) => Object.assign(new Error(message), { code: 'BAD_RESPONSE' });
++const sameCredential = (current, config) =>
++  current.token === config.token && current.id === config.id;
++// The server will never accept this acknowledgement (route absent after a rollback, or not a
++// pending CLI credential), so retrying on every command only adds a request and a warning.
++const NEVER_COMPLETES = new Set([403, 404]);
++
++/**
++ * Rewrites the stored credential with `change` only if the file still holds `config`'s token and
++ * id. The re-read and the final rename happen under the shared credential lock, so a logout or a
++ * replacement login either finishes first (and this writes nothing) or waits and then wins.
++ */
++function updateIfUnchanged({ config, load, save, lock }, change) {
++  return lock(async () => {
++    const current = await load();
++    if (sameCredential(current, config)) await save(change(current));
++  });
++}
++
++/** The secret is already durable before this request can turn a finite grant into a permanent one. */
++export async function completeStoredCredential({ config, client, load, save, lock }) {
++  if (!config.pending_completion) return;
++  if (typeof config.id !== 'string')
++    throw badResponse('The saved sign-in is missing its credential identity');
++  const done = await client.request('/api/auth/cli/complete', {
++    method: 'POST',
++    body: { id: config.id },
++  });
++  if (done?.id !== config.id || done.expires_at !== null)
++    throw badResponse('The server did not confirm this saved credential');
++  await updateIfUnchanged({ config, load, save, lock }, (current) => {
++    const stored = { ...current, expires_at: null };
++    delete stored.pending_completion;
++    return stored;
++  });
++}
++
++/**
++ * Completion after the credential is saved: the stored token keeps working while it is finite, so
++ * only a rejected token (401) is an error. A refusal that can never change (403/404) stops further
++ * attempts and keeps the finite credential; anything else is retried by the next command.
++ */
++export async function completeStoredCredentialOrWarn(options, terminal) {
++  try {
++    await completeStoredCredential(options);
++  } catch (error) {
++    if (error.status === 401) throw error;
++    const reason = terminal(error.message);
++    if (!NEVER_COMPLETES.has(error.status)) {
++      console.error(
++        `Warning: could not finish saving this sign-in (${reason}); the next command retries.`,
++      );
++      return;
++    }
++    let cleared = true;
++    try {
++      await updateIfUnchanged(options, (current) => {
++        const stored = { ...current };
++        delete stored.pending_completion;
++        return stored;
++      });
++    } catch {
++      // The credential on disk still works; failing the command here would cost more than a retry.
++      cleared = false;
++    }
++    const until = terminal(options.config.expires_at);
++    console.error(
++      cleared
++        ? `Warning: this server cannot confirm the saved sign-in (${reason}); it stays valid until ${until}.`
++        : `Warning: this server cannot confirm the saved sign-in (${reason}); it stays valid until ${until}, and it stays marked pending because the local file could not be updated.`,
++    );
++  }
++}
+diff --git a/packages/cli/credential-store.mjs b/packages/cli/credential-store.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb2aff3144b82091a84d38e975fc9de9fc507fd7
+--- /dev/null
++++ b/packages/cli/credential-store.mjs
+@@ -0,0 +1,382 @@
++import { constants, readFileSync } from 'node:fs';
++import {
++  lstat,
++  mkdir,
++  open,
++  readdir,
++  readFile,
++  readlink,
++  realpath,
++  rename,
++  stat,
++  unlink,
++} from 'node:fs/promises';
++import { basename, dirname, join, resolve } from 'node:path';
++import { randomBytes } from 'node:crypto';
++import { hostname } from 'node:os';
++import { setTimeout as sleep } from 'node:timers/promises';
++
++// Filesystems that cannot fsync a directory report these; the rename itself already happened.
++const UNSUPPORTED_DIRECTORY_SYNC = new Set(['EINVAL', 'EBADF', 'ENOTSUP', 'EISDIR']);
++// The lock is held only for local reads and writes, never across a network request, so a holder
++// that keeps it this long has crashed. A waiter outlasts that, so a lock abandoned on another host
++// (whose process cannot be checked) is taken over instead of failing the command.
++const LOCK_STALE_MS = 30_000;
++const LOCK_WAIT_MS = 35_000;
++// A lock without its owner record: the holder died between creating the file and writing to it.
++const UNWRITTEN_GRACE_MS = 2_000;
++// The breaker is held for one read and one unlink; one older than this was left by a crash.
++const BREAKER_STALE_MS = 5_000;
++// rename() cannot replace a file that is itself a mount point (a Docker single-file bind mount
++// reports EBUSY) or that lives on another mount than its directory (EXDEV). Such a target can only
++// be rewritten in place, as the plain writeFile this CLI used before did.
++const REWRITE_IN_PLACE = new Set(['EBUSY', 'EXDEV']);
++// Only names saveCredential itself creates; a save takes milliseconds, so one this old was left by
++// an interrupted process and still holds a credential.
++const TEMPORARY_NAME = /^\.credential-\d+-[0-9a-f]{24}\.tmp$/;
++const TEMPORARY_STALE_MS = 60_000;
++// Creating a file beside the config fails with these when only the config file itself is writable:
++// a non-root container with a single-file bind mount, or a read-only root filesystem. The plain
++// writeFile this CLI used before worked there, so saves fall back to it instead of failing.
++const DIRECTORY_NOT_WRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);
++const warned = new Set();
++/** One line per process: login and completion would otherwise repeat the same warning. */
++function warnOnce(message) {
++  if (warned.has(message)) return;
++  warned.add(message);
++  console.error(message);
++}
++// A lock record from an earlier boot cannot belong to any running process, even if its pid (often
++// 1 in a container) is reused now. Unreadable outside Linux, where only the pid check applies.
++const BOOT_ID = (() => {
++  try {
++    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
++  } catch {
++    return null;
++  }
++})();
++// Lock records this process has written or is about to write. Another contender in the same
++// process sees our pid on a live lock; only a record with our pid that is not in this set was left
++// by an earlier process that had the same pid.
++const ownNonces = new Set();
++
++/** POSIX directory sync makes the rename durable across a machine restart. */
++async function syncDirectory(dir, openDirectory) {
++  const directory = await openDirectory(dir);
++  try {
++    await directory.sync();
++  } finally {
++    await directory.close();
++  }
++}
++
++// Matches the kernel's own limit on nested links, so a loop fails instead of spinning.
++const MAX_LINK_HOPS = 40;
++
++/**
++ * The file a write to `path` lands in. Like the plain writeFile this CLI used before atomic saves,
++ * a symlinked config (for example from a dotfiles repository) is written through: the link stays
++ * and its target, which may not exist yet, receives the credential and is cleared on logout.
++ */
++async function writeTarget(path) {
++  let current = join(await realpath(dirname(resolve(path))), basename(path));
++  for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
++    let info;
++    try {
++      info = await lstat(current);
++    } catch (error) {
++      if (error.code === 'ENOENT') return current;
++      throw error;
++    }
++    if (!info.isSymbolicLink()) return current;
++    // A relative link is relative to the directory the kernel actually reached, which differs from
++    // the textual parent when that parent is itself a symlink and the link target uses '..'.
++    const next = resolve(dirname(current), await readlink(current));
++    current = join(await realpath(dirname(next)), basename(next));
++  }
++  throw Object.assign(new Error(`Too many symbolic links resolving ${path}`), { code: 'ELOOP' });
++}
++
++/**
++ * A reader sees either the complete old credential or the complete new one, always mode 0600.
++ * Rejects only when the new content did not replace the file: once the rename succeeded the
++ * credential is on disk, and a caller must not treat it as unsaved (for example by revoking it).
++ * Callers that decide what to write from the current file hold withCredentialLock around both.
++ */
++export async function saveCredential(
++  path,
++  content,
++  {
++    openDirectory = (dir) => open(dir, 'r'),
++    renameFile = rename,
++    openTarget = (target, flags) => open(target, flags),
++    createTemporary = (temporary) => open(temporary, 'wx', 0o600),
++  } = {},
++) {
++  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
++  const target = await writeTarget(path);
++  // The temporary file sits beside the target so the rename stays within one filesystem.
++  const dir = dirname(target);
++  await removeStaleTemporaries(dir).catch(() => {});
++  const temporary = join(dir, `.credential-${process.pid}-${randomBytes(12).toString('hex')}.tmp`);
++  const data = JSON.stringify(content);
++  let file;
++  try {
++    file = await createTemporary(temporary);
++  } catch (error) {
++    if (!DIRECTORY_NOT_WRITABLE.has(error.code)) throw error;
++    // Without an existing target there is nothing to rewrite, and the open reports this error.
++    await rewriteInPlace(target, data, error, openTarget);
++    warnOnce(
++      `Warning: ${dir} is not writable (${error.code}); the credential was rewritten in place instead of replaced atomically.`,
++    );
++    return;
++  }
++  try {
++    try {
++      await file.writeFile(data);
++      await file.sync();
++    } finally {
++      await file.close();
++    }
++    try {
++      await renameFile(temporary, target);
++    } catch (error) {
++      if (!REWRITE_IN_PLACE.has(error.code)) throw error;
++      // Not atomic, but the only write such a target accepts; the file now holds the credential.
++      await rewriteInPlace(target, data, error, openTarget);
++      await unlink(temporary).catch(() => {});
++    }
++  } catch (error) {
++    // After a successful rename the name belongs to the credential, so cleanup runs only on failure
++    // and never replaces the error that explains it.
++    await unlink(temporary).catch(() => {});
++    throw error;
++  }
++  if (process.platform === 'win32') return;
++  await syncDirectory(dir, openDirectory).catch((error) => {
++    if (!UNSUPPORTED_DIRECTORY_SYNC.has(error.code))
++      console.error(
++        `Warning: the credential was saved, but its directory could not be synced (${error.code ?? 'error'}).`,
++      );
++  });
++}
++
++/** Rewrites an existing target through its own inode; the original error explains any failure. */
++async function rewriteInPlace(target, data, cause, openTarget) {
++  let file;
++  try {
++    file = await openTarget(target, constants.O_WRONLY | constants.O_TRUNC);
++  } catch {
++    throw cause;
++  }
++  try {
++    await file.writeFile(data);
++  } catch (error) {
++    await file.close().catch(() => {});
++    throw error;
++  }
++  // The credential is in the target now. Reporting a later failure as a failed save would make
++  // login revoke the token that is on disk, so these only warn.
++  try {
++    await file.sync();
++    // Tighten an existing mode as the earlier writeFile + chmod did; a file owned by someone else
++    // (a mount provided by the host) keeps the mode its owner chose.
++    await file.chmod(0o600).catch((error) => {
++      if (error.code !== 'EPERM') throw error;
++    });
++  } catch (error) {
++    console.error(
++      `Warning: the credential was saved, but the file could not be synced or restricted (${error.code ?? 'error'}).`,
++    );
++  } finally {
++    await file.close().catch(() => {});
++  }
++}
++
++/** Deletes only this module's own temporary files, and only ones an interrupted save left behind. */
++async function removeStaleTemporaries(dir) {
++  for (const name of await readdir(dir)) {
++    if (!TEMPORARY_NAME.test(name)) continue;
++    const path = join(dir, name);
++    const info = await lstat(path).catch(() => null);
++    if (info?.isFile() && Date.now() - info.mtimeMs > TEMPORARY_STALE_MS)
++      await unlink(path).catch(() => {});
++  }
++}
++
++function processAlive(pid) {
++  try {
++    process.kill(pid, 0);
++    return true;
++  } catch (error) {
++    return error.code === 'EPERM';
++  }
++}
++
++/** Content and age of the lock file, read through one handle so both describe the same file. */
++async function inspect(lockPath) {
++  let handle;
++  try {
++    handle = await open(lockPath, 'r');
++  } catch (error) {
++    if (error.code === 'ENOENT') return null;
++    throw error;
++  }
++  try {
++    const [info, content] = [await handle.stat(), await handle.readFile('utf8')];
++    return { content, modifiedMs: info.mtimeMs, dev: info.dev, ino: info.ino };
++  } finally {
++    await handle.close();
++  }
++}
++
++/**
++ * A holder on this host is judged only by whether its process runs: a slow but live holder is never
++ * broken, however old its lock. A record from an earlier boot, or with our own pid but not written
++ * by this process, belongs to a process that is gone even though the pid is in use again. Age
++ * decides only where liveness cannot be checked: a holder on another host (after staleMs) or a
++ * lock whose record was never written (after a short grace).
++ */
++function abandoned({ content, modifiedMs }, staleMs) {
++  const age = Date.now() - modifiedMs;
++  let holder;
++  try {
++    holder = JSON.parse(content);
++  } catch {
++    holder = null;
++  }
++  if (typeof holder !== 'object' || holder === null) return age > UNWRITTEN_GRACE_MS;
++  if (holder.host === hostname() && Number.isInteger(holder.pid)) {
++    if (BOOT_ID && typeof holder.boot === 'string' && holder.boot !== BOOT_ID) return true;
++    if (holder.pid === process.pid) return !ownNonces.has(holder.nonce);
++    return !processAlive(holder.pid);
++  }
++  return age > staleMs;
++}
++const sameLock = (a, b) => a.dev === b.dev && a.ino === b.ino && a.content === b.content;
++
++/**
++ * Removes the lock if it is abandoned; returns true when it did.
++ *
++ * Only the lock's owner, or a process holding `<lock>.break`, ever deletes the lock, and the breaker
++ * judges the lock again while holding the breaker. Two waiters that both saw the same abandoned lock
++ * therefore cannot both delete it: the second one finds the first one's fresh lock and keeps it.
++ * Nothing is renamed or hard-linked, so no step can move a live lock or depend on link() support.
++ * The one remaining gap is a breaker left by a crash: after BREAKER_STALE_MS it is cleared, and two
++ * waiters that clear it at the same moment may both break.
++ */
++async function breakIfAbandoned(lockPath, staleMs) {
++  const breaker = lockPath + '.break';
++  let handle;
++  try {
++    handle = await open(breaker, 'wx', 0o600);
++  } catch (error) {
++    if (error.code !== 'EEXIST') throw error;
++    const info = await stat(breaker).catch(() => null);
++    if (info && Date.now() - info.mtimeMs > BREAKER_STALE_MS) await unlink(breaker).catch(() => {});
++    return false;
++  }
++  await handle.close();
++  try {
++    const record = await inspect(lockPath);
++    if (!record || !abandoned(record, staleMs)) return false;
++    // Delete only the very file that was judged: same inode, same record, read again just now.
++    const current = await inspect(lockPath);
++    if (!current || !sameLock(record, current)) return false;
++    await unlink(lockPath).catch((error) => {
++      if (error.code !== 'ENOENT') throw error;
++    });
++    return true;
++  } finally {
++    await unlink(breaker).catch(() => {});
++  }
++}
++
++/** Creates the lock with our owner record; false when another process holds it. */
++async function tryAcquire(lockPath, owner, createLock) {
++  let file;
++  try {
++    file = await createLock(lockPath);
++  } catch (error) {
++    if (error.code === 'EEXIST') return false;
++    throw error;
++  }
++  try {
++    await file.writeFile(owner);
++    await file.close();
++  } catch (error) {
++    await file.close().catch(() => {});
++    // An unwritten lock would make every other command wait for the grace period.
++    await unlink(lockPath).catch(() => {});
++    throw error;
++  }
++  // A lock broken as abandoned before our record landed belongs to nobody, or to someone else.
++  return (await readFile(lockPath, 'utf8').catch(() => null)) === owner;
++}
++
++/**
++ * Runs `action` while holding `<path>.lock`, the one boundary that every local credential change
++ * (login, logout, completion) shares, so a read-then-write cannot overwrite a newer write.
++ */
++export async function withCredentialLock(
++  path,
++  action,
++  {
++    waitMs = LOCK_WAIT_MS,
++    staleMs = LOCK_STALE_MS,
++    createLock = (lockPath) => open(lockPath, 'wx', 0o600),
++  } = {},
++) {
++  // Keyed to the configured path, not a symlink target: every process derives the same name from
++  // TICKETS_CONFIG_DIR even while a link is being changed, and lock files stay in the private config
++  // directory instead of appearing in, say, a dotfiles repository.
++  const lockPath = path + '.lock';
++  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
++  const nonce = randomBytes(8).toString('hex');
++  const owner = JSON.stringify({
++    pid: process.pid,
++    host: hostname(),
++    ...(BOOT_ID ? { boot: BOOT_ID } : {}),
++    at: new Date().toISOString(),
++    nonce,
++  });
++  // Registered before the record can appear, so a contender in this process never judges it.
++  ownNonces.add(nonce);
++  try {
++    const until = Date.now() + waitMs;
++    for (let pause = 10; ;) {
++      let acquired;
++      try {
++        acquired = await tryAcquire(lockPath, owner, createLock);
++      } catch (error) {
++        if (!DIRECTORY_NOT_WRITABLE.has(error.code)) throw error;
++        // No process can create a lock in this directory, so there is no holder to wait for. Going
++        // ahead is what the plain writeFile did; the save still fails if the file is read-only too.
++        warnOnce(
++          `Warning: ${dirname(path)} is not writable (${error.code}); concurrent tasks-app commands are not serialized.`,
++        );
++        return await action();
++      }
++      if (acquired) break;
++      if (await breakIfAbandoned(lockPath, staleMs)) continue;
++      if (Date.now() + pause > until)
++        throw Object.assign(
++          new Error(
++            `Another tasks-app process is changing ${path}; try again in a moment (lock: ${lockPath})`,
++          ),
++          { code: 'CONFIG_LOCKED' },
++        );
++      await sleep(pause);
++      pause = Math.min(pause * 2, 200);
++    }
++    try {
++      return await action();
++    } finally {
++      const current = await readFile(lockPath, 'utf8').catch(() => null);
++      if (current === owner) await unlink(lockPath).catch(() => {});
++    }
++  } finally {
++    ownNonces.delete(nonce);
++  }
++}
+diff --git a/packages/cli/tickets.mjs b/packages/cli/tickets.mjs
+index 57f5c4536703a9446f02e04dd37190396954b9dc..72e05d30802273d3cf6650669c9e3f885fac219e 100644
+--- a/packages/cli/tickets.mjs
++++ b/packages/cli/tickets.mjs
+@@ -2,7 +2,9 @@
+ import { PRODUCT_NAME, PRODUCT_VERSION } from '../config/product.mjs';
+ import { resolveDevelopment } from '../config/development.mjs';
+ import { parseArgs } from 'node:util';
+-import { readFile, writeFile, mkdir, chmod } from 'node:fs/promises';
++import { readFile } from 'node:fs/promises';
++import { saveCredential, withCredentialLock } from './credential-store.mjs';
++import { completeStoredCredentialOrWarn } from './credential-completion.mjs';
+ import { homedir } from 'node:os';
+ import { join } from 'node:path';
+ import { TicketsClient } from '../sdk/index.mjs';
+@@ -94,10 +96,176 @@ function print(v, json) {
+   } else console.log(JSON.stringify(v, null, 2));
+ }
+ async function save(content) {
+-  await mkdir(dir, { recursive: true, mode: 0o700 });
+-  await writeFile(configPath, JSON.stringify(content), { mode: 0o600 });
+-  await chmod(configPath, 0o600);
++  await saveCredential(configPath, content);
+ }
++/** Every local credential change runs inside this one lock (see credential-store.mjs). */
++function lock(action) {
++  return withCredentialLock(configPath, action);
++}
++function timeoutMs(o) {
++  const timeout = o['timeout-ms'] === undefined ? 15000 : Number(o['timeout-ms']);
++  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
++    throw Object.assign(new Error('--timeout-ms must be an integer from1 to60000'), {
++      status: 422,
++    });
++  return timeout;
++}
++async function logout() {
++  await lock(() => save({}));
++  console.log('Local credential removed. Revoke the server token in Settings if needed.');
++}
++/** The client for every command except auth; a pending stored sign-in is completed first. */
++async function signedInClient({ url, config, timeout }) {
++  assertStoredOrigin(url, config);
++  const token = required(process.env.TICKETS_TOKEN || config.token, 'TICKETS_TOKEN or auth login'),
++    client = new TicketsClient({ url, token, timeout });
++  if (!process.env.TICKETS_TOKEN)
++    await completeStoredCredentialOrWarn({ config, save, load, lock, client }, terminal);
++  return client;
++}
++/** Per-run state shared by the command handlers; the catalog is fetched at most once. */
++function commandContext(client, o) {
++  let cached;
++  const catalog = () => (cached ??= client.catalog());
++  return {
++    client,
++    o,
++    catalog,
++    async team(v) {
++      required(v, '--team');
++      return required(
++        (await catalog()).teams.find((t) => t.id === v || t.key === v)?.id,
++        'valid team',
++      );
++    },
++    async person(v) {
++      if (v === 'none') return null;
++      return required(
++        (await catalog()).people.find((u) => u.id === v || u.email === v)?.id,
++        'valid assignee',
++      );
++    },
++  };
++}
++
++async function listIssues({ client, o, team }) {
++  const filter = {
++    q: o.q,
++    assignee_id: o.assignee,
++    status_id: o.status,
++    team_id: o.team ? await team(o.team) : undefined,
++  };
++  if (!o.all) return client.listIssues(filter);
++  const issues = [];
++  for await (const issue of client.issues(filter)) issues.push(issue);
++  return issues;
++}
++async function createIssue({ client, o, team, person }) {
++  return client.createIssue(
++    {
++      team_id: await team(o.team),
++      title: required(o.title, '--title'),
++      description: await body(o),
++      ...(o.assignee ? { assignee_id: await person(o.assignee) } : {}),
++      ...(o.status ? { status_id: o.status } : {}),
++      ...(o.priority ? { priority: Number(o.priority) } : {}),
++    },
++    { idempotencyKey: o['idempotency-key'] },
++  );
++}
++async function updateFields(patch, { o, person }) {
++  if (o.title) patch.title = o.title;
++  if (o.status) patch.status_id = o.status;
++  if (o.priority !== undefined) patch.priority = Number(o.priority);
++  if (o.due) patch.due_date = o.due === 'none' ? null : o.due;
++  if (o.assignee) patch.assignee_id = await person(o.assignee);
++  if (o.body !== undefined || o['body-file']) patch.description = await body(o);
++}
++/** update, archive and restore are one versioned PATCH with different fields. */
++async function patchIssue(context, key, action) {
++  const patch = { version: Number(required(context.o.version, '--version')) };
++  if (action === 'archive') patch.archived = true;
++  else if (action === 'restore') {
++    patch.archived = false;
++    patch.deleted = false;
++  } else await updateFields(patch, context);
++  return context.client.updateIssue(required(key, 'issue key'), patch);
++}
++async function commentOnIssue({ client, o }, key) {
++  return client.comment(
++    required(key, 'issue key'),
++    required(await body(o), '--body or --body-file'),
++  );
++}
++async function linkIssue({ client, o }, key) {
++  const target = await client.issue(required(o.target, '--target'));
++  return client.request(
++    `/api/v1/issues/${encodeURIComponent(required(key, 'issue key'))}/relations`,
++    {
++      method: 'POST',
++      body: { target_id: target.id, type: required(o.type, '--type') },
++    },
++  );
++}
++// Maps, not object literals: a subcommand such as "constructor" must be unknown, not inherited.
++const issueCommands = new Map([
++  ['list', listIssues],
++  ['get', ({ client }, key) => client.issue(required(key, 'issue key'))],
++  ['create', createIssue],
++  ['update', patchIssue],
++  ['archive', patchIssue],
++  ['restore', patchIssue],
++  ['comment', commentOnIssue],
++  ['link', linkIssue],
++]);
++async function runIssueCommand(context, [, action, key]) {
++  const command = issueCommands.get(action);
++  if (!command) throw new Error('Unknown issues command');
++  return command(context, key, action);
++}
++
++async function collectionBody(name, { o, team }) {
++  if (name === 'projects')
++    return {
++      name: required(o.name, '--name'),
++      description: await body(o),
++      team_ids: [await team(o.team)],
++    };
++  return {
++    name: required(o.name, '--name'),
++    team_id: await team(o.team),
++    start_date: required(o.start, '--start'),
++    end_date: required(o.end, '--end'),
++  };
++}
++/** projects and cycles share list and create. */
++async function runCollectionCommand(context, [name, action]) {
++  if (action === 'list') return context.client.request('/api/v1/' + name);
++  if (action !== 'create') throw new Error('Unknown command');
++  const payload = await collectionBody(name, context);
++  return context.client.request('/api/v1/' + name, { method: 'POST', body: payload });
++}
++
++const commands = new Map([
++  ['catalog', ({ catalog }) => catalog()],
++  [
++    'api',
++    async ({ client, o }, [, method, path]) =>
++      client.request(required(path, 'path'), {
++        method: required(method, 'method').toUpperCase(),
++        body: o.data ? JSON.parse(o.data) : undefined,
++      }),
++  ],
++  ['issues', runIssueCommand],
++  ['projects', runCollectionCommand],
++  ['cycles', runCollectionCommand],
++]);
++async function runCommand(context, positionals) {
++  const command = commands.get(positionals[0]);
++  if (!command) throw new Error('Unknown command. Run tickets --help.');
++  return command(context, positionals);
++}
++
+ async function main() {
+   const { values: o, positionals: p } = parseArgs({
+     allowPositionals: true,
+@@ -108,120 +276,15 @@ async function main() {
+     console.log(usage);
+     return;
+   }
+-  const timeout = o['timeout-ms'] === undefined ? 15000 : Number(o['timeout-ms']);
+-  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
+-    throw Object.assign(new Error('--timeout-ms must be an integer from1 to60000'), {
+-      status: 422,
+-    });
++  const timeout = timeoutMs(o);
+   const config = await load(),
+     url =
+       o.url || process.env.TICKETS_URL || config.url || resolveDevelopment(process.env).apiTarget;
+   if (p[0] === 'auth' && p[1] === 'login')
+-    return authLogin({ o, url, config, timeout, required, terminal, save });
+-  if (p[0] === 'auth' && p[1] === 'logout') {
+-    await save({});
+-    console.log('Local credential removed. Revoke the server token in Settings if needed.');
+-    return;
+-  }
+-  assertStoredOrigin(url, config);
+-  const token = required(process.env.TICKETS_TOKEN || config.token, 'TICKETS_TOKEN or auth login'),
+-    client = new TicketsClient({ url, token, timeout });
+-  let result, cached;
+-  const catalog = () => (cached ??= client.catalog());
+-  async function team(v) {
+-    required(v, '--team');
+-    return required(
+-      (await catalog()).teams.find((t) => t.id === v || t.key === v)?.id,
+-      'valid team',
+-    );
+-  }
+-  async function person(v) {
+-    if (v === 'none') return null;
+-    return required(
+-      (await catalog()).people.find((u) => u.id === v || u.email === v)?.id,
+-      'valid assignee',
+-    );
+-  }
+-  if (p[0] === 'catalog') result = await catalog();
+-  else if (p[0] === 'api')
+-    result = await client.request(required(p[2], 'path'), {
+-      method: required(p[1], 'method').toUpperCase(),
+-      body: o.data ? JSON.parse(o.data) : undefined,
+-    });
+-  else if (p[0] === 'issues') {
+-    const key = p[2];
+-    if (p[1] === 'list') {
+-      const f = {
+-        q: o.q,
+-        assignee_id: o.assignee,
+-        status_id: o.status,
+-        team_id: o.team ? await team(o.team) : undefined,
+-      };
+-      if (o.all) {
+-        result = [];
+-        for await (const i of client.issues(f)) result.push(i);
+-      } else result = await client.listIssues(f);
+-    } else if (p[1] === 'get') result = await client.issue(required(key, 'issue key'));
+-    else if (p[1] === 'create')
+-      result = await client.createIssue(
+-        {
+-          team_id: await team(o.team),
+-          title: required(o.title, '--title'),
+-          description: await body(o),
+-          ...(o.assignee ? { assignee_id: await person(o.assignee) } : {}),
+-          ...(o.status ? { status_id: o.status } : {}),
+-          ...(o.priority ? { priority: Number(o.priority) } : {}),
+-        },
+-        { idempotencyKey: o['idempotency-key'] },
+-      );
+-    else if (['update', 'archive', 'restore'].includes(p[1])) {
+-      const patch = { version: Number(required(o.version, '--version')) };
+-      if (p[1] === 'archive') patch.archived = true;
+-      else if (p[1] === 'restore') {
+-        patch.archived = false;
+-        patch.deleted = false;
+-      } else {
+-        if (o.title) patch.title = o.title;
+-        if (o.status) patch.status_id = o.status;
+-        if (o.priority !== undefined) patch.priority = Number(o.priority);
+-        if (o.due) patch.due_date = o.due === 'none' ? null : o.due;
+-        if (o.assignee) patch.assignee_id = await person(o.assignee);
+-        if (o.body !== undefined || o['body-file']) patch.description = await body(o);
+-      }
+-      result = await client.updateIssue(required(key, 'issue key'), patch);
+-    } else if (p[1] === 'comment')
+-      result = await client.comment(
+-        required(key, 'issue key'),
+-        required(await body(o), '--body or --body-file'),
+-      );
+-    else if (p[1] === 'link') {
+-      const target = await client.issue(required(o.target, '--target'));
+-      result = await client.request(
+-        `/api/v1/issues/${encodeURIComponent(required(key, 'issue key'))}/relations`,
+-        { method: 'POST', body: { target_id: target.id, type: required(o.type, '--type') } },
+-      );
+-    } else throw new Error('Unknown issues command');
+-  } else if (['projects', 'cycles'].includes(p[0])) {
+-    if (p[1] === 'list') result = await client.request('/api/v1/' + p[0]);
+-    else if (p[1] === 'create')
+-      result = await client.request('/api/v1/' + p[0], {
+-        method: 'POST',
+-        body:
+-          p[0] === 'projects'
+-            ? {
+-                name: required(o.name, '--name'),
+-                description: await body(o),
+-                team_ids: [await team(o.team)],
+-              }
+-            : {
+-                name: required(o.name, '--name'),
+-                team_id: await team(o.team),
+-                start_date: required(o.start, '--start'),
+-                end_date: required(o.end, '--end'),
+-              },
+-      });
+-    else throw new Error('Unknown command');
+-  } else throw new Error('Unknown command. Run tickets --help.');
++    return authLogin({ o, url, config, timeout, required, terminal, save, load, lock });
++  if (p[0] === 'auth' && p[1] === 'logout') return logout();
++  const client = await signedInClient({ url, config, timeout });
++  const result = await runCommand(commandContext(client, o), p);
+   print(result, o.json || !process.stdout.isTTY);
+ }
+ main().catch((e) => {
+diff --git a/packages/contracts/request-types.ts b/packages/contracts/request-types.ts
+index b57db9396666e6140532dae4c303ecef01abe378..acf0288c84b1a4529d367a139f438fd4a1046bdc 100644
+--- a/packages/contracts/request-types.ts
++++ b/packages/contracts/request-types.ts
+@@ -22,6 +22,8 @@ export type Comment = { "body": string };
+ export type CommentPatch = { "body": string; "version": number };
+ export type Login = { "email": string; "password": string; "workspace_slug"?: string };
+ export type CliAuthorize = { "redirect_uri": string; "state": string; "code_challenge": string; "code_challenge_method": "S256"; "name"?: string; "approved": boolean };
++export type CliComplete = { "id": string };
++export type CliDeviceStart = { "expires_in"?: number };
+ export type CliDeviceApprove = { "user_code": string };
+ export type CliToken = { "grant_type": "authorization_code" | "device_code"; "code"?: string; "code_verifier"?: string; "redirect_uri"?: string; "device_code"?: string };
+ export type ForgotPassword = { "email": string };
+@@ -30,7 +32,7 @@ export type TeamRename = { "name": string; "expected_name": string };
+ export type TeamDelete = { "confirm_key": string };
+ export type Invite = { "email": string; "role": "admin" | "member" | "viewer"; "delivery"?: "email" };
+ export type AcceptInvite = { "token": string; "name": string; "password": string };
+-export type Token = { "name": string; "scopes": Array<"read" | "write" | "admin">; "days"?: number };
++export type Token = { "name": string; "scopes": Array<"read" | "write" | "admin">; "days"?: number; "never_expires"?: boolean };
+ export type MemberRole = { "role": "owner" | "admin" | "member" | "viewer" };
+ export type Profile = { "name": string };
+ export type Team = { "key": string; "name": string };
+diff --git a/packages/contracts/schemas.mjs b/packages/contracts/schemas.mjs
+index ab1dc25e42765ec95a14b31067e1cd026c08b8a2..3bd01cc905dcdc1b7146699fc6d34c086c645bce 100644
+--- a/packages/contracts/schemas.mjs
++++ b/packages/contracts/schemas.mjs
+@@ -267,6 +267,8 @@ export const schemas = {
+     },
+     ['redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'approved'],
+   ),
++  CliComplete: object({ id: uuid }, ['id']),
++  CliDeviceStart: object({ expires_in: { type: 'integer', minimum: 1, maximum: 600 } }, []),
+   CliDeviceApprove: object({ user_code: text(16, 10) }, ['user_code']),
+   CliToken: object(
+     {
+@@ -312,6 +314,7 @@ export const schemas = {
+         uniqueItems: true,
+       },
+       days: { type: 'integer', minimum: 1, maximum: 365 },
++      never_expires: { type: 'boolean' },
+     },
+     ['name', 'scopes'],
+   ),
+diff --git a/packages/db/index.mjs b/packages/db/index.mjs
+index 2ee5ff3b578839f75d66954739edc598aa76cc78..af269da5472214b4697ee8fd36dacdf7e5b15208 100644
+--- a/packages/db/index.mjs
++++ b/packages/db/index.mjs
+@@ -225,6 +225,7 @@ const migrations = [
+   { version: 7, path: './migrations/0007_imported_files.sql' },
+   { version: 8, path: './migrations/0008_mcp_oauth.sql' },
+   { version: 9, path: './migrations/0009_history_workspace_id.sql' },
++  { version: 10, path: './migrations/0010_durable_cli_credentials.sql' },
+ ];
+ export const CURRENT_SCHEMA_VERSION = migrations.at(-1).version;
+ export async function migrate(db) {
+diff --git a/packages/db/migrations/0010_durable_cli_credentials.sql b/packages/db/migrations/0010_durable_cli_credentials.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ed81adf7b6bdc2c3d0077cfc08133a28fc20f7c
+--- /dev/null
++++ b/packages/db/migrations/0010_durable_cli_credentials.sql
+@@ -0,0 +1,20 @@
++-- Preserve finite token expiry for existing rows and rollback compatibility.
++ALTER TABLE api_tokens ADD COLUMN never_expires INTEGER NOT NULL DEFAULT 0 CHECK (never_expires IN (0, 1));
++ALTER TABLE api_tokens ADD COLUMN cli_delivery INTEGER NOT NULL DEFAULT 0 CHECK (cli_delivery IN (0, 1, 2));
++
++-- Only HMAC hashes of pending user codes are stored; no credential or identity is granted here.
++CREATE TABLE cli_device_requests (
++  hash TEXT PRIMARY KEY,
++  expires_at TEXT NOT NULL
++);
++CREATE INDEX cli_device_requests_expiry ON cli_device_requests(expires_at);
++
++CREATE TABLE cli_credential_deliveries (
++  hash TEXT PRIMARY KEY,
++  token_id TEXT NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
++  payload TEXT NOT NULL,
++  expires_at TEXT NOT NULL
++);
++CREATE INDEX cli_credential_deliveries_expiry ON cli_credential_deliveries(expires_at);
++-- Token deletes cascade here (revocation, password reset); without this they scan the table.
++CREATE INDEX cli_credential_deliveries_token ON cli_credential_deliveries(token_id);
+diff --git a/packages/server/core/modules.mjs b/packages/server/core/modules.mjs
+index 535b5182ddcb07fd8bd8d211dc3d9597e1ace70c..3c8a65cbb646a68e0f13fb4ea0eed0c83593eaba 100644
+--- a/packages/server/core/modules.mjs
++++ b/packages/server/core/modules.mjs
+@@ -1,3 +1,4 @@
++import { deliveryLock } from '../modules/integrations/slack-state.mjs';
+ import { assert, requirePermission } from './errors.mjs';
+ export const MODULES = Object.freeze([
+   {
+@@ -78,6 +79,7 @@ export async function assertModule(tx, workspace, module) {
+ }
+ export async function setModule(tx, actor, module, enabled) {
+   requirePermission(actor, 'admin');
++  if (module === 'slack') await tx.lock(deliveryLock(actor.workspace_id));
+   const descriptor = MODULES.find((m) => m.id === module);
+   assert(descriptor, 404, 'NOT_FOUND', 'Unknown module');
+   assert(
+diff --git a/packages/server/http.mjs b/packages/server/http.mjs
+index 4b0ea874a2c8bed6a4774db075203ea9e91b3f51..63f65d053d0f975fad6222095ae14ae21c7d6048 100644
+--- a/packages/server/http.mjs
++++ b/packages/server/http.mjs
+@@ -45,7 +45,10 @@ export async function rawBody(request, max = 1024 * 1024) {
+   }
+   return Buffer.concat(parts);
+ }
+-export async function body(request, schema) {
++export async function body(request, schema, { allowEmpty = false } = {}) {
++  // HTTP adapters can wrap an empty POST in a stream; inspect its bounded bytes.
++  const bytes = allowEmpty ? await rawBody(request) : undefined;
++  if (bytes?.length === 0) return validate({}, schema);
+   assert(
+     request.headers.get('content-type')?.startsWith('application/json'),
+     415,
+@@ -54,7 +57,7 @@ export async function body(request, schema) {
+   );
+   let value;
+   try {
+-    value = JSON.parse((await rawBody(request)).toString());
++    value = JSON.parse((bytes ?? (await rawBody(request))).toString());
+   } catch (e) {
+     if (e instanceof AppError) throw e;
+     throw new AppError(400, 'INVALID_JSON', 'Malformed JSON body');
+diff --git a/packages/server/modules/identity/cli-auth-routes.mjs b/packages/server/modules/identity/cli-auth-routes.mjs
+index 465eaccc13c8b57682c6de8eae7c03645d903584..2e683e85694f78b8519dd3b2efa1a182374e8378 100644
+--- a/packages/server/modules/identity/cli-auth-routes.mjs
++++ b/packages/server/modules/identity/cli-auth-routes.mjs
+@@ -4,6 +4,7 @@
+ import { assert, requirePermission } from '../../core/errors.mjs';
+ import { schemas } from '../../../contracts/schemas.mjs';
+ import * as cliAuth from './cli-auth.mjs';
++import { completeCredentialDelivery } from './cli-credential-delivery.mjs';
+ import * as identity from './service.mjs';
+ 
+ const NO_STORE = { 'cache-control': 'no-store' };
+@@ -29,7 +30,30 @@ export function cliAuthRoutes({ db, body, json, signingKey, origin }) {
+     return run(false, fn);
+   }
+   return new Map([
+-    ['POST /api/auth/cli/device', async () => json(cliAuth.startDevice({ signingKey, origin }))],
++    [
++      'POST /api/auth/cli/complete',
++      async (request, { run }) => {
++        const input = await body(request, schemas.CliComplete);
++        return json(
++          await run(false, (tx, actor) => completeCredentialDelivery(tx, actor, input)),
++          200,
++          NO_STORE,
++        );
++      },
++    ],
++    [
++      'POST /api/auth/cli/device',
++      async (request) => {
++        const input = await body(request, schemas.CliDeviceStart, { allowEmpty: true });
++        return json(
++          await db.transaction((tx) =>
++            cliAuth.startDeviceRequest(tx, { signingKey, origin, ...input }),
++          ),
++          200,
++          NO_STORE,
++        );
++      },
++    ],
+     [
+       'POST /api/auth/cli/authorize',
+       async (request, { run, credentials }) => {
+diff --git a/packages/server/modules/identity/cli-auth.mjs b/packages/server/modules/identity/cli-auth.mjs
+index 59b3c51a072ec3af74c6a4d5a816b7db4a695d4d..cefb8927fdf22f3f5fa318b8b0e6d3a4e104460a 100644
+--- a/packages/server/modules/identity/cli-auth.mjs
++++ b/packages/server/modules/identity/cli-auth.mjs
+@@ -1,15 +1,15 @@
+ // Browser sign-in for the tasks-app CLI (`tasks-app auth login --url <origin>`).
+ //
+-// Two grants, both ending in an ordinary expiring personal API token minted by issueToken():
++// Two grants, both ending in an origin-bound, revocable personal API token minted by issueToken():
+ //  - loopback (RFC 8252): the CLI listens on 127.0.0.1, sends the browser to /cli/authorize with
+ //    state + S256 PKCE, and receives a one-time code on http://127.0.0.1:<port>/callback;
+ //  - device code (RFC 8628 shape) for machines without a usable browser. The device_code is signed
+-//    and expiring, so starting a request writes nothing; the user_code is derived from it.
++//    and expiring; a short-lived registered request proves that the typed user_code is still active.
+ //
+-// Lifetimes: a browser-approved token lives 90 days; a device-code token 30, because a code typed
+-// on behalf of another machine is the grant most open to social engineering (RFC 8628 section 5.4).
++// Login proofs expire quickly. A finite pending CLI credential becomes valid until revoked only
++// after the authenticated CLI confirms durable storage; reset and membership checks still apply.
+ //
+-// No schema change: one-time proofs live in mcp_oauth_codes (hash, user, workspace, payload, expiry).
++// One-time approval proofs live in mcp_oauth_codes (hash, user, workspace, payload, expiry).
+ // Their keys are HMACs under the server secret, so no client-chosen string (for example one sent to
+ // the MCP token endpoint, which hashes whatever code it is given) can hash onto a CLI row. Codes are
+ // consumed with a conditional DELETE. Tokens are minted only at exchange time, after PKCE or the
+@@ -18,12 +18,11 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
+ import { AppError, assert, requirePermission } from '../../core/errors.mjs';
+ import { constantEqual, now } from '../../core/crypto.mjs';
+ import { issueToken, sessionScopes } from './service.mjs';
++import { deliverCredential } from './cli-credential-delivery.mjs';
+ 
+ const CODE_SECONDS = 300;
+ const DEVICE_SECONDS = 600;
+ const DEVICE_INTERVAL_SECONDS = 5;
+-const TOKEN_DAYS = 90;
+-const DEVICE_TOKEN_DAYS = 30;
+ // Without vowels or look-alikes so a code read aloud or typed cannot spell words or be misread.
+ const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+ const USER_CODE_LENGTH = 10;
+@@ -100,12 +99,12 @@ export function normalizeUserCode(value) {
+   return shaped && checkLetter(code.slice(0, -1)) === code.at(-1) ? code : null;
+ }
+ 
+-/** Stateless: nothing is stored until a signed-in user approves the displayed code. */
+-export function startDevice({ signingKey, origin }) {
++/** Make a signed device proof; the HTTP endpoint registers it before showing its user code. */
++export function startDevice({ signingKey, origin, expires_in = DEVICE_SECONDS }) {
+   const nonce = randomBytes(16).toString('base64url'),
+-    payload = Buffer.from(
+-      JSON.stringify({ exp: Date.now() + DEVICE_SECONDS * 1000, nonce }),
+-    ).toString('base64url'),
++    payload = Buffer.from(JSON.stringify({ exp: Date.now() + expires_in * 1000, nonce })).toString(
++      'base64url',
++    ),
+     mac = createHmac('sha256', signingKey).update(`cli-device:${payload}`).digest('base64url'),
+     user = formatUserCode(userCode(signingKey, nonce)),
+     verification = new URL('/cli/device', origin);
+@@ -114,10 +113,28 @@ export function startDevice({ signingKey, origin }) {
+     user_code: user,
+     verification_uri: verification.href,
+     origin,
+-    expires_in: DEVICE_SECONDS,
++    expires_in,
+     interval: DEVICE_INTERVAL_SECONDS,
+   };
+ }
++
++/**
++ * Register the actual approval window so the browser cannot approve a dead, stateless code.
++ * No limiter: the endpoint is anonymous, so one shared bucket would let anyone lock every user out
++ * of device sign-in. Each row expires with its code and expired rows are swept here.
++ */
++export async function startDeviceRequest(tx, options) {
++  const device = startDevice(options);
++  const code = normalizeUserCode(device.user_code);
++  await tx.exec('DELETE FROM cli_device_requests WHERE expires_at<=?', [now()]);
++  await tx.exec('DELETE FROM cli_credential_deliveries WHERE expires_at<=?', [now()]);
++  await tx.exec('INSERT INTO cli_device_requests(hash,expires_at) VALUES(?,?)', [
++    codeHash(options.signingKey, 'device', code),
++    expires(device.expires_in),
++  ]);
++  return device;
++}
++
+ function openDeviceCode(signingKey, value) {
+   const [prefix, payload, mac, ...rest] = String(value ?? '').split('.');
+   assert(
+@@ -189,6 +206,7 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
+   assert(code, 400, 'invalid_request', 'Enter the code exactly as the terminal shows it');
+   await tx.exec('DELETE FROM mcp_oauth_codes WHERE expires_at<?', [now()]);
+   const hash = codeHash(signingKey, 'device', code);
++  await tx.lock('cli-auth:' + hash);
+   assert(
+     !(await tx.one('SELECT hash FROM mcp_oauth_codes WHERE hash IN (?,?)', [
+       hash,
+@@ -198,6 +216,16 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
+     'already_approved',
+     'This code was already approved',
+   );
++  const pending = await tx.one(
++    'SELECT expires_at FROM cli_device_requests WHERE hash=? AND expires_at>?',
++    [hash, now()],
++  );
++  assert(
++    pending,
++    400,
++    'expired_token',
++    'This sign-in code expired or is not active. Run login again in the terminal.',
++  );
+   await tx.exec(
+     'INSERT INTO mcp_oauth_codes(hash,user_id,workspace_id,payload,expires_at) VALUES(?,?,?,?,?)',
+     [
+@@ -209,7 +237,7 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
+         name: 'tasks-app CLI (device code)',
+         session: actor.token_hash,
+       }),
+-      expires(DEVICE_SECONDS),
++      pending.expires_at,
+     ],
+   );
+   return { ok: true };
+@@ -242,7 +270,8 @@ async function mint(tx, row, grant, origin) {
+   const token = await issueToken(tx, actor, {
+     name: `CLI ${grant.name}`.slice(0, 100),
+     scopes,
+-    days: grant.kind === 'cli-device' ? DEVICE_TOKEN_DAYS : TOKEN_DAYS,
++    days: grant.kind === 'cli-device' ? 30 : 90,
++    cli_pending: true,
+   });
+   const profile = await tx.one(
+     'SELECT u.name AS user_name,u.email,w.name AS workspace_name,w.slug FROM users u,workspaces w WHERE u.id=? AND w.id=?',
+@@ -254,6 +283,7 @@ async function mint(tx, row, grant, origin) {
+     id: token.id,
+     scopes: token.scopes,
+     expires_at: token.expires_at,
++    delivery_pending: true,
+     origin,
+     user: { name: profile.user_name, email: profile.email },
+     workspace: { name: profile.workspace_name, slug: profile.slug },
+@@ -329,12 +359,15 @@ async function exchangeDevice(tx, input, { signingKey, origin }) {
+ }
+ /** The token endpoint. Every failure is an AppError, which rolls back, so a failed attempt consumes nothing. */
+ export function exchange(tx, input, options) {
+-  if (input.grant_type === 'authorization_code') return exchangeLoopback(tx, input, options);
+   assert(
+-    input.grant_type === 'device_code',
++    ['authorization_code', 'device_code'].includes(input.grant_type),
+     400,
+     'unsupported_grant_type',
+     'Unsupported grant type',
+   );
+-  return exchangeDevice(tx, input, options);
++  return deliverCredential(tx, input, options, () =>
++    input.grant_type === 'authorization_code'
++      ? exchangeLoopback(tx, input, options)
++      : exchangeDevice(tx, input, options),
++  );
+ }
+diff --git a/packages/server/modules/identity/cli-credential-delivery.mjs b/packages/server/modules/identity/cli-credential-delivery.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b8536360ce9557c3e6a8cd1623f3be9959bdd3b
+--- /dev/null
++++ b/packages/server/modules/identity/cli-credential-delivery.mjs
+@@ -0,0 +1,103 @@
++import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
++import { AppError, assert, requirePermission } from '../../core/errors.mjs';
++import { now } from '../../core/crypto.mjs';
++
++const DELIVERY_SECONDS = 60;
++// Both values bind the exact proof (loopback code + PKCE verifier, or the device code); the server
++// stores neither. The row is found by `proofHash`, but only `deliveryKey` decrypts it, so a database
++// dump plus AUTH_SECRET cannot recover a delivered token without the requester's own proof.
++const proofMac = (signingKey, label, origin, input) =>
++  createHmac('sha256', signingKey).update(
++    JSON.stringify([
++      label,
++      origin,
++      input.grant_type,
++      input.code ?? '',
++      input.code_verifier ?? '',
++      input.redirect_uri ?? '',
++      input.device_code ?? '',
++    ]),
++  );
++const proofHash = (signingKey, origin, input) =>
++  proofMac(signingKey, 'cli-delivery-proof:v1', origin, input).digest('hex');
++const deliveryKey = (signingKey, origin, input) =>
++  proofMac(signingKey, 'cli-delivery-key:v2', origin, input).digest();
++
++function seal(value, key, hash) {
++  const nonce = randomBytes(12);
++  const cipher = createCipheriv('aes-256-gcm', key, nonce);
++  cipher.setAAD(Buffer.from(hash));
++  const encrypted = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
++  return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
++}
++
++function open(value, key, hash) {
++  try {
++    const bytes = Buffer.from(value, 'base64url');
++    const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
++    decipher.setAAD(Buffer.from(hash));
++    decipher.setAuthTag(bytes.subarray(12, 28));
++    return JSON.parse(
++      Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8'),
++    );
++  } catch {
++    throw new AppError(
++      500,
++      'DELIVERY_UNAVAILABLE',
++      'The saved sign-in response could not be recovered',
++    );
++  }
++}
++
++/** A lost exchange response can be replayed only with its exact proof, for sixty seconds. */
++export async function deliverCredential(tx, input, { signingKey, origin }, mint) {
++  const hash = proofHash(signingKey, origin, input);
++  await tx.lock('cli-delivery:' + hash);
++  const cached = await tx.one(
++    'SELECT d.payload FROM cli_credential_deliveries d JOIN api_tokens t ON t.id=d.token_id WHERE d.hash=? AND d.expires_at>? AND t.cli_delivery=1 AND t.expires_at>?',
++    [hash, now(), now()],
++  );
++  if (cached) return open(cached.payload, deliveryKey(signingKey, origin, input), hash);
++  const issued = await mint();
++  await tx.exec('DELETE FROM cli_credential_deliveries WHERE expires_at<=?', [now()]);
++  await tx.exec(
++    'INSERT INTO cli_credential_deliveries(hash,token_id,payload,expires_at) VALUES(?,?,?,?)',
++    [
++      hash,
++      issued.id,
++      seal(issued, deliveryKey(signingKey, origin, input), hash),
++      new Date(Date.now() + DELIVERY_SECONDS * 1000).toISOString(),
++    ],
++  );
++  return issued;
++}
++
++/** Only the authenticated token being acknowledged can become permanent; the secret is already saved. */
++export async function completeCredentialDelivery(tx, actor, input) {
++  requirePermission(actor, 'read');
++  assert(
++    actor.auth_type === 'token' && actor.token_id === input.id,
++    403,
++    'TOKEN_REQUIRED',
++    'Acknowledge with the CLI credential being saved',
++  );
++  await tx.lock('identity:user:' + actor.id);
++  const token = await tx.one(
++    'SELECT cli_delivery FROM api_tokens WHERE id=? AND workspace_id=? AND user_id=? AND hash=? AND (never_expires=1 OR expires_at>?)',
++    [input.id, actor.workspace_id, actor.id, actor.token_hash, now()],
++  );
++  assert(token, 401, 'UNAUTHENTICATED', 'This credential was revoked or expired');
++  assert(
++    [1, 2].includes(token.cli_delivery),
++    403,
++    'NOT_CLI_CREDENTIAL',
++    'Only a pending CLI sign-in can be completed',
++  );
++  const updated = await tx.exec(
++    'UPDATE api_tokens SET never_expires=1,cli_delivery=2 WHERE id=? AND hash=? AND (never_expires=1 OR expires_at>?)',
++    [input.id, actor.token_hash, now()],
++  );
++  assert(updated.changes === 1, 401, 'UNAUTHENTICATED', 'This credential was revoked or expired');
++  await tx.exec('DELETE FROM cli_credential_deliveries WHERE token_id=?', [input.id]);
++  return { id: input.id, expires_at: null };
++}
+diff --git a/packages/server/modules/identity/service.mjs b/packages/server/modules/identity/service.mjs
+index 47aca21deccda77cd3f80b8b46ac31cab7622a69..7777eab25a61b3deaabc722b270a6b5f38ed870a 100644
+--- a/packages/server/modules/identity/service.mjs
++++ b/packages/server/modules/identity/service.mjs
+@@ -197,7 +197,7 @@ export async function authenticate(tx, { bearer, cookie }) {
+   if (!token) return null;
+   const isPat = Boolean(bearer);
+   const row = await tx.one(
+-    `SELECT t.*,u.id AS user_id,u.name,u.email,m.role FROM ${isPat ? 'api_tokens' : 'sessions'} t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.workspace_id=t.workspace_id WHERE t.hash=? AND t.expires_at>?`,
++    `SELECT t.*,u.id AS user_id,u.name,u.email,m.role FROM ${isPat ? 'api_tokens' : 'sessions'} t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.workspace_id=t.workspace_id WHERE t.hash=? AND ${isPat ? '(t.never_expires=1 OR t.expires_at>?)' : 't.expires_at>?'}`,
+     [sha256(token), now()],
+   );
+   if (!row) return null;
+@@ -211,6 +211,13 @@ export async function authenticate(tx, { bearer, cookie }) {
+     scopes: isPat ? JSON.parse(row.scopes).filter((s) => allowed.includes(s)) : allowed,
+     auth_type: isPat ? 'token' : 'session',
+     token_hash: sha256(token),
++    ...(isPat
++      ? {
++          token_id: row.id,
++          token_expires_at: row.never_expires === 1 ? null : row.expires_at,
++          delivery_pending: row.cli_delivery === 1,
++        }
++      : {}),
+   };
+ }
+ export async function invite(tx, actor, input) {
+@@ -307,15 +314,31 @@ export async function issueToken(tx, actor, input) {
+     'READ_SCOPE_REQUIRED',
+     'Tokens require read permission; add write/admin only when necessary',
+   );
++  assert(
++    !(input.never_expires === true && input.days !== undefined),
++    422,
++    'INVALID_TOKEN_LIFETIME',
++    'Choose either days or never_expires, not both',
++  );
++  // A bearer token must not outlive itself by minting a permanent one: only a person in the browser,
++  // or a workspace owner, may ask for a token without expiry.
++  assert(
++    input.never_expires !== true || actor.auth_type === 'session' || actor.role === 'owner',
++    403,
++    'NEVER_EXPIRES_FORBIDDEN',
++    'Only a browser session or a workspace owner can create a token without expiry',
++  );
++  const untilRevoked = input.never_expires === true;
++  const fallbackExpiry = days(input.days ?? 90);
+   const token = 'tkt_' + secret(),
+     result = {
+       id: id(),
+       name: input.name,
+       scopes: input.scopes,
+-      expires_at: days(input.days ?? 90),
++      expires_at: untilRevoked ? null : fallbackExpiry,
+     };
+   await tx.exec(
+-    'INSERT INTO api_tokens(id,hash,name,user_id,workspace_id,scopes,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)',
++    'INSERT INTO api_tokens(id,hash,name,user_id,workspace_id,scopes,expires_at,created_at,never_expires,cli_delivery) VALUES(?,?,?,?,?,?,?,?,?,?)',
+     [
+       result.id,
+       sha256(token),
+@@ -323,8 +346,10 @@ export async function issueToken(tx, actor, input) {
+       actor.id,
+       actor.workspace_id,
+       JSON.stringify(result.scopes),
+-      result.expires_at,
++      fallbackExpiry,
+       now(),
++      untilRevoked ? 1 : 0,
++      input.cli_pending === true ? 1 : 0,
+     ],
+   );
+   return { ...result, token };
+diff --git a/packages/server/modules/integrations/delivery-budget.mjs b/packages/server/modules/integrations/delivery-budget.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5be5dd738795b50f16e9c4efd2522b19a80e5bd0
+--- /dev/null
++++ b/packages/server/modules/integrations/delivery-budget.mjs
+@@ -0,0 +1,7 @@
++// Leave room to persist the provider outcome before the caller's transaction budget expires.
++const FINALIZATION_RESERVE_MS = 2000;
++const MINIMUM_REQUEST_MS = 1000;
++export function providerRequestTimeout(clock, deadline) {
++  const available = deadline - clock() - FINALIZATION_RESERVE_MS;
++  return available < MINIMUM_REQUEST_MS ? null : Math.floor(Math.min(10000, available));
++}

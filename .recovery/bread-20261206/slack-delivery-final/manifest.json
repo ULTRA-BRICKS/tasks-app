@@ -1,0 +1,891 @@
+{
+  "schema": "bread-source-recovery/v2",
+  "source_host": "bread",
+  "source_worktree": "/var/lib/rig-lane/work/tasks-slack-resume-20261107/repo/.worktrees/tasks-slack-finish-20261113",
+  "original_branch": "refs/heads/tasks-slack-finish-20261113",
+  "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+  "original_status_sha256": "7cbd1b45ecbfff91f48e7641233467e9362a0d3a26993b811ee4b4036f1bd897",
+  "source_index_manifest_sha256": "ecaff456bdcf132c16d68e39b7b9572c45a34cabbbf631f6711d7be3095156cf",
+  "index_special_flags": [],
+  "original_index_tree": "01deab27fe27f49d6bfd558122806b4ed9abd657",
+  "original_tracked_working_tree": "01deab27fe27f49d6bfd558122806b4ed9abd657",
+  "original_full_working_tree": "01deab27fe27f49d6bfd558122806b4ed9abd657",
+  "recovery_branch": "recovery/UB-179-bread-20261206-slack-delivery-final",
+  "canonical_repository": "https://git.hyperide.ai/ultrabricks/tasks-app",
+  "canonical_source_base": "088787bf2944f597969f05b1d13274b86aac3a22",
+  "task": {
+    "path": "/var/lib/rig-lane/work/tasks-slack-resume-20261107/repo/.worktrees/tasks-slack-finish-20261113",
+    "original_branch": "refs/heads/tasks-slack-finish-20261113",
+    "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+    "historical_task": null,
+    "current_task": "UB-179",
+    "task_id": "89ef3fcd-6cad-452b-8869-465f6e09df65",
+    "task_url": "https://tasks.glide.vc/tasks/UB-179-finish-native-tasks-and-github-issue-notifications-in-slack",
+    "task_title": "Finish native Tasks and GitHub issue notifications in Slack",
+    "canonical": "https://git.hyperide.ai/ultrabricks/tasks-app",
+    "status": "verified-tracker-association",
+    "related_tasks": [
+      "UB-182"
+    ],
+    "association_basis": "Slack delivery parent UB-179; UB-182 is related implementation. Ignore incidental UB-123 README reference.",
+    "allowed_comment_scope": "Historical WIP preservation only; link verified snapshot branch/directory, preserve task status.",
+    "status_change_allowed": false
+  },
+  "archive_kind": "Plaintext patches with exact staging and historical Git operation metadata",
+  "acceptance_status": "Historical work in progress; implementation acceptance and deployment remain separate.",
+  "patches": {
+    "index.patch": {
+      "sha256": "3180f3a74b5b767a9f2c3d13151ec6e0e2ed09cb91a95e77dacbdc0d74a2f3a0",
+      "bytes": 381249,
+      "parts": [
+        {
+          "path": "index/part-0001.patch",
+          "bytes": 105002,
+          "sha256": "c24143ec431ed1f85d0d001d93cd1e11aea9c2048bc669647f98973d55e8af9c"
+        },
+        {
+          "path": "index/part-0002.patch",
+          "bytes": 85182,
+          "sha256": "b31e166a5f496780df1d178e86c34285c1f5b17a95b8979c356e50184eeae2e8"
+        },
+        {
+          "path": "index/part-0003.patch",
+          "bytes": 61816,
+          "sha256": "db073c34f66fac67c96e70ad4ca2af0d0d0becaf6fbbd10c2624f16831b3218f"
+        },
+        {
+          "path": "index/part-0004.patch",
+          "bytes": 78622,
+          "sha256": "b39c7cdcaea46009ce8c70dbeb71c59db4d1b5062df6226c025b13de153b3bba"
+        },
+        {
+          "path": "index/part-0005.patch",
+          "bytes": 50627,
+          "sha256": "bdfb57f04d37b48a936defae9f137004376c10ba7a85d297b98a19b42954eb05"
+        }
+      ]
+    },
+    "working-tree.patch": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "parts": [
+        {
+          "path": "working-tree.patch",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    },
+    "untracked.patch": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "parts": [
+        {
+          "path": "untracked.patch",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    }
+  },
+  "original_status": [
+    {
+      "xy": "M ",
+      "path": ".env.example"
+    },
+    {
+      "xy": "M ",
+      "path": "AGENTS.md"
+    },
+    {
+      "xy": "M ",
+      "path": "README.md"
+    },
+    {
+      "xy": "M ",
+      "path": "api/linear-consumer.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "docs/OPERATIONS.md"
+    },
+    {
+      "xy": "M ",
+      "path": "docs/SLACK-PROFILES.md"
+    },
+    {
+      "xy": "M ",
+      "path": "docs/openapi.json"
+    },
+    {
+      "xy": "M ",
+      "path": "package.json"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/cli/auth-login.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/cli/browser-login.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "packages/cli/credential-completion.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "packages/cli/credential-store.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/cli/tickets.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/contracts/request-types.ts"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/contracts/schemas.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/db/index.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "packages/db/migrations/0010_durable_cli_credentials.sql"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/core/modules.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/http.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/identity/cli-auth-routes.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/identity/cli-auth.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "packages/server/modules/identity/cli-credential-delivery.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/identity/service.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "packages/server/modules/integrations/delivery-budget.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/service.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-delivery.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-notifications.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-state.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/routes/integrations.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/routes/organization.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "scripts/openapi.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "scripts/slack-worker-production.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "scripts/worker-production.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "src/pages/auth/cli.tsx"
+    },
+    {
+      "xy": "M ",
+      "path": "src/pages/settings/ui.tsx"
+    },
+    {
+      "xy": "M ",
+      "path": "task.yaml"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/e2e/cli-login.spec.ts"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/postgres/acceptance.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/cli-auth.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/cli-browser-login.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/cli-durable-auth.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/fixtures/http-route-matrix.golden.json"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-inbox-only.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-linear-pairs.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-notification-mode.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-slack-issues.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/http-route-matrix.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/http-route-table.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/linear-comment-reconciliation.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/linear-slack-pairs.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/regressions.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-delivery.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-followup.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-notifications.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/slack-render-hardening.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-review-fixes.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/slack-runtime-regressions.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/transport.test.mjs"
+    }
+  ],
+  "source_files": [
+    {
+      "path": ".env.example",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f851ab991a89cd0cbe6b0f672f402baa28d9927d",
+      "sha256": "e6d97fd6947c2b0e615104fef4bb30f65f0542e7a34e68dad239112695a1ced2",
+      "bytes": 1923
+    },
+    {
+      "path": "AGENTS.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "127f91afa0c7e45cad86e77abe8cbc75afd64e15",
+      "sha256": "75ba2997b6926dcf0d8790c69231c4f679a6937a849dc58c8bd24d6f9b1c69dd",
+      "bytes": 5585
+    },
+    {
+      "path": "README.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "69be782513ada9a61c8769279b90f6ef5a402aa5",
+      "sha256": "080994173840767f357d69719caa9db0d14c7e3aa1d4eb1ead072d30045b3681",
+      "bytes": 17156
+    },
+    {
+      "path": "api/linear-consumer.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "02f05103da0882969f237f2fcdf75baddb39208b",
+      "sha256": "759aa02d755ecec648c86c16156e31dd8aa2d1ed401549233dc065b697299b97",
+      "bytes": 2082
+    },
+    {
+      "path": "docs/OPERATIONS.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "dbc3091dfe8acd863f7d37810bd2851b7bec848c",
+      "sha256": "7f299d6ecd1ae0e5c244461d2f64d66c3c26137de5793d5aa35b737af52b9b7e",
+      "bytes": 21919
+    },
+    {
+      "path": "docs/SLACK-PROFILES.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "9af3ffbc4bdd6d808601e9bc4dcd9c4da2e139fb",
+      "sha256": "ce72680cf07a4f1604ac58b4d99320d49dca778a290b99ac2b7b3391ba8496ba",
+      "bytes": 21816
+    },
+    {
+      "path": "docs/openapi.json",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "2ad318b82f3c33440e10a79bd3ba1aa943d4754e",
+      "sha256": "ee0bfa01593b1da596f449a64b2c69b62f190f0ca9070c25b65300c2d14c0d38",
+      "bytes": 217764
+    },
+    {
+      "path": "package.json",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f1c2e78a41a5d7609b97ae2f6102e813fbab5657",
+      "sha256": "0a3614334646d57f9d2277a07fe9a4454f0b71bfac81504151ca09a00d30de28",
+      "bytes": 4632
+    },
+    {
+      "path": "packages/cli/auth-login.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "c3ef8c89dd7701d03e391b1f6f4b6759538888ae",
+      "sha256": "ccf2bc6136b88808e69ec4e27d38840dac59674af00299bded83553d9708680d",
+      "bytes": 4355
+    },
+    {
+      "path": "packages/cli/browser-login.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "33065b213a0edd0777c73b5ca7ebf4dd3faa18eb",
+      "sha256": "aa04afa28e6098ce79e4f92d4e868b2fef344ae08d6812febe3ed6dce1630fd0",
+      "bytes": 15733
+    },
+    {
+      "path": "packages/cli/credential-completion.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "b746381f527929f984d34e07ecc3852077f71c66",
+      "sha256": "925fb9997e43073fd161f99d621c3a1538a4c6bfc64f851e817b56122bd8d952",
+      "bytes": 3191
+    },
+    {
+      "path": "packages/cli/credential-store.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "bb2aff3144b82091a84d38e975fc9de9fc507fd7",
+      "sha256": "e950bc56b81484656cbd45c258c98365002b2e8ef3408a5b317973edafdad2d1",
+      "bytes": 15042
+    },
+    {
+      "path": "packages/cli/tickets.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "72e05d30802273d3cf6650669c9e3f885fac219e",
+      "sha256": "1ebafd78b93716786fb384189dbc95565af2af56a9cb96c0d3506eac82da567a",
+      "bytes": 11062
+    },
+    {
+      "path": "packages/contracts/request-types.ts",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "acf0288c84b1a4529d367a139f438fd4a1046bdc",
+      "sha256": "19138d18333e35ac592e531e018a0e1d7029397e03ce1e732703006bba777e8a",
+      "bytes": 7135
+    },
+    {
+      "path": "packages/contracts/schemas.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "3bd01cc905dcdc1b7146699fc6d34c086c645bce",
+      "sha256": "28daacd6f36d74f48350e2288d0eb20b73401088fb1fcdb774b1256872b8ad0f",
+      "bytes": 12174
+    },
+    {
+      "path": "packages/db/index.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "af269da5472214b4697ee8fd36dacdf7e5b15208",
+      "sha256": "d4aaeccebd0094561e2d88f7c9daadf009d1655863b18144b8ef3509ec1f9c6e",
+      "bytes": 9280
+    },
+    {
+      "path": "packages/db/migrations/0010_durable_cli_credentials.sql",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "9ed81adf7b6bdc2c3d0077cfc08133a28fc20f7c",
+      "sha256": "865a70595c16b396621bc3ea6069e989745e06552f83583bcacc0d4f9fe0bf29",
+      "bytes": 1018
+    },
+    {
+      "path": "packages/server/core/modules.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "3c8a65cbb646a68e0f13fb4ea0eed0c83593eaba",
+      "sha256": "ec72187107b339616ffebd334f8ae58067138fbd25b271696393cfbb520f368c",
+      "bytes": 3549
+    },
+    {
+      "path": "packages/server/http.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "63f65d053d0f975fad6222095ae14ae21c7d6048",
+      "sha256": "7b380112233f04780888c19242fe6ea543e52ac43ca8235841c8ae533aa7605c",
+      "bytes": 2385
+    },
+    {
+      "path": "packages/server/modules/identity/cli-auth-routes.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "2e683e85694f78b8519dd3b2efa1a182374e8378",
+      "sha256": "93fb20124af0b6be09c07bbd65654dd8a8c8acb9bb0d15d10423860edef55390",
+      "bytes": 3223
+    },
+    {
+      "path": "packages/server/modules/identity/cli-auth.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "cefb8927fdf22f3f5fa318b8b0e6d3a4e104460a",
+      "sha256": "27bd019b4c7322b9f9f61cd7adad441b4c23fd3e83b065859442e44acd751a80",
+      "bytes": 14411
+    },
+    {
+      "path": "packages/server/modules/identity/cli-credential-delivery.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "9b8536360ce9557c3e6a8cd1623f3be9959bdd3b",
+      "sha256": "314a95d9a0856f23d947aa555eb320c5452d08a2851cc923f0a04d6acd4f5b55",
+      "bytes": 4322
+    },
+    {
+      "path": "packages/server/modules/identity/service.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "7777eab25a61b3deaabc722b270a6b5f38ed870a",
+      "sha256": "4509b95ad1954567efa3e3a8a267b9afa920e32c596e57fd2384c293704fbd7c",
+      "bytes": 13826
+    },
+    {
+      "path": "packages/server/modules/integrations/delivery-budget.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "5be5dd738795b50f16e9c4efd2522b19a80e5bd0",
+      "sha256": "1f5c9d6051c2003104fa71ee5b5552d6a1700c8986ca789d5d5c04779dfc79c4",
+      "bytes": 380
+    },
+    {
+      "path": "packages/server/modules/integrations/service.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "78d0229928515133568647643fc82868ccae2109",
+      "sha256": "faba9a92ed6d86424e5be6638b9e79987a43845b5421d81c90f1b80c3bc888b0",
+      "bytes": 26848
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-delivery.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "ca0ebfdf5e02a0a9bb12250590a876f483c98b24",
+      "sha256": "8af536866639eb59ba218a3e01ad52a8873e12de856e39c5a74d9820af1b8660",
+      "bytes": 20059
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-notifications.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "bbad39dbca42a57634f70659badee0f0bd5a27d7",
+      "sha256": "ffc041ff1e0207274ad41492e9e323a083c3f57ff3d04d8a5d46ba9e5b544d18",
+      "bytes": 21157
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-state.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f2b2af49d307b0a9264a2f357130c9fe52b94026",
+      "sha256": "a82aa50a31b5259b94a73ac5caef6ed5671afdd6130aec327352a615575a220e",
+      "bytes": 2174
+    },
+    {
+      "path": "packages/server/routes/integrations.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "35368c30ade0bb7acfb98b7c076730f982b9ee54",
+      "sha256": "fbf7ff2f753ea8fadaf91d9d342a6422019aa3a6dc2a687f227d425eb6f47a02",
+      "bytes": 6801
+    },
+    {
+      "path": "packages/server/routes/organization.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "2b69a5bdd99c9718a2d09598c73c908614e2e11f",
+      "sha256": "733ef357c7f966f1e6c984d24191632e8168c5a46d9c096cb03863f0f7d68753",
+      "bytes": 8092
+    },
+    {
+      "path": "scripts/openapi.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f47639b5d1cc3bbcbd53b6b20bb7ec9e908d00fb",
+      "sha256": "9da3173a12dea304d5a48b0a8ac3c6298ba20bcb267569921bd601f54202515c",
+      "bytes": 21759
+    },
+    {
+      "path": "scripts/slack-worker-production.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "b10472d599b46cc8ee77c38d53e244eac8383bbb",
+      "sha256": "acbda089d70432861ad7cc2aeab1c1a4125663f98c6be58ce48c70940336fdfc",
+      "bytes": 1523
+    },
+    {
+      "path": "scripts/worker-production.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "0cc67582fa52a0ff608d1cea5f42e55201598ed5",
+      "sha256": "611205e8fcd9f5ca2deedea2bd47ee62c511a3f969473db68a5b281fa493a5cb",
+      "bytes": 2450
+    },
+    {
+      "path": "src/pages/auth/cli.tsx",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "6e04f5a832d220b80f5c479af36d8f5b987603be",
+      "sha256": "7471af4d09b440ed6bfba25674700f498e97851319439c7a48dc6882915d21b6",
+      "bytes": 5731
+    },
+    {
+      "path": "src/pages/settings/ui.tsx",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "507a76b3bd0d220cc519f33d36c5775a105c1576",
+      "sha256": "9ba50be642c1bf2b856ff75bbb8a00189bb9dc93f57812475a3232c600c6e98e",
+      "bytes": 21278
+    },
+    {
+      "path": "task.yaml",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "a11c95473c9303e86cbef6d51475b2b105280ea6",
+      "sha256": "d0a7c5161c079a8c5bbb5a0b2ae63212001253bf9be617f955d197469619597f",
+      "bytes": 100
+    },
+    {
+      "path": "tests/e2e/cli-login.spec.ts",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "9e51cea30ba01e62fddb02ba2e752618374897d0",
+      "sha256": "ca2bfc225e47bbb84beea6f7c59b5d1c0e32b781b00e9459aee2b5f3d3c33244",
+      "bytes": 6711
+    },
+    {
+      "path": "tests/postgres/acceptance.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "00f6f9fa43e3e3c4cd027252b10f05118b1280d3",
+      "sha256": "b352b8494e39873fe03c2cf2e12f2665541b1f2e6c64db5cb479c0617ed8567b",
+      "bytes": 1485
+    },
+    {
+      "path": "tests/unit/cli-auth.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "deaa0d2b8f0a2bec6ed39b7b4f638d2f901360ee",
+      "sha256": "8d7cb48e8315a26e6aea86674586617ea2b2cf38319887da17bb195094f671b2",
+      "bytes": 21324
+    },
+    {
+      "path": "tests/unit/cli-browser-login.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "64e4c806bd3d99dc44aa682ee81e9754eb4012df",
+      "sha256": "2b2d7239518bdb05abbbb0e907318c2494d241bcfb842abf1147a45b84414232",
+      "bytes": 57340
+    },
+    {
+      "path": "tests/unit/cli-durable-auth.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "ef2a91676ee5c87943a22e744b282db923d9b1ad",
+      "sha256": "e0eb17365d1885c9709fb0e36061d98b74885bf916141a55af86c2131397e196",
+      "bytes": 29223
+    },
+    {
+      "path": "tests/unit/fixtures/http-route-matrix.golden.json",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "1f5405ffd459db04a21d0980cadec634b2f2ff2c",
+      "sha256": "e6e300ddedff42ac78fd58735c05f0d32fe4d03e5174e70cc5a1d59bb5ba25d0",
+      "bytes": 99255
+    },
+    {
+      "path": "tests/unit/github-inbox-only.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "721e6c5e2991cd618f946296c5d692f122542851",
+      "sha256": "2361eae2a1882fddbf90bdff79c835aa82c816f668584058cbd45dc5261507da",
+      "bytes": 7790
+    },
+    {
+      "path": "tests/unit/github-linear-pairs.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "7e5989bcef54c649860bada800e39bc8b3197d70",
+      "sha256": "7e58819fb17845ffffb44c83e0c5540fc4ee784442275fa57d995325d55a578e",
+      "bytes": 3877
+    },
+    {
+      "path": "tests/unit/github-notification-mode.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "1c5e2a6d9de422d99525ebc511cad62bf8d6c3ee",
+      "sha256": "69003df90abe499fc9fe2b683703486cfb3dd88f4c64355943c1c823b93216aa",
+      "bytes": 10958
+    },
+    {
+      "path": "tests/unit/github-slack-issues.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "babc24bc5d368c1e7e4e4457794e69921acfd3d6",
+      "sha256": "26f4a6788a6f4e0e1bfa7a05b3aee424642e897c9fea93b23ab9016081c2574b",
+      "bytes": 17242
+    },
+    {
+      "path": "tests/unit/http-route-matrix.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "da760ebb8dbf8b2b61fa5a1e64cbf0df00144461",
+      "sha256": "5f7828f6a4d67af26a7af29f937ef7bea892675b90439734346ff0cd41fd8bf0",
+      "bytes": 4598
+    },
+    {
+      "path": "tests/unit/http-route-table.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "bae0d3b13d4e1b2447dfc42849a7e3c41308a15b",
+      "sha256": "3e1d7d281dfecf859ab4044f4b8892d73eee96b5305eb5906f5cd64cd25a150c",
+      "bytes": 1825
+    },
+    {
+      "path": "tests/unit/linear-comment-reconciliation.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "4e6e63b29c94cf49201fe2aa8617ace7a2b8a536",
+      "sha256": "a5af6ac4cb3a0a8ccd63809be9aed4b23d8f6183fef1fe62806b0b9e1c93a84d",
+      "bytes": 45883
+    },
+    {
+      "path": "tests/unit/linear-slack-pairs.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "d0bd0bd88a2e5f336a619d499b47185ddb4610e5",
+      "sha256": "c5af179e0a15f1ac218e3e504b1745c3a03de8bc2487d4de7c7c0b2fd734f332",
+      "bytes": 17357
+    },
+    {
+      "path": "tests/unit/regressions.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f5281d038537f075aed3e28efe986d8e8bc7d823",
+      "sha256": "a77b6ddab563eeb307d9ec457e4dfee9d00741578dbf5a0536e203fd6073e857",
+      "bytes": 11279
+    },
+    {
+      "path": "tests/unit/slack-delivery.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "c907ff0c51586c29248ad293f64bed325ab0faba",
+      "sha256": "db5db196ba33893a5050fafb897a9eee5747ca82e140b15cc11b0507c73df54b",
+      "bytes": 18264
+    },
+    {
+      "path": "tests/unit/slack-followup.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "26544094f131f4fb350697b0f11a990a39c1661f",
+      "sha256": "e8da36fd46ef0ee05d1f359bbebacdc89c1c54b9d492b126d37e27e354f0c558",
+      "bytes": 17015
+    },
+    {
+      "path": "tests/unit/slack-notifications.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "d273be7f5a4b7b146fe3293215747f2651dc9b93",
+      "sha256": "940c233ed19ecacf65f6ba2660793e0ea89874ccacdd119f41893c3d6db089bd",
+      "bytes": 9486
+    },
+    {
+      "path": "tests/unit/slack-render-hardening.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "94f34b82c117240bcdad1b659c91dce9215e9ee2",
+      "sha256": "560bcd2a45325fedcae372dad936c75cc9e2e57c0ec8e8aad2fc369b61a5933c",
+      "bytes": 2971
+    },
+    {
+      "path": "tests/unit/slack-review-fixes.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "a9f5c773439f13436e34009f11b842b7d6980ad2",
+      "sha256": "f27fcf537d01743e7fc01f1168fe92973232a84aff3bd3ce30abec487d5f37f7",
+      "bytes": 38710
+    },
+    {
+      "path": "tests/unit/slack-runtime-regressions.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "5fe26d7406378599f6c84529525e3759303595eb",
+      "sha256": "d28040a438832d37b614f2763952b868f536d16064e36ff04eec995fe59580e7",
+      "bytes": 5199
+    },
+    {
+      "path": "tests/unit/transport.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "04149f4b48cd2b8801780a832cd970b3817600ee",
+      "sha256": "0439c168f3f301be327f38fac42f77e22bfa9b4f834342667611b891fe40566e",
+      "bytes": 7877
+    }
+  ],
+  "operation_commit_ids": [
+    "e30c3576885b05795f6063b20044f0a5f64cabc2",
+    "e334d4839ec55d94659752a2b6b144f5f8c3471f"
+  ],
+  "operations": [
+    {
+      "name": "MERGE_HEAD",
+      "bytes": 41,
+      "sha256": "5aadb05d9bf8c1fa1c5dd38560d2bb93b92a9c44281a66fd727e73c67075b92e",
+      "commit_ids": [
+        "e334d4839ec55d94659752a2b6b144f5f8c3471f"
+      ]
+    },
+    {
+      "name": "MERGE_MSG",
+      "bytes": 133,
+      "sha256": "7646d54275a54aebc5847db3b539b9a330bae957ffad2c8881668a17f3d3ecf3",
+      "commit_ids": []
+    },
+    {
+      "name": "MERGE_MODE",
+      "bytes": 5,
+      "sha256": "5940fba849655f7fd20878b451607d8f40866326bde6753ac71ebc855b646a55",
+      "commit_ids": []
+    },
+    {
+      "name": "ORIG_HEAD",
+      "bytes": 41,
+      "sha256": "223e19f9d005bdd85eff07a00493c98a5f98e9b75e68d5bfe79632788efe196b",
+      "commit_ids": [
+        "e30c3576885b05795f6063b20044f0a5f64cabc2"
+      ]
+    }
+  ],
+  "canonical_source_unchanged": true,
+  "restoration": "Use a separate checkout at original_head. Apply index.patch with git apply --index; apply working-tree.patch and then untracked.patch with git apply. For each intent-to-add path listed in index_special_flags, run git add --intent-to-add after applying all patches. Operation metadata is retained as inert data; original operation commit IDs remain reachable.",
+  "replay_verified": true,
+  "retained_additional_parents": [
+    "e30c3576885b05795f6063b20044f0a5f64cabc2",
+    "e334d4839ec55d94659752a2b6b144f5f8c3471f"
+  ],
+  "patch_storage": "Ordered plaintext parts grouped at Git file-diff boundaries; large individual diffs use exact line fragments. Concatenation reproduces each original patch byte for byte."
+}

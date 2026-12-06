@@ -1,0 +1,1955 @@
+diff --git a/tests/unit/cli-durable-auth.test.mjs b/tests/unit/cli-durable-auth.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef2a91676ee5c87943a22e744b282db923d9b1ad
+--- /dev/null
++++ b/tests/unit/cli-durable-auth.test.mjs
+@@ -0,0 +1,725 @@
++import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
++import { createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
++import { fixture } from './helpers.mjs';
++import { browserLogin } from '../../packages/cli/browser-login.mjs';
++import { sha256 } from '../../packages/server/core/crypto.mjs';
++import { resetPassword } from '../../packages/server/modules/identity/password-reset.mjs';
++import { migrate, CURRENT_SCHEMA_VERSION } from '../../packages/db/index.mjs';
++import { startDevice } from '../../packages/server/modules/identity/cli-auth.mjs';
++
++let f;
++beforeEach(async () => {
++  f = await fixture();
++});
++afterEach(async () => {
++  setSystemTime();
++  await f.close();
++});
++const anon = { anonymous: true, headers: { origin: '' } };
++const bearer = (token) => ({ anonymous: true, headers: { authorization: `Bearer ${token}` } });
++
++test('an explicitly nonexpiring personal token remains valid past one year and can still be revoked', async () => {
++  const created = await f.request('POST', '/api/v1/tokens', {
++    name: 'durable CLI',
++    scopes: ['read', 'write'],
++    never_expires: true,
++  });
++  expect(created.status).toBe(201);
++  expect(created.data.expires_at).toBeNull();
++  setSystemTime(new Date(Date.now() + 400 * 86400000));
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(created.data.token))).status).toBe(
++    200,
++  );
++  setSystemTime();
++  const listed = await f.request('GET', '/api/v1/tokens');
++  expect(listed.data.find((row) => row.id === created.data.id).expires_at).toBeNull();
++  expect((await f.request('DELETE', '/api/v1/tokens/' + created.data.id)).status).toBe(200);
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(created.data.token))).status).toBe(
++    401,
++  );
++});
++
++test('an explicitly expiring personal token still expires and conflicting lifetime options are rejected', async () => {
++  const created = await f.request('POST', '/api/v1/tokens', {
++    name: 'short job',
++    scopes: ['read'],
++    days: 1,
++  });
++  expect(created.status).toBe(201);
++  setSystemTime(new Date(Date.now() + 2 * 86400000));
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(created.data.token))).status).toBe(
++    401,
++  );
++  setSystemTime();
++  expect(
++    (
++      await f.request('POST', '/api/v1/tokens', {
++        name: 'conflicting',
++        scopes: ['read'],
++        days: 1,
++        never_expires: true,
++      })
++    ).status,
++  ).toBe(422);
++});
++
++test('approval rejects an expired device request instead of showing a false success', async () => {
++  const started = await f.request('POST', '/api/auth/cli/device', undefined, anon);
++  expect(started.status).toBe(200);
++  setSystemTime(new Date(Date.now() + 601000));
++  const result = await f.request('POST', '/api/auth/cli/device/approve', {
++    user_code: started.data.user_code,
++  });
++  expect(result.status).toBe(400);
++  expect(result.data.error.code).toBe('expired_token');
++});
++
++test('approval rejects a checksum-valid code that was never registered by the device endpoint', async () => {
++  const unissued = startDevice({ signingKey: f.env.AUTH_SECRET, origin: f.env.APP_URL });
++  const result = await f.request('POST', '/api/auth/cli/device/approve', {
++    user_code: unissued.user_code,
++  });
++  expect(result.status).toBe(400);
++  expect(result.data.error.code).toBe('expired_token');
++});
++
++test('a nonexpiring token immediately follows a reduced membership role', async () => {
++  const created = await f.request('POST', '/api/v1/tokens', {
++    name: 'membership-bound',
++    scopes: ['read', 'write'],
++    never_expires: true,
++  });
++  expect(created.status).toBe(201);
++  const me = await f.request('GET', '/api/v1/me');
++  await f.db.transaction((tx) =>
++    tx.exec('UPDATE memberships SET role=? WHERE user_id=? AND workspace_id=?', [
++      'viewer',
++      me.data.id,
++      me.data.workspace_id,
++    ]),
++  );
++  const result = await f.request('GET', '/api/v1/me', undefined, bearer(created.data.token));
++  expect(result.status).toBe(200);
++  expect(result.data.scopes).toEqual(['read']);
++});
++
++test('migration upgrades existing finite credentials without extending or deleting them', async () => {
++  const token = await f.request('POST', '/api/v1/tokens', {
++    name: 'existing credential',
++    scopes: ['read'],
++    days: 1,
++  });
++  expect(token.status).toBe(201);
++  await f.db.transaction(async (tx) => {
++    await tx.exec('DROP TABLE cli_credential_deliveries');
++    await tx.exec('DROP TABLE cli_device_requests');
++    await tx.exec('ALTER TABLE api_tokens DROP COLUMN cli_delivery');
++    await tx.exec('ALTER TABLE api_tokens DROP COLUMN never_expires');
++    await tx.exec('DELETE FROM schema_migrations WHERE version=10');
++  });
++  expect(await migrate(f.db)).toEqual({ applied: true, version: CURRENT_SCHEMA_VERSION });
++  const row = await f.db.transaction((tx) =>
++    tx.one('SELECT expires_at,never_expires FROM api_tokens WHERE id=?', [token.data.id]),
++  );
++  expect(row).toEqual({ expires_at: token.data.expires_at, never_expires: 0 });
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(token.data.token))).status).toBe(
++    200,
++  );
++  setSystemTime(new Date(Date.now() + 2 * 86400000));
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(token.data.token))).status).toBe(
++    401,
++  );
++});
++
++test('an undelivered CLI token stays finite and the same proof recovers exactly the same grant', async () => {
++  const started = await f.request('POST', '/api/auth/cli/device', undefined, anon);
++  const device = started.data;
++  expect(
++    (await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code }))
++      .status,
++  ).toBe(200);
++  const input = { grant_type: 'device_code', device_code: device.device_code };
++  const delivered = await f.request('POST', '/api/auth/cli/token', input, anon);
++  expect(delivered.status).toBe(200);
++  expect(delivered.data.expires_at).not.toBeNull();
++  expect(delivered.data.delivery_pending).toBe(true);
++  const recovered = await f.request('POST', '/api/auth/cli/token', input, anon);
++  expect(recovered.status).toBe(200);
++  expect(recovered.data.token).toBe(delivered.data.token);
++  const listed = await f.request('GET', '/api/v1/tokens');
++  expect(listed.data).toHaveLength(1);
++  const completed = await f.request(
++    'POST',
++    '/api/auth/cli/complete',
++    { id: delivered.data.id },
++    bearer(delivered.data.token),
++  );
++  expect(completed.status).toBe(200);
++  expect(completed.data.expires_at).toBeNull();
++  expect(
++    (
++      await f.request(
++        'POST',
++        '/api/auth/cli/complete',
++        { id: delivered.data.id },
++        bearer(delivered.data.token),
++      )
++    ).status,
++  ).toBe(200);
++  expect((await f.request('POST', '/api/auth/cli/token', input, anon)).status).toBe(400);
++});
++
++test('grant delivery recovery expires and does not make an unacknowledged token permanent', async () => {
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  const input = { grant_type: 'device_code', device_code: device.device_code };
++  const token = (await f.request('POST', '/api/auth/cli/token', input, anon)).data;
++  expect(token.expires_at).not.toBeNull();
++  setSystemTime(new Date(Date.now() + 61000));
++  expect((await f.request('POST', '/api/auth/cli/token', input, anon)).status).toBe(400);
++  setSystemTime(new Date(Date.now() + 31 * 86400000));
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(token.token))).status).toBe(401);
++});
++
++test('completion refuses a generic personal token and another CLI token identity', async () => {
++  const generic = (
++    await f.request('POST', '/api/v1/tokens', { name: 'ordinary', scopes: ['read'] })
++  ).data;
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: generic.id }, bearer(generic.token)))
++      .status,
++  ).toBe(403);
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  const cli = (
++    await f.request(
++      'POST',
++      '/api/auth/cli/token',
++      { grant_type: 'device_code', device_code: device.device_code },
++      anon,
++    )
++  ).data;
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: cli.id }, bearer(generic.token)))
++      .status,
++  ).toBe(403);
++  await f.request('DELETE', '/api/v1/tokens/' + cli.id);
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: cli.id }, bearer(cli.token))).status,
++  ).toBe(401);
++});
++
++test('the CLI recovers a lost successful exchange response without minting a second token', async () => {
++  let lostResponse;
++  const login = await browserLogin({
++    url: f.env.APP_URL,
++    device: true,
++    waitMs: 20000,
++    say: () => {},
++    delay: async () => {},
++    fetcher: async (url, init) => {
++      const response = await f.app.fetch(new Request(url, init));
++      if (new URL(url).pathname === '/api/auth/cli/device') {
++        const device = await response.clone().json();
++        await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++      }
++      if (new URL(url).pathname === '/api/auth/cli/token' && response.ok && !lostResponse) {
++        lostResponse = await response.clone().json();
++        throw new Error('synthetic network loss after the committed exchange');
++      }
++      return response;
++    },
++  });
++  expect(login.token).toBe(lostResponse.token);
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(1);
++  const saved = await f.db.transaction((tx) =>
++    tx.one('SELECT payload FROM cli_credential_deliveries WHERE token_id=?', [login.id]),
++  );
++  expect(saved.payload).not.toContain(login.token);
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: login.id }, bearer(login.token)))
++      .status,
++  ).toBe(200);
++});
++
++test('concurrent delivery retries return one credential and completion consumes the recovery window', async () => {
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  const input = { grant_type: 'device_code', device_code: device.device_code };
++  const delivered = await Promise.all(
++    Array.from({ length: 4 }, () => f.request('POST', '/api/auth/cli/token', input, anon)),
++  );
++  expect(delivered.map((r) => r.status)).toEqual([200, 200, 200, 200]);
++  expect(new Set(delivered.map((r) => r.data.token)).size).toBe(1);
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(1);
++  const token = delivered[0].data;
++  const completed = await Promise.all(
++    Array.from({ length: 2 }, () =>
++      f.request('POST', '/api/auth/cli/complete', { id: token.id }, bearer(token.token)),
++    ),
++  );
++  expect(completed.map((r) => r.status)).toEqual([200, 200]);
++});
++
++test('password reset revokes pending and completed CLI credentials and their delivery recovery', async () => {
++  const grants = [];
++  for (let i = 0; i < 2; i++) {
++    const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++    await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++    const input = { grant_type: 'device_code', device_code: device.device_code };
++    const token = (await f.request('POST', '/api/auth/cli/token', input, anon)).data;
++    grants.push({ token, input });
++  }
++  await f.request(
++    'POST',
++    '/api/auth/cli/complete',
++    { id: grants[0].token.id },
++    bearer(grants[0].token.token),
++  );
++  const resetToken = 'r'.repeat(43);
++  await f.db.transaction(async (tx) => {
++    const user = await tx.one('SELECT id,password_hash FROM users WHERE email=?', [
++      'owner@example.test',
++    ]);
++    await tx.exec(
++      'INSERT INTO password_reset_tokens(hash,user_id,password_fingerprint,expires_at,created_at) VALUES(?,?,?,?,?)',
++      [
++        sha256(resetToken),
++        user.id,
++        sha256(user.password_hash),
++        new Date(Date.now() + 60000).toISOString(),
++        new Date().toISOString(),
++      ],
++    );
++  });
++  await resetPassword(
++    f.db,
++    { ...f.env, RESEND_API_KEY: 'synthetic-test-key', MAIL_FROM: 'Tasks <tasks@example.test>' },
++    {
++      token: resetToken,
++      password: 'a-new-secure-test-password',
++    },
++    'unit-test',
++  );
++  for (const grant of grants) {
++    expect(
++      (await f.request('GET', '/api/v1/me', undefined, bearer(grant.token.token))).status,
++    ).toBe(401);
++    expect(
++      (
++        await f.request(
++          'POST',
++          '/api/auth/cli/complete',
++          { id: grant.token.id },
++          bearer(grant.token.token),
++        )
++      ).status,
++    ).toBe(401);
++    expect((await f.request('POST', '/api/auth/cli/token', grant.input, anon)).status).toBe(400);
++  }
++});
++
++test('completion remains idempotent after the original finite expiry when the first acknowledgement was saved server-side', async () => {
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  const token = (
++    await f.request(
++      'POST',
++      '/api/auth/cli/token',
++      { grant_type: 'device_code', device_code: device.device_code },
++      anon,
++    )
++  ).data;
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: token.id }, bearer(token.token)))
++      .status,
++  ).toBe(200);
++  setSystemTime(new Date(Date.now() + 400 * 86400000));
++  expect(
++    (await f.request('POST', '/api/auth/cli/complete', { id: token.id }, bearer(token.token)))
++      .status,
++  ).toBe(200);
++  expect((await f.request('GET', '/api/v1/me', undefined, bearer(token.token))).status).toBe(200);
++});
++
++test('an empty streamed legacy device POST keeps the no-body API contract', async () => {
++  const response = await f.app.fetch(
++    new Request(f.env.APP_URL + '/api/auth/cli/device', {
++      method: 'POST',
++      headers: { 'x-tickets-csrf': '1' },
++      body: new ReadableStream({
++        start(controller) {
++          controller.close();
++        },
++      }),
++    }),
++  );
++  expect(response.status).toBe(200);
++  const result = await response.json();
++  expect(result.user_code).toBeString();
++  expect(result.expires_in).toBe(600);
++});
++
++test('a nonempty device start still requires valid JSON and bounded options', async () => {
++  for (const [contentType, body, status] of [
++    ['text/plain', '{}', 415],
++    ['application/json', '{', 400],
++    ['application/json', '{"expires_in":601}', 422],
++  ]) {
++    const response = await f.app.fetch(
++      new Request(f.env.APP_URL + '/api/auth/cli/device', {
++        method: 'POST',
++        headers: { 'x-tickets-csrf': '1', 'content-type': contentType },
++        body,
++      }),
++    );
++    expect(response.status).toBe(status);
++  }
++});
++
++test('anonymous device starts beyond a shared per-minute bucket still succeed', async () => {
++  for (let i = 0; i < 125; i++)
++    expect((await f.request('POST', '/api/auth/cli/device', undefined, anon)).status).toBe(200);
++  const next = await f.request('POST', '/api/auth/cli/device', undefined, anon);
++  expect(next.status).toBe(200);
++  expect(next.data.user_code).toBeString();
++});
++
++async function pendingDeviceGrant() {
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  const input = { grant_type: 'device_code', device_code: device.device_code };
++  const delivered = await f.request('POST', '/api/auth/cli/token', input, anon);
++  expect(delivered.status).toBe(200);
++  const row = await f.db.transaction((tx) =>
++    tx.one('SELECT hash,payload FROM cli_credential_deliveries WHERE token_id=?', [
++      delivered.data.id,
++    ]),
++  );
++  return { input, delivered: delivered.data, row };
++}
++// Mirrors the server's key construction (cli-credential-delivery.mjs). An attacker with a database
++// dump and AUTH_SECRET knows the origin and grant type but not the device code.
++const deliveryKey = (input) =>
++  createHmac('sha256', f.env.AUTH_SECRET)
++    .update(
++      JSON.stringify([
++        'cli-delivery-key:v2',
++        f.env.APP_URL,
++        input.grant_type,
++        input.code ?? '',
++        input.code_verifier ?? '',
++        input.redirect_uri ?? '',
++        input.device_code ?? '',
++      ]),
++    )
++    .digest();
++function decrypt(row, key) {
++  const bytes = Buffer.from(row.payload, 'base64url');
++  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
++  decipher.setAAD(Buffer.from(row.hash));
++  decipher.setAuthTag(bytes.subarray(12, 28));
++  return JSON.parse(
++    Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8'),
++  );
++}
++
++test('a delivery record decrypts only with its own proof, never with the server secret alone', async () => {
++  const first = await pendingDeviceGrant();
++  const second = await pendingDeviceGrant();
++  // Control: the construction above is the real one, so the own proof opens the record.
++  expect(decrypt(first.row, deliveryKey(first.input))).toEqual(first.delivered);
++  // Every key derivable from AUTH_SECRET plus stored fields (no device code) fails.
++  for (const known of [
++    { grant_type: first.input.grant_type },
++    { grant_type: first.input.grant_type, device_code: first.row.hash },
++  ])
++    expect(() => decrypt(first.row, deliveryKey(known))).toThrow();
++  // Another proof's key fails even with this record's own AAD.
++  expect(() => decrypt(first.row, deliveryKey(second.input))).toThrow();
++  for (const grant of [first, second]) {
++    const recovered = await f.request('POST', '/api/auth/cli/token', grant.input, anon);
++    expect(recovered.status).toBe(200);
++    expect(recovered.data).toEqual(grant.delivered);
++  }
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(2);
++});
++
++test('the browser loopback login recovers a lost exchange response without minting a second token', async () => {
++  let lostResponse;
++  let exchanges = 0;
++  const login = await browserLogin({
++    url: f.env.APP_URL,
++    waitMs: 20000,
++    say: () => {},
++    delay: async () => {},
++    opener: async (href) => {
++      const query = new URL(href).searchParams;
++      const approved = await f.request('POST', '/api/auth/cli/authorize', {
++        redirect_uri: query.get('redirect_uri'),
++        state: query.get('state'),
++        code_challenge: query.get('code_challenge'),
++        code_challenge_method: query.get('code_challenge_method'),
++        name: query.get('name'),
++        approved: true,
++      });
++      expect(approved.status).toBe(200);
++      await fetch(approved.data.redirect);
++      return true;
++    },
++    fetcher: async (url, init) => {
++      const response = await f.app.fetch(new Request(url, init));
++      if (new URL(url).pathname === '/api/auth/cli/token') {
++        exchanges++;
++        if (response.ok && !lostResponse) {
++          lostResponse = await response.clone().json();
++          throw new Error('synthetic network loss after the committed exchange');
++        }
++      }
++      return response;
++    },
++  });
++  expect(exchanges).toBe(2);
++  expect(login.token).toBe(lostResponse.token);
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(1);
++});
++
++test('a device poll whose response is lost at the deadline is recovered instead of timing out', async () => {
++  let lostResponse;
++  const login = await browserLogin({
++    url: f.env.APP_URL,
++    device: true,
++    // Shorter than one poll interval: the first lost poll is already the last one.
++    waitMs: 2000,
++    say: () => {},
++    delay: async () => {},
++    fetcher: async (url, init) => {
++      const response = await f.app.fetch(new Request(url, init));
++      if (new URL(url).pathname === '/api/auth/cli/device') {
++        const device = await response.clone().json();
++        await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++      }
++      if (new URL(url).pathname === '/api/auth/cli/token' && response.ok && !lostResponse) {
++        lostResponse = await response.clone().json();
++        throw new Error('synthetic network loss on the last poll');
++      }
++      return response;
++    },
++  });
++  expect(login.token).toBe(lostResponse.token);
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(1);
++});
++
++const DAY_MS = 86400000;
++async function approvedLoopbackGrant() {
++  const verifier = randomBytes(32).toString('base64url');
++  const redirect = 'http://127.0.0.1:49152/callback';
++  const approved = await f.request('POST', '/api/auth/cli/authorize', {
++    redirect_uri: redirect,
++    state: randomBytes(24).toString('base64url'),
++    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
++    code_challenge_method: 'S256',
++    name: 'laptop',
++    approved: true,
++  });
++  expect(approved.status).toBe(200);
++  return {
++    grant_type: 'authorization_code',
++    code: new URL(approved.data.redirect).searchParams.get('code'),
++    code_verifier: verifier,
++    redirect_uri: redirect,
++  };
++}
++
++test('a pending loopback credential expires after 90 days and a pending device credential after 30', async () => {
++  const device = (await f.request('POST', '/api/auth/cli/device', undefined, anon)).data;
++  await f.request('POST', '/api/auth/cli/device/approve', { user_code: device.user_code });
++  for (const [input, days] of [
++    [await approvedLoopbackGrant(), 90],
++    [{ grant_type: 'device_code', device_code: device.device_code }, 30],
++  ]) {
++    const issuedAt = Date.now();
++    const delivered = await f.request('POST', '/api/auth/cli/token', input, anon);
++    expect(delivered.status).toBe(200);
++    expect(delivered.data.delivery_pending).toBe(true);
++    const lifetime = Date.parse(delivered.data.expires_at) - issuedAt;
++    expect(Math.abs(lifetime - days * DAY_MS)).toBeLessThan(60000);
++    const me = await f.request('GET', '/api/v1/me', undefined, bearer(delivered.data.token));
++    expect(me.data.token_expires_at).toBe(delivered.data.expires_at);
++    expect(me.data.delivery_pending).toBe(true);
++    setSystemTime(new Date(issuedAt + (days - 1) * DAY_MS));
++    expect(
++      (await f.request('GET', '/api/v1/me', undefined, bearer(delivered.data.token))).status,
++    ).toBe(200);
++    setSystemTime(new Date(issuedAt + (days + 1) * DAY_MS));
++    expect(
++      (await f.request('GET', '/api/v1/me', undefined, bearer(delivered.data.token))).status,
++    ).toBe(401);
++    setSystemTime();
++  }
++});
++
++test('only a browser session or a workspace owner can create a token without expiry', async () => {
++  const durable = { name: 'durable', scopes: ['read'], never_expires: true };
++  const ownerBearer = (
++    await f.request('POST', '/api/v1/tokens', { name: 'owner job', scopes: ['read'], days: 1 })
++  ).data;
++  const fromOwner = await f.request('POST', '/api/v1/tokens', durable, bearer(ownerBearer.token));
++  expect(fromOwner.status).toBe(201);
++  expect(fromOwner.data.expires_at).toBeNull();
++  const me = await f.request('GET', '/api/v1/me');
++  await f.db.transaction((tx) =>
++    tx.exec('UPDATE memberships SET role=? WHERE user_id=? AND workspace_id=?', [
++      'member',
++      me.data.id,
++      me.data.workspace_id,
++    ]),
++  );
++  const refused = await f.request('POST', '/api/v1/tokens', durable, bearer(ownerBearer.token));
++  expect(refused.status).toBe(403);
++  expect(refused.data.error.code).toBe('NEVER_EXPIRES_FORBIDDEN');
++  const finite = await f.request(
++    'POST',
++    '/api/v1/tokens',
++    { name: 'member job', scopes: ['read'], days: 1 },
++    bearer(ownerBearer.token),
++  );
++  expect(finite.status).toBe(201);
++  expect(finite.data.expires_at).not.toBeNull();
++  const fromSession = await f.request('POST', '/api/v1/tokens', durable);
++  expect(fromSession.status).toBe(201);
++  expect(fromSession.data.expires_at).toBeNull();
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(4);
++});
++
++test('a response body lost after the headers is retried and recovers the same credential', async () => {
++  for (const device of [false, true]) {
++    const before = (await f.request('GET', '/api/v1/tokens')).data.length;
++    let lostResponse;
++    const login = await browserLogin({
++      url: f.env.APP_URL,
++      device,
++      waitMs: device ? 2000 : 20000,
++      say: () => {},
++      delay: async () => {},
++      opener: async (href) => {
++        const query = new URL(href).searchParams;
++        const approved = await f.request('POST', '/api/auth/cli/authorize', {
++          redirect_uri: query.get('redirect_uri'),
++          state: query.get('state'),
++          code_challenge: query.get('code_challenge'),
++          code_challenge_method: query.get('code_challenge_method'),
++          name: query.get('name'),
++          approved: true,
++        });
++        await fetch(approved.data.redirect);
++        return true;
++      },
++      fetcher: async (url, init) => {
++        const response = await f.app.fetch(new Request(url, init));
++        if (new URL(url).pathname === '/api/auth/cli/device') {
++          const started = await response.clone().json();
++          await f.request('POST', '/api/auth/cli/device/approve', { user_code: started.user_code });
++        }
++        if (new URL(url).pathname === '/api/auth/cli/token' && response.ok && !lostResponse) {
++          lostResponse = await response.json();
++          // Headers arrived, then the connection reset while the body streamed.
++          return new Response(
++            new ReadableStream({
++              start(controller) {
++                controller.error(new TypeError('synthetic connection reset in the body'));
++              },
++            }),
++            { status: 200, headers: { 'content-type': 'application/json' } },
++          );
++        }
++        return response;
++      },
++    });
++    expect(login.token).toBe(lostResponse.token);
++    expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(before + 1);
++  }
++});
++
++test('a loopback replay inside the recovery window with another verifier or redirect recovers nothing and mints nothing', async () => {
++  const input = await approvedLoopbackGrant();
++  const delivered = await f.request('POST', '/api/auth/cli/token', input, anon);
++  expect(delivered.status).toBe(200);
++  for (const changed of [
++    { code_verifier: randomBytes(32).toString('base64url') },
++    { redirect_uri: 'http://127.0.0.1:49153/callback' },
++  ]) {
++    const replay = await f.request('POST', '/api/auth/cli/token', { ...input, ...changed }, anon);
++    expect(replay.status).toBe(400);
++    expect(replay.data.error.code).toBe('invalid_grant');
++    expect(JSON.stringify(replay.data)).not.toContain(delivered.data.token);
++  }
++  expect((await f.request('GET', '/api/v1/tokens')).data).toHaveLength(1);
++  const recovered = await f.request('POST', '/api/auth/cli/token', input, anon);
++  expect(recovered.data).toEqual(delivered.data);
++});
++
++test('delivery records are indexed by token so revocation and reset cascades do not scan', async () => {
++  const definition = await f.db.transaction((tx) =>
++    tx.dialect === 'postgres'
++      ? tx.one(
++          'SELECT indexdef AS sql FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?',
++          ['cli_credential_deliveries_token'],
++        )
++      : tx.one("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", [
++          'cli_credential_deliveries_token',
++        ]),
++  );
++  expect(definition?.sql).toMatch(/cli_credential_deliveries.*\(\s*token_id\s*\)/i);
++});
++
++test('a device code started with a short lifetime cannot be approved once that lifetime lapses', async () => {
++  const started = await f.request('POST', '/api/auth/cli/device', { expires_in: 5 }, anon);
++  expect(started.status).toBe(200);
++  expect(started.data.expires_in).toBe(5);
++  const live = await f.request('POST', '/api/auth/cli/device', { expires_in: 5 }, anon);
++  setSystemTime(new Date(Date.now() + 3000));
++  expect(
++    (await f.request('POST', '/api/auth/cli/device/approve', { user_code: live.data.user_code }))
++      .status,
++  ).toBe(200);
++  setSystemTime(new Date(Date.now() + 6000));
++  const late = await f.request('POST', '/api/auth/cli/device/approve', {
++    user_code: started.data.user_code,
++  });
++  expect(late.status).toBe(400);
++  expect(late.data.error.code).toBe('expired_token');
++});
++
++test('an admin bearer token that is not an owner cannot create a token without expiry', async () => {
++  const me = await f.request('GET', '/api/v1/me');
++  await f.db.transaction((tx) =>
++    tx.exec('UPDATE memberships SET role=? WHERE user_id=? AND workspace_id=?', [
++      'admin',
++      me.data.id,
++      me.data.workspace_id,
++    ]),
++  );
++  const adminBearer = (
++    await f.request('POST', '/api/v1/tokens', {
++      name: 'admin job',
++      scopes: ['read', 'write', 'admin'],
++      days: 1,
++    })
++  ).data;
++  const refused = await f.request(
++    'POST',
++    '/api/v1/tokens',
++    { name: 'durable', scopes: ['read'], never_expires: true },
++    bearer(adminBearer.token),
++  );
++  expect(refused.status).toBe(403);
++  expect(refused.data.error.code).toBe('NEVER_EXPIRES_FORBIDDEN');
++  const finite = await f.request(
++    'POST',
++    '/api/v1/tokens',
++    { name: 'admin finite', scopes: ['read'], days: 1 },
++    bearer(adminBearer.token),
++  );
++  expect(finite.status).toBe(201);
++});
+diff --git a/tests/unit/fixtures/http-route-matrix.golden.json b/tests/unit/fixtures/http-route-matrix.golden.json
+index 079623605800383ea81cc765aa8b327da7f0cba1..1f5405ffd459db04a21d0980cadec634b2f2ff2c 100644
+--- a/tests/unit/fixtures/http-route-matrix.golden.json
++++ b/tests/unit/fixtures/http-route-matrix.golden.json
+@@ -263,6 +263,24 @@
+   "owner PATCH /api/auth/cli/token": [404, "NOT_FOUND"],
+   "owner DELETE /api/auth/cli/token": [404, "NOT_FOUND"],
+   "owner OPTIONS /api/auth/cli/token": [204, null],
++  "anonymous GET /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "anonymous POST /api/auth/cli/complete": [422, "VALIDATION_ERROR"],
++  "anonymous PUT /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "anonymous PATCH /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "anonymous DELETE /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "anonymous OPTIONS /api/auth/cli/complete": [204, null],
++  "no-csrf GET /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "no-csrf POST /api/auth/cli/complete": [403, "CSRF_REQUIRED"],
++  "no-csrf PUT /api/auth/cli/complete": [403, "CSRF_REQUIRED"],
++  "no-csrf PATCH /api/auth/cli/complete": [403, "CSRF_REQUIRED"],
++  "no-csrf DELETE /api/auth/cli/complete": [403, "CSRF_REQUIRED"],
++  "no-csrf OPTIONS /api/auth/cli/complete": [204, null],
++  "owner GET /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "owner POST /api/auth/cli/complete": [422, "VALIDATION_ERROR"],
++  "owner PUT /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "owner PATCH /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "owner DELETE /api/auth/cli/complete": [404, "NOT_FOUND"],
++  "owner OPTIONS /api/auth/cli/complete": [204, null],
+   "anonymous GET /api/v1/me": [401, "UNAUTHENTICATED"],
+   "anonymous POST /api/v1/me": [404, "NOT_FOUND"],
+   "anonymous PUT /api/v1/me": [404, "NOT_FOUND"],
+diff --git a/tests/unit/github-inbox-only.test.mjs b/tests/unit/github-inbox-only.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..721e6c5e2991cd618f946296c5d692f122542851
+--- /dev/null
++++ b/tests/unit/github-inbox-only.test.mjs
+@@ -0,0 +1,207 @@
++import { test, expect } from 'bun:test';
++import { fixture } from './helpers.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { runGithubInboxOnly } from '../../packages/server/modules/integrations/service.mjs';
++
++test('GitHub inbox worker runs only the configured workspace incoming GitHub jobs', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_DELIVERY_MODE: 'notifications',
++    GITHUB_WEBHOOK_SECRET: 'secret',
++    SLACK_CHANNEL_ID: 'C123',
++    SLACK_BOT_TOKEN: 'test-token',
++  });
++  try {
++    const workspace = f.init.workspace_id;
++    f.env.INTEGRATIONS_WORKSPACE_ID = workspace;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      issue: {
++        number: 8,
++        title: 'Only GH',
++        body: '',
++        created_at: new Date(Date.now() + 1000).toISOString(),
++        html_url: 'https://github.com/example/demo/issues/8',
++      },
++    });
++    const req = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'gh-inbox-only',
++      },
++    });
++    expect(req.status).toBe(202);
++    await f.db.transaction(async (tx) => {
++      const t = '2020-01-01T00:00:00.000Z';
++      await tx.exec(
++        "INSERT INTO workspaces(id,name,slug,created_at) VALUES('other-workspace','Other','other',?)",
++        [t],
++      );
++      await tx.exec(
++        "INSERT INTO webhook_deliveries(id,workspace_id,provider,delivery_id,payload,event,status,attempts,next_attempt_at,created_at) VALUES('foreign-gh','other-workspace','github','foreign-delivery','{}','slack:issues','pending',0,?,?)",
++        [t, t],
++      );
++      await tx.exec(
++        "INSERT INTO webhook_deliveries(id,workspace_id,provider,delivery_id,payload,event,status,attempts,next_attempt_at,created_at) VALUES(?,?,'slack',?,'{}','slash_command','pending',0,?,?)",
++        ['not-gh', workspace, 'not-gh-delivery', t, t],
++      );
++      await tx.exec(
++        "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'github','export','{}','pending',0,?,?)",
++        ['not-outbound-gh', workspace, t, t],
++      );
++      await tx.exec(
++        "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'linear','sync','{}','pending',0,?,?)",
++        ['not-linear', workspace, t, t],
++      );
++    });
++    let calls = 0;
++    const result = await runGithubInboxOnly(f.db, f.env, {
++      fetcher: async () => {
++        calls++;
++        throw Error('must not send');
++      },
++    });
++    expect(result.processed).toBe(1);
++    expect(result.failed).toBe(0);
++    expect(calls).toBe(0);
++    const states = await f.db.transaction(async (tx) => ({
++      incoming: await tx.all(
++        'SELECT provider,status FROM webhook_deliveries ORDER BY provider,status',
++      ),
++      outgoing: await tx.all(
++        "SELECT provider,status FROM outbox WHERE id IN ('not-outbound-gh','not-linear') ORDER BY provider",
++      ),
++      slack: await tx.all("SELECT status FROM outbox WHERE provider='slack' AND event='created'"),
++    }));
++    expect(states.incoming).toEqual([
++      { provider: 'github', status: 'done' },
++      { provider: 'github', status: 'pending' },
++      { provider: 'slack', status: 'pending' },
++    ]);
++    expect(states.outgoing).toEqual([
++      { provider: 'github', status: 'pending' },
++      { provider: 'linear', status: 'pending' },
++    ]);
++    expect(states.slack).toEqual([{ status: 'pending' }]);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++    expect(
++      (await runGithubInboxOnly(f.db, { ...f.env, INTEGRATIONS_WORKSPACE_ID: '' })).processed,
++    ).toBe(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub-only inbox preserves retry state and resumes a previously failed incoming job', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_DELIVERY_MODE: 'notifications',
++    GITHUB_WEBHOOK_SECRET: 'secret',
++  });
++  try {
++    const w = f.init.workspace_id;
++    f.env.INTEGRATIONS_WORKSPACE_ID = w;
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      issue: {
++        number: 9,
++        title: 'Retry',
++        body: '',
++        html_url: 'https://github.com/example/demo/issues/9',
++      },
++    });
++    const r = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'retry-job',
++      },
++    });
++    expect(r.status).toBe(202);
++    await f.request('PATCH', '/api/v1/modules/github', { enabled: false });
++    expect((await runGithubInboxOnly(f.db, f.env)).failed).toBe(1);
++    let row = await f.db.transaction((tx) =>
++      tx.one("SELECT status,attempts FROM webhook_deliveries WHERE delivery_id='retry-job'"),
++    );
++    expect(row).toEqual({ status: 'pending', attempts: 1 });
++    await f.request('PATCH', '/api/v1/modules/github', { enabled: true });
++    await f.db.transaction((tx) =>
++      tx.exec(
++        "UPDATE webhook_deliveries SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE delivery_id='retry-job'",
++      ),
++    );
++    expect((await runGithubInboxOnly(f.db, f.env)).processed).toBe(1);
++    row = await f.db.transaction((tx) =>
++      tx.one("SELECT status,attempts FROM webhook_deliveries WHERE delivery_id='retry-job'"),
++    );
++    expect(row).toEqual({ status: 'done', attempts: 2 });
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub inbox worker leaves a durable job untouched until the schema is ready', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_DELIVERY_MODE: 'notifications',
++    GITHUB_WEBHOOK_SECRET: 'secret',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      issue: { number: 19, title: 'Wait for schema', created_at: new Date().toISOString() },
++    });
++    expect(
++      (
++        await f.request('POST', '/api/webhooks/github', raw, {
++          raw: true,
++          anonymous: true,
++          headers: {
++            'x-hub-signature-256': 'sha256=' + hmac('secret', raw),
++            'x-github-event': 'issues',
++            'x-github-delivery': 'schema-wait',
++          },
++        })
++      ).status,
++    ).toBe(202);
++    const migration = await f.db.transaction(async (tx) => {
++      const latest = await tx.one(
++        'SELECT version,applied_at FROM schema_migrations ORDER BY version DESC LIMIT 1',
++      );
++      await tx.exec('DELETE FROM schema_migrations WHERE version=?', [latest.version]);
++      return latest;
++    });
++    expect(await runGithubInboxOnly(f.db, f.env)).toEqual({
++      status: 'not_ready',
++      code: 'MIGRATION_REQUIRED',
++    });
++    expect(
++      await f.db.transaction((tx) =>
++        tx.one("SELECT status,attempts FROM webhook_deliveries WHERE delivery_id='schema-wait'"),
++      ),
++    ).toEqual({ status: 'pending', attempts: 0 });
++    await f.db.transaction((tx) =>
++      tx.exec('INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)', [
++        migration.version,
++        migration.applied_at,
++      ]),
++    );
++    expect((await runGithubInboxOnly(f.db, f.env)).processed).toBe(1);
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/github-linear-pairs.test.mjs b/tests/unit/github-linear-pairs.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e5989bcef54c649860bada800e39bc8b3197d70
+--- /dev/null
++++ b/tests/unit/github-linear-pairs.test.mjs
+@@ -0,0 +1,102 @@
++import { test, expect } from 'bun:test';
++import { configured } from './linear-live-queue.test.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
++import { enqueueSyncJob } from '../../packages/server/modules/linear-live/store.mjs';
++import { reconcileEntityJob } from '../../packages/server/modules/linear-live/engine.mjs';
++
++const notifications = (f) =>
++  f.db.transaction((tx) =>
++    tx.all(
++      "SELECT * FROM outbox WHERE provider='slack' AND event IN ('created','updated','status','commented')",
++    ),
++  );
++test('GitHub issue flows to Linear once and Linear echo does not repeat Tasks Slack notification', async () => {
++  const c = await configured(undefined, {
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    c.f.env.INTEGRATIONS_WORKSPACE_ID = c.actor.workspace_id;
++    await c.f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: c.f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const future = () => new Date(Date.now() + 5000).toISOString();
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      sender: { login: 'octocat' },
++      issue: {
++        number: 42,
++        title: 'GH issue',
++        body: 'GH body',
++        html_url: 'https://github.com/example/demo/issues/42',
++        created_at: future(),
++      },
++    });
++    const received = await c.f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'gh-linear-1',
++      },
++    });
++    expect(received.status).toBe(202);
++    await runWorker(c.f.db, c.f.env);
++    expect(await notifications(c.f)).toHaveLength(1);
++    const nativeJob = await c.f.db.transaction((tx) =>
++      tx.one("SELECT * FROM outbox WHERE provider='linear' AND status='pending'"),
++    );
++    expect(nativeJob).toBeTruthy();
++    const nativeId = JSON.parse(nativeJob.payload).targetId;
++    let remote = null,
++      creates = 0;
++    const template = c.source.data.issues.find((r) => r.id === c.source.ids.issue);
++    const fetcher = async (_url, options) => {
++      const { query } = JSON.parse(options.body);
++      if (query.includes('SyncOrganization'))
++        return Response.json({ data: { organization: { id: c.source.ids.org } } });
++      if (query.includes('SyncFind'))
++        return Response.json({ data: { issues: { nodes: remote ? [remote] : [] } } });
++      if (query.includes('issueCreate')) {
++        creates++;
++        remote = {
++          ...template,
++          id: nativeId,
++          title: 'GH issue',
++          description: 'GH body',
++          identifier: 'SRC-99',
++          number: 99,
++          updatedAt: future(),
++        };
++        return Response.json({ data: { issueCreate: { success: true, issue: remote } } });
++      }
++      if (query.includes('SyncEntity')) return Response.json({ data: { issue: remote } });
++      throw Error('Unexpected Linear operation: ' + query.slice(0, 60));
++    };
++    expect(
++      (await reconcileEntityJob(c.f.db, c.env, nativeJob.id, c.config.generation, { fetcher }))
++        .status,
++    ).toBe('exported');
++    const echo = await c.f.db.transaction((tx) =>
++      enqueueSyncJob(
++        tx,
++        c.actor.workspace_id,
++        { kind: 'entity', collection: 'issues', sourceId: nativeId, side: 'source' },
++        'github-linear-echo',
++      ),
++    );
++    expect(
++      (await reconcileEntityJob(c.f.db, c.env, echo.id, c.config.generation, { fetcher })).status,
++    ).toBe('converged');
++    expect(creates).toBe(1);
++    expect(await notifications(c.f)).toHaveLength(1);
++  } finally {
++    await c.f.close();
++  }
++});
+diff --git a/tests/unit/github-notification-mode.test.mjs b/tests/unit/github-notification-mode.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c5e2a6d9de422d99525ebc511cad62bf8d6c3ee
+--- /dev/null
++++ b/tests/unit/github-notification-mode.test.mjs
+@@ -0,0 +1,295 @@
++import { test, expect } from 'bun:test';
++import { fixture } from './helpers.mjs';
++import { configured } from './linear-live-queue.test.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import {
++  runGithubInboxOnly,
++  runWorker,
++} from '../../packages/server/modules/integrations/service.mjs';
++
++const sourceIssue = (when) => ({
++  action: 'opened',
++  repository: { id: 1, full_name: 'example/demo' },
++  sender: { login: 'octocat' },
++  issue: {
++    number: 91,
++    title: 'Source issue',
++    body: 'Source body',
++    state: 'open',
++    created_at: when,
++    updated_at: when,
++    html_url: 'https://github.com/example/demo/issues/91',
++  },
++});
++async function receive(f, data, delivery, event = 'issues') {
++  const raw = JSON.stringify(data);
++  return f.request('POST', '/api/webhooks/github', raw, {
++    raw: true,
++    anonymous: true,
++    headers: {
++      'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++      'x-github-event': event,
++      'x-github-delivery': delivery,
++    },
++  });
++}
++const environment = {
++  GITHUB_REPOSITORY: 'example/demo',
++  GITHUB_WEBHOOK_SECRET: 'gh-secret',
++  GITHUB_DELIVERY_MODE: 'notifications',
++  SLACK_CHANNEL_ID: 'C123',
++};
++const domainCounts = (f) =>
++  f.db.transaction(async (tx) => ({
++    issues: await tx.one('SELECT COUNT(*) AS count FROM issues'),
++    comments: await tx.one('SELECT COUNT(*) AS count FROM comments'),
++    links: await tx.one('SELECT COUNT(*) AS count FROM external_links'),
++    linear: await tx.one("SELECT COUNT(*) AS count FROM outbox WHERE provider='linear'"),
++  }));
++async function arm(f) {
++  f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++  expect(
++    (
++      await f.request('PATCH', '/api/v1/integrations/slack', {
++        team_id: f.init.team_id,
++        notify: true,
++        user_map: {},
++      })
++    ).status,
++  ).toBe(200);
++}
++for (const consumer of ['dedicated', 'general']) {
++  test(
++    'notification-only GitHub intake stays notification-only in the ' +
++      consumer +
++      ' consumer after runtime mode changes',
++    async () => {
++      const c = await configured(undefined, environment);
++      const f = c.f;
++      try {
++        await arm(f);
++        const integrationStatus = (await f.request('GET', '/api/v1/integrations')).data;
++        expect(integrationStatus.outbox.filter((row) => row.provider === 'slack')).toEqual([]);
++        const status = integrationStatus.github;
++        expect(status.configured).toBe(true);
++        expect(status.delivery_mode).toBe('notifications');
++        expect(status.repositories).toEqual(['example/demo']);
++        const before = await domainCounts(f);
++        const current = new Date(Date.now() + 5000).toISOString();
++        const base = sourceIssue(current);
++        const events = [
++          [base, 'opened', 'issues'],
++          [
++            { ...base, action: 'edited', changes: { title: { from: 'Old title' } } },
++            'edited',
++            'issues',
++          ],
++          [{ ...base, action: 'closed' }, 'closed', 'issues'],
++          [{ ...base, action: 'reopened' }, 'reopened', 'issues'],
++          [
++            {
++              ...base,
++              action: 'created',
++              comment: { id: 321, body: 'A source comment', created_at: current },
++            },
++            'comment',
++            'issue_comment',
++          ],
++        ];
++        for (const [payload, delivery, event] of events)
++          expect((await receive(f, payload, delivery, event)).status).toBe(202);
++        const commentEdit = {
++          ...events[4][0],
++          action: 'edited',
++          comment: { ...events[4][0].comment, body: 'Edited comment', updated_at: current },
++        };
++        expect((await receive(f, commentEdit, 'comment-edit', 'issue_comment')).status).toBe(202);
++        const prComment = { ...events[4][0], issue: { ...base.issue, pull_request: {} } };
++        expect((await receive(f, prComment, 'pr-comment', 'issue_comment')).status).toBe(202);
++        expect((await receive(f, sourceIssue('2020-01-01T00:00:00Z'), 'historical')).status).toBe(
++          202,
++        );
++        f.env.GITHUB_DELIVERY_MODE = 'integration';
++        const runner = consumer === 'dedicated' ? runGithubInboxOnly : runWorker;
++        const result = await runner(f.db, f.env, {
++          fetcher: async () => {
++            throw Error('No outgoing request is expected');
++          },
++        });
++        expect(result.failed).toBe(0);
++        expect(await domainCounts(f)).toEqual(before);
++        const rows = await f.db.transaction((tx) =>
++          tx.all(
++            "SELECT event,payload FROM outbox WHERE provider='slack' AND event NOT IN ('activation','ordering')",
++          ),
++        );
++        expect(rows.map((row) => row.event).sort()).toEqual([
++          'commented',
++          'created',
++          'status',
++          'status',
++          'updated',
++        ]);
++        expect(
++          rows.every((row) =>
++            JSON.parse(row.payload).source_url?.startsWith(
++              'https://github.com/example/demo/issues/91',
++            ),
++          ),
++        ).toBe(true);
++        expect(await domainCounts(f)).toEqual(before);
++        expect((await receive(f, base, 'opened')).data.duplicate).toBe(true);
++        await runner(f.db, f.env);
++        expect(await domainCounts(f)).toEqual(before);
++        expect(
++          await f.db.transaction((tx) =>
++            tx.all(
++              "SELECT id FROM outbox WHERE provider='slack' AND event NOT IN ('activation','ordering')",
++            ),
++          ),
++        ).toHaveLength(5);
++      } finally {
++        await f.close();
++      }
++    },
++  );
++}
++test('notification-only consumer leaves ordinary integration jobs for the general worker', async () => {
++  const f = await fixture({ ...environment, GITHUB_DELIVERY_MODE: 'integration' });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect((await receive(f, sourceIssue(new Date().toISOString()), 'ordinary')).status).toBe(202);
++    f.env.GITHUB_DELIVERY_MODE = 'notifications';
++    expect((await runGithubInboxOnly(f.db, f.env)).processed).toBe(0);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++    expect((await runWorker(f.db, f.env)).processed).toBe(1);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(1);
++  } finally {
++    await f.close();
++  }
++});
++test('notification-only rollout rejects an unrecognized delivery mode before queueing', async () => {
++  const f = await fixture({ ...environment, GITHUB_DELIVERY_MODE: 'notification' });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    const response = await receive(f, sourceIssue(new Date().toISOString()), 'bad-mode');
++    expect(response.status).toBe(503);
++    expect(response.data.error.code).toBe('GITHUB_DELIVERY_MODE_INVALID');
++    const status = (await f.request('GET', '/api/v1/integrations')).data.github;
++    expect(status.configured).toBe(false);
++    expect(status.delivery_mode).toBe(null);
++    expect(
++      await f.db.transaction((tx) =>
++        tx.all("SELECT id FROM webhook_deliveries WHERE provider='github'"),
++      ),
++    ).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('notification-only intake ignores PR events only after signature and repository validation', async () => {
++  const f = await fixture(environment);
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    const payload = {
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      pull_request: { number: 12 },
++    };
++    const accepted = await receive(f, payload, 'only-pr', 'pull_request');
++    expect(accepted.status).toBe(202);
++    expect(accepted.data).toEqual({ accepted: true, ignored: true });
++    expect(
++      (
++        await receive(
++          f,
++          { ...payload, repository: { id: 2, full_name: 'unrelated/repo' } },
++          'wrong-repo',
++          'pull_request',
++        )
++      ).status,
++    ).toBe(403);
++    expect(
++      (
++        await f.request('POST', '/api/webhooks/github', JSON.stringify(payload), {
++          raw: true,
++          anonymous: true,
++          headers: {
++            'x-hub-signature-256': 'sha256=invalid',
++            'x-github-event': 'pull_request',
++            'x-github-delivery': 'unsigned-pr',
++          },
++        })
++      ).status,
++    ).toBe(401);
++    expect(
++      await f.db.transaction((tx) =>
++        tx.all("SELECT id FROM webhook_deliveries WHERE provider='github'"),
++      ),
++    ).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('notification-only recovery finalizes expired fifth claims within its own inbox scope', async () => {
++  const f = await fixture(environment);
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    const payload = sourceIssue(new Date().toISOString());
++    expect((await receive(f, payload, 'expired-notification')).status).toBe(202);
++    expect((await receive(f, payload, 'future-notification')).status).toBe(202);
++    f.env.GITHUB_DELIVERY_MODE = 'integration';
++    expect((await receive(f, payload, 'expired-integration')).status).toBe(202);
++    const issue = (await f.create()).data;
++    expect(
++      (await f.request('POST', '/api/v1/issues/' + issue.id + '/export/github', {})).status,
++    ).toBe(202);
++    await f.db.transaction(async (tx) => {
++      await tx.exec(
++        "UPDATE webhook_deliveries SET status='processing',attempts=5,next_attempt_at='2000-01-01T00:00:00.000Z'",
++      );
++      await tx.exec(
++        "UPDATE webhook_deliveries SET next_attempt_at='2100-01-01T00:00:00.000Z' WHERE delivery_id='future-notification'",
++      );
++      await tx.exec(
++        "UPDATE outbox SET status='processing',attempts=5,next_attempt_at='2000-01-01T00:00:00.000Z' WHERE provider='github'",
++      );
++    });
++    const state = () =>
++      f.db.transaction(async (tx) => ({
++        incoming: await tx.all(
++          'SELECT delivery_id,status,last_error FROM webhook_deliveries ORDER BY delivery_id',
++        ),
++        outgoing: await tx.one("SELECT status,last_error FROM outbox WHERE provider='github'"),
++      }));
++    const before = await state();
++    await runGithubInboxOnly(f.db, f.env);
++    const afterDedicated = await state();
++    expect(afterDedicated.incoming).toEqual([
++      before.incoming[0],
++      {
++        delivery_id: 'expired-notification',
++        status: 'failed',
++        last_error: 'DELIVERY_ATTEMPTS_EXHAUSTED',
++      },
++      before.incoming[2],
++    ]);
++    expect(afterDedicated.outgoing).toEqual(before.outgoing);
++    await runWorker(f.db, f.env);
++    const afterGeneral = await state();
++    expect(afterGeneral.incoming[0]).toEqual({
++      delivery_id: 'expired-integration',
++      status: 'failed',
++      last_error: 'DELIVERY_ATTEMPTS_EXHAUSTED',
++    });
++    expect(afterGeneral.incoming[2]).toEqual(before.incoming[2]);
++    expect(afterGeneral.outgoing).toEqual({
++      status: 'failed',
++      last_error: 'DELIVERY_ATTEMPTS_EXHAUSTED',
++    });
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/github-slack-issues.test.mjs b/tests/unit/github-slack-issues.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..babc24bc5d368c1e7e4e4457794e69921acfd3d6
+--- /dev/null
++++ b/tests/unit/github-slack-issues.test.mjs
+@@ -0,0 +1,495 @@
++import { test, expect } from 'bun:test';
++import { fixture } from './helpers.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { renderSlackNotification } from '../../packages/server/modules/integrations/slack-notifications.mjs';
++import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
++
++const rows = (f) =>
++  f.db.transaction((tx) =>
++    tx.all(
++      "SELECT id,event,payload FROM outbox WHERE provider='slack' AND status='pending' ORDER BY created_at,id",
++    ),
++  );
++async function send(f, data, delivery = 'delivery-1', event = 'issues') {
++  const raw = JSON.stringify(data);
++  const result = await f.request('POST', '/api/webhooks/github', raw, {
++    raw: true,
++    anonymous: true,
++    headers: {
++      'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++      'x-github-event': event,
++      'x-github-delivery': delivery,
++    },
++  });
++  expect(result.status).toBe(202);
++  await runWorker(f.db, f.env);
++  return result;
++}
++const issue = (number, when) => ({
++  action: 'opened',
++  repository: { id: 1, full_name: 'example/demo' },
++  sender: { login: 'octocat' },
++  issue: {
++    number,
++    title: `Issue ${number}`,
++    body: 'body',
++    html_url: `https://github.com/example/demo/issues/${number}`,
++    created_at: when,
++    updated_at: when,
++  },
++});
++
++test('signed GitHub issue is announced once via Tasks, historical and unrelated integration actors remain silent', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const fresh = issue(42, new Date(Date.now() + 2000).toISOString());
++    await send(f, fresh);
++    expect(await rows(f)).toHaveLength(1);
++    const snapshot = JSON.parse((await rows(f))[0].payload);
++    expect(snapshot.title).toBe('Issue 42');
++    expect(snapshot.actor).toBe('octocat');
++    expect((await send(f, fresh)).data.duplicate).toBe(true);
++    expect(await rows(f)).toHaveLength(1);
++    await send(f, issue(43, '2020-01-01T00:00:00.000Z'), 'old-delivery');
++    expect(await rows(f)).toHaveLength(1);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub close and reopen are announced once, while pre-activation and undated events stay silent', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const data = issue(65, new Date(Date.now() + 2000).toISOString());
++    await send(f, data, 'opened-65');
++    data.action = 'closed';
++    await send(f, data, 'closed-65');
++    expect((await rows(f)).map((r) => r.event).sort()).toEqual(['created', 'status']);
++    expect(JSON.parse((await rows(f)).find((r) => r.event === 'status').payload).status.name).toBe(
++      'Closed',
++    );
++    await send(f, data, 'closed-65');
++    expect(await rows(f)).toHaveLength(2);
++    data.action = 'reopened';
++    delete data.issue.updated_at;
++    await send(f, data, 'undated-65');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub comments and edits of an unlinked existing issue are announced once without creating Tasks comments', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const base = issue(70, '2020-01-01T00:00:00.000Z');
++    const current = new Date(Date.now() + 2000).toISOString();
++    const payload = {
++      ...base,
++      action: 'created',
++      comment: { id: 9876, body: 'Hello <world>', created_at: current, updated_at: current },
++    };
++    await send(f, payload, 'comment-1', 'issue_comment');
++    expect(await rows(f)).toHaveLength(1);
++    const row = (await rows(f))[0];
++    expect(row.event).toBe('commented');
++    expect(row.id).toMatch(
++      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
++    );
++    expect(JSON.parse(row.payload).body).toBe('Hello <world>');
++    const msg = JSON.stringify(renderSlackNotification(row, f.env));
++    expect(msg).toContain('https://github.com/example/demo/issues/70#issuecomment-9876');
++    expect(msg).toContain('Hello &lt;world&gt;');
++    await send(f, payload, 'comment-replay', 'issue_comment');
++    expect(await rows(f)).toHaveLength(1);
++    // An edited comment must not be announced again as a new comment.
++    await send(
++      f,
++      {
++        ...payload,
++        action: 'edited',
++        comment: { ...payload.comment, body: 'Edited', updated_at: new Date().toISOString() },
++      },
++      'comment-edit',
++      'issue_comment',
++    );
++    expect(await rows(f)).toHaveLength(1);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++    const edited = {
++      ...base,
++      action: 'edited',
++      issue: { ...base.issue, updated_at: current },
++      changes: { title: { from: 'Old title' } },
++    };
++    await send(f, edited, 'edit-1');
++    expect((await rows(f)).map((r) => r.event).sort()).toEqual(['commented', 'updated']);
++    await send(f, edited, 'edit-replay');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub PR comments and pre-activation or unsigned issue events cannot announce', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const base = issue(71, '2020-01-01T00:00:00.000Z');
++    const payload = {
++      ...base,
++      action: 'created',
++      issue: { ...base.issue, pull_request: {} },
++      comment: { id: 9877, body: 'PR', created_at: new Date(Date.now() + 2000).toISOString() },
++    };
++    await send(f, payload, 'pr-comment', 'issue_comment');
++    delete payload.issue.pull_request;
++    payload.comment.created_at = '2020-01-01T00:00:00.000Z';
++    await send(f, payload, 'old-comment', 'issue_comment');
++    expect(await rows(f)).toHaveLength(0);
++    const raw = JSON.stringify({ ...base, action: 'edited', changes: { title: { from: 'old' } } });
++    const denied = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=bad',
++        'x-github-event': 'issues',
++        'x-github-delivery': 'bad',
++      },
++    });
++    expect(denied.status).toBe(401);
++    expect(await rows(f)).toHaveLength(0);
++    payload.comment.created_at = new Date(Date.now() + 2000).toISOString();
++    await send(f, payload, 'current-issue-comment', 'issue_comment');
++    expect((await rows(f)).map((row) => row.event)).toEqual(['commented']);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub close and reopen for existing unlinked issues are announced without creating a Tasks record', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const data = issue(72, '2020-01-01T00:00:00.000Z');
++    data.action = 'closed';
++    data.issue.updated_at = new Date(Date.now() + 2000).toISOString();
++    await send(f, data, 'closed-unlinked');
++    expect((await rows(f)).map((r) => r.event)).toEqual(['status']);
++    expect(JSON.parse((await rows(f))[0].payload).status.name).toBe('Closed');
++    expect((await send(f, data, 'closed-unlinked')).data.duplicate).toBe(true);
++    expect(await rows(f)).toHaveLength(1);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('multiple explicit GitHub repositories are matched exactly and scoped to the configured workspace', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_REPOSITORIES: 'example/demo, conloca/private',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const data = issue(91, new Date(Date.now() + 2000).toISOString());
++    data.repository = { id: 2, full_name: 'Conloca/Private' };
++    await send(f, data, 'second-repo');
++    expect(await rows(f)).toHaveLength(1);
++    data.repository = { id: 3, full_name: 'conloca/private-extra' };
++    const raw = JSON.stringify(data);
++    const denied = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'unlisted',
++      },
++    });
++    expect(denied.status).toBe(403);
++    expect(await rows(f)).toHaveLength(1);
++    f.env.GITHUB_REPOSITORIES = 'example/demo,invalid-repository';
++    data.repository = { id: 1, full_name: 'example/demo' };
++    const malformedRaw = JSON.stringify(data);
++    const bad = await f.request('POST', '/api/webhooks/github', malformedRaw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', malformedRaw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'malformed-scope',
++      },
++    });
++    expect(bad.status).toBe(503);
++    expect(await rows(f)).toHaveLength(1);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub comment job can pass through Slack queue and persist a receipt', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const current = new Date(Date.now() + 2000).toISOString();
++    const payload = {
++      ...issue(71, current),
++      action: 'created',
++      comment: { id: 9876, body: 'Message', created_at: current },
++    };
++    await send(f, payload, 'github-comment-queue', 'issue_comment');
++    const [job] = await rows(f);
++    expect(job.id).toMatch(
++      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
++    );
++    let delivered;
++    const { processSlackMessage } =
++      await import('../../packages/server/modules/integrations/slack-delivery.mjs');
++    await processSlackMessage(
++      f.db,
++      { ...f.env, SLACK_BOT_TOKEN: 'synthetic' },
++      { jobId: job.id },
++      {
++        fetcher: async (_url, request) => {
++          delivered = JSON.parse(request.body);
++          return Response.json({ ok: true, channel: 'C123', ts: '1234567890.123456' });
++        },
++        send: async () => {},
++      },
++    );
++    expect(JSON.stringify(delivered)).toContain(
++      'https://github.com/example/demo/issues/71#issuecomment-9876',
++    );
++    const result = await f.db.transaction((tx) =>
++      tx.one('SELECT status,payload FROM outbox WHERE id=?', [job.id]),
++    );
++    expect(result.status).toBe('done');
++    expect(JSON.parse(result.payload).receipt.ts).toBe('1234567890.123456');
++  } finally {
++    await f.close();
++  }
++});
++
++test('two GitHub edits of different fields in the same second are both announced', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const base = issue(80, '2020-01-01T00:00:00.000Z');
++    const current = new Date(Date.now() + 2000).toISOString();
++    const edit = (changes) => ({
++      ...base,
++      action: 'edited',
++      issue: { ...base.issue, updated_at: current },
++      changes,
++    });
++    await send(f, edit({ title: { from: 'Old' } }), 'edit-title');
++    await send(f, edit({ body: { from: 'Old' } }), 'edit-body');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub status reflects the multi-repository allowlist and rejects a malformed one', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORIES: 'example/demo,Conloca/Private',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    const status = async () => (await f.request('GET', '/api/v1/integrations')).data.github;
++    expect((await status()).configured).toBe(true);
++    f.env.GITHUB_REPOSITORIES = 'example/demo,';
++    expect((await status()).configured).toBe(false);
++  } finally {
++    await f.close();
++  }
++});
++
++test('a blank GITHUB_REPOSITORIES falls back to GITHUB_REPOSITORY', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORIES: '',
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect((await f.request('GET', '/api/v1/integrations')).data.github.configured).toBe(true);
++    f.env.GITHUB_REPOSITORIES = '   ';
++    expect((await f.request('GET', '/api/v1/integrations')).data.github.configured).toBe(true);
++    delete f.env.GITHUB_REPOSITORY;
++    expect((await f.request('GET', '/api/v1/integrations')).data.github.configured).toBe(false);
++  } finally {
++    await f.close();
++  }
++});
++
++test('distinct GitHub title edits at one timestamp remain distinct while replays deduplicate', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const current = new Date(Date.now() + 2000).toISOString();
++    const first = {
++      ...issue(77, current),
++      action: 'edited',
++      changes: { title: { from: 'Original' } },
++    };
++    first.issue.title = 'First title';
++    const second = structuredClone(first);
++    second.issue.title = 'Second title';
++    second.changes.title.from = 'First title';
++    await send(f, first, 'tied-first');
++    await send(f, second, 'tied-second');
++    expect((await rows(f)).map((row) => JSON.parse(row.payload).title)).toEqual([
++      'First title',
++      'Second title',
++    ]);
++    await send(f, first, 'tied-first-replay');
++    await send(f, second, 'tied-second-replay');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('distinct GitHub status transitions in one timestamp keep order and same-delivery retries deduplicate', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_DELIVERY_MODE: 'notifications',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const data = issue(96, '2020-01-01T00:00:00.000Z');
++    data.issue.updated_at = new Date(Date.now() + 2000).toISOString();
++    for (const [action, delivery] of [
++      ['closed', 'transition-close-a'],
++      ['reopened', 'transition-open'],
++      ['closed', 'transition-close-b'],
++    ]) {
++      data.action = action;
++      await send(f, data, delivery);
++      expect((await send(f, data, delivery)).data.duplicate).toBe(true);
++    }
++    expect((await rows(f)).map((r) => JSON.parse(r.payload).status.name)).toEqual([
++      'Closed',
++      'Open',
++      'Closed',
++    ]);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/http-route-matrix.mjs b/tests/unit/http-route-matrix.mjs
+index e71e45dda6b66b087664c4f9bdbc2c3616e59663..da760ebb8dbf8b2b61fa5a1e64cbf0df00144461 100644
+--- a/tests/unit/http-route-matrix.mjs
++++ b/tests/unit/http-route-matrix.mjs
+@@ -2,8 +2,10 @@
+ // anonymous browser, as an anonymous browser without the CSRF header, and as the signed-in owner
+ // with an empty JSON body. Only the status and error code are compared, so the matrix pins the
+ // authentication, CSRF, method, validation and not-found behavior of each route without depending
+-// on generated identifiers. The golden values were recorded from the pre-decomposition
+-// `createApp.handle` and must not change when routes move.
++// on generated identifiers. The golden includes the pre-decomposition route baseline and
++// explicit contracts for routes added later. /api/auth/cli/complete was checked against production
++// base e334d483 and this candidate; /api/internal/slack-notifications belongs to the Slack candidate.
++// Existing route contracts must not change when routes move.
+ export const paths = [
+   '/api/ready',
+   '/api/health',
+@@ -20,6 +22,7 @@ export const paths = [
+   '/api/auth/cli/authorize',
+   '/api/auth/cli/device/approve',
+   '/api/auth/cli/token',
++  '/api/auth/cli/complete',
+   '/api/v1/me',
+   '/api/v1/workspace/policy',
+   '/api/v1/catalog',
+diff --git a/tests/unit/http-route-table.test.mjs b/tests/unit/http-route-table.test.mjs
+index 20e56405136ccbe52e2734ff2dac6778ae7291a8..bae0d3b13d4e1b2447dfc42849a7e3c41308a15b 100644
+--- a/tests/unit/http-route-table.test.mjs
++++ b/tests/unit/http-route-table.test.mjs
+@@ -1,6 +1,6 @@
+-// The route table must answer exactly as the pre-decomposition handler did. The golden matrix
+-// (tests/unit/fixtures/http-route-matrix.golden.json) was recorded from the original
+-// `createApp.handle`; see http-route-matrix.mjs for what is probed and compared.
++// The route table must preserve the characterized route contracts. The golden matrix
++// (tests/unit/fixtures/http-route-matrix.golden.json) includes the pre-decomposition baseline and
++// later route additions; see http-route-matrix.mjs for provenance and the probes compared.
+ import { test, expect } from 'bun:test';
+ import golden from './fixtures/http-route-matrix.golden.json';
+ import { fixture } from './helpers.mjs';
+diff --git a/tests/unit/linear-comment-reconciliation.test.mjs b/tests/unit/linear-comment-reconciliation.test.mjs
+index 60b1e126dae8fcdc3949501d1323eec8568d0696..4e6e63b29c94cf49201fe2aa8617ace7a2b8a536 100644
+--- a/tests/unit/linear-comment-reconciliation.test.mjs
++++ b/tests/unit/linear-comment-reconciliation.test.mjs
+@@ -2,7 +2,7 @@
+ import { test, expect } from 'bun:test';
+ import assert from 'node:assert/strict';
+ import { configured } from './linear-live-queue.test.mjs';
+-import { migrate } from '../../packages/db/index.mjs';
++import { CURRENT_SCHEMA_VERSION, migrate } from '../../packages/db/index.mjs';
+ import { targetId } from '../../packages/imports/linear-source.mjs';
+ import { reconcileLinearComments } from '../../packages/server/modules/linear-import/reconcile-comments.mjs';
+ 
+@@ -925,7 +925,7 @@ for (const table of ['activity', 'outbox']) {
+   test(`streaming ${table}: migration provides workspace keyset index amid foreign history`, async () => {
+     const { f, actor, input, legacy } = await duplicated();
+     try {
+-      expect(await migrate(f.db)).toEqual({ applied: false, version: 9 });
++      expect(await migrate(f.db)).toEqual({ applied: false, version: CURRENT_SCHEMA_VERSION });
+       await f.db.transaction(async (tx) => {
+         await tx.exec(
+           "INSERT INTO workspaces(id,name,slug,created_at) VALUES('foreign-history','foreign','foreign','x')",
+@@ -1035,8 +1035,8 @@ test('streaming migration upgrades existing version eight history without changi
+       await tx.exec('DROP INDEX comments_workspace_canonical_id');
+       await tx.exec('DELETE FROM schema_migrations WHERE version=9');
+     });
+-    expect(await migrate(f.db)).toEqual({ applied: true, version: 9 });
+-    expect(await migrate(f.db)).toEqual({ applied: false, version: 9 });
++    expect(await migrate(f.db)).toEqual({ applied: true, version: CURRENT_SCHEMA_VERSION });
++    expect(await migrate(f.db)).toEqual({ applied: false, version: CURRENT_SCHEMA_VERSION });
+     expect(await snapshot()).toEqual(before);
+     await f.db.transaction(async (tx) => {
+       for (const table of ['activity', 'outbox']) {
