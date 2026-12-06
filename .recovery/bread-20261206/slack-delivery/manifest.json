@@ -288,7 +288,7 @@
   "operation_commit_ids": [],
   "operations": [],
   "canonical_source_unchanged": true,
-  "restoration": "Use a separate checkout at original_head. Apply index.patch with git apply --index; apply working-tree.patch and then untracked.patch with git apply. For each intent-to-add path listed in index_special_flags, run git add --intent-to-add after applying all patches. Operation metadata is retained as inert data; original operation commit IDs remain reachable.",
+  "restoration": "Restore in a separate checkout at original_head; if source_head_state is unborn, initialize a separate empty Git repository instead. Process index.patch, working-tree.patch and untracked.patch in that order. For every phase, require each manifest-listed part (or the named phase file when no parts are listed) to exist and match its declared byte size and SHA256, concatenate parts in their listed order without separators, and verify the complete phase byte size and SHA256. Skip a phase only after its declared byte size is zero and its verified content is empty; a missing file, a nonzero size mismatch or any SHA256 mismatch is always an error. Apply a verified nonempty index.patch with git apply --index; apply verified nonempty working-tree.patch and untracked.patch with git apply. After all phases, restore each intent-to-add path listed in index_special_flags with git add --intent-to-add. Git operation metadata remains inert recovery data; never activate it automatically.",
   "replay_verified": true,
   "retained_additional_parents": [
     "e30c3576885b05795f6063b20044f0a5f64cabc2"
