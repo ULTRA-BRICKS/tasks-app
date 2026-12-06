@@ -1,0 +1,8 @@
+diff --git a/packages/generated b/packages/generated
+new file mode 120000
+index 0000000000000000000000000000000000000000..8ad95f87ebba5b00d0eefa6c7414e5db3b777cac
+--- /dev/null
++++ b/packages/generated
+@@ -0,0 +1 @@
++/var/lib/rig-lane/work/tasks-slack-resume-20261107/repo/.worktrees/slack-delivery-fix-20261107/packages/generated
+\ No newline at end of file

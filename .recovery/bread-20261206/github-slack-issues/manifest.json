@@ -1,0 +1,172 @@
+{
+  "schema": "bread-source-recovery/v2",
+  "source_host": "bread",
+  "source_worktree": "/var/lib/rig-lane/work/github-tasks-slack-20261107/repo",
+  "original_branch": "refs/heads/github-issues-slack-20261107",
+  "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+  "original_status_sha256": "696af5ea5f395aa48c9ebae74fcf62663051add268951fa83feb6a23fc072eff",
+  "source_index_manifest_sha256": "6e3a77a3b2262f6a880209389b730c6e46c44965d4dc2712aaddd3318c4dc75c",
+  "index_special_flags": [],
+  "original_index_tree": "b811e5307d6b6a092b5808b6460f1c6951b7b447",
+  "original_tracked_working_tree": "f9c55320419553ea72f2023c4eef0a45f5583255",
+  "original_full_working_tree": "3ba13c5eb5ce48f59d145fcfe8a415d2bfbb064e",
+  "recovery_branch": "recovery/UB-179-bread-20261206-github-slack-issues",
+  "canonical_repository": "https://git.hyperide.ai/ultrabricks/tasks-app",
+  "canonical_source_base": "088787bf2944f597969f05b1d13274b86aac3a22",
+  "task": {
+    "path": "/var/lib/rig-lane/work/github-tasks-slack-20261107/repo",
+    "original_branch": "refs/heads/github-issues-slack-20261107",
+    "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+    "current_task": "UB-179",
+    "task_id": "89ef3fcd-6cad-452b-8869-465f6e09df65",
+    "task_url": "https://tasks.glide.vc/tasks/UB-179-finish-native-tasks-and-github-issue-notifications-in-slack",
+    "task_title": "Finish native Tasks and GitHub issue notifications in Slack",
+    "canonical": "https://git.hyperide.ai/ultrabricks/tasks-app",
+    "status": "verified-tracker-association",
+    "association_basis": "Original branch and changed source match fresh native task scope; reviewed source inventory and source HEAD retained.",
+    "allowed_comment_scope": "Historical source WIP preservation; no implementation acceptance or deployment claim.",
+    "status_change_allowed": false
+  },
+  "archive_kind": "Plaintext patches with exact staging and historical Git operation metadata",
+  "acceptance_status": "Historical work in progress; implementation acceptance and deployment remain separate.",
+  "patches": {
+    "index.patch": {
+      "sha256": "eb69ad8ab79a09767d04f51520b377123690e3a703bb1e391b4894dbde980191",
+      "bytes": 33973,
+      "parts": [
+        {
+          "path": "index.patch",
+          "bytes": 33973,
+          "sha256": "eb69ad8ab79a09767d04f51520b377123690e3a703bb1e391b4894dbde980191"
+        }
+      ]
+    },
+    "working-tree.patch": {
+      "sha256": "2e26ede2a8b327783f56f7a4c313e74885ff6f865011c9baf48bb3a2bbdcff6d",
+      "bytes": 1629,
+      "parts": [
+        {
+          "path": "working-tree.patch",
+          "bytes": 1629,
+          "sha256": "2e26ede2a8b327783f56f7a4c313e74885ff6f865011c9baf48bb3a2bbdcff6d"
+        }
+      ]
+    },
+    "untracked.patch": {
+      "sha256": "c3d5c022acfed508f2572b92df501ae0132bb3c0b75d07c2d8b25f2ac8c4d36a",
+      "bytes": 359,
+      "parts": [
+        {
+          "path": "untracked.patch",
+          "bytes": 359,
+          "sha256": "c3d5c022acfed508f2572b92df501ae0132bb3c0b75d07c2d8b25f2ac8c4d36a"
+        }
+      ]
+    }
+  },
+  "original_status": [
+    {
+      "xy": "M ",
+      "path": "docs/OPERATIONS.md"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/service.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-notifications.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-inbox-only.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-linear-pairs.test.mjs"
+    },
+    {
+      "xy": "AM",
+      "path": "tests/unit/github-slack-issues.test.mjs"
+    },
+    {
+      "xy": "??",
+      "path": "packages/generated"
+    }
+  ],
+  "source_files": [
+    {
+      "path": "docs/OPERATIONS.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f2e4dc33b1545170905b40c37f66384db3f4af16",
+      "sha256": "7312afd1f3e944d8682e02e21d36c54775c968d540e2c4cdcb07cdf447deeea0",
+      "bytes": 18801
+    },
+    {
+      "path": "packages/server/modules/integrations/service.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "ea77d6d4e49cbb8d26ed0825b48ff4fdcd8120ac",
+      "sha256": "ab4626378f59e5846ff2a2e7d88bacfdb68b11a4fe1f7b3705b027aadbbbf8e3",
+      "bytes": 22061
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-notifications.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "5d926bf851c063b6d44c987e31b8fbe139131eca",
+      "sha256": "d339c2c45852ad525776f9c37d3426ec8a0583f4510ff47ffdc04ef0f76962fd",
+      "bytes": 17394
+    },
+    {
+      "path": "tests/unit/github-inbox-only.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "64ec9dbf56ce1d66d8a640ed22e842cd20834e92",
+      "sha256": "732a57fcf1e2fab7eb2b3e599bb2d45b484ed95fd1ff6e86a19e72e11f264211",
+      "bytes": 4889
+    },
+    {
+      "path": "tests/unit/github-linear-pairs.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "d7d300f0f06e3530f9d7d3df34f9861052591aac",
+      "sha256": "e7be21f3283eb36caef92066e824b7ffd268c11f074625521c2296661ebfe4b7",
+      "bytes": 3348
+    },
+    {
+      "path": "tests/unit/github-slack-issues.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "527519272aa47b6f8de6cd615c697d0ed08876db",
+      "sha256": "260a48407dee00a249c17fc7b5be33c5cbf303d15980fe3a36e69339952730a7",
+      "bytes": 9010
+    },
+    {
+      "path": "packages/generated",
+      "present": true,
+      "classification": "source",
+      "mode": "120000",
+      "git_blob_oid": "8ad95f87ebba5b00d0eefa6c7414e5db3b777cac",
+      "sha256": "227bc4c81e7edd95aed80a1afa1bee793e2edd969fa56e5a9123c8c960d1aebf",
+      "bytes": 113
+    }
+  ],
+  "operation_commit_ids": [],
+  "operations": [],
+  "canonical_source_unchanged": true,
+  "restoration": "Use a separate checkout at original_head. For each patch phase, concatenate the manifest-listed parts in order and verify its complete SHA256. Apply index.patch with git apply --index; apply working-tree.patch and then untracked.patch with git apply. For each intent-to-add path listed in index_special_flags, run git add --intent-to-add after applying all patches. Operation metadata is retained as inert data; original operation commit IDs remain reachable.",
+  "replay_verified": true,
+  "source_head_state": "committed",
+  "retained_additional_parents": [
+    "e30c3576885b05795f6063b20044f0a5f64cabc2"
+  ],
+  "patch_storage": "Ordered plaintext parts grouped at Git file-diff boundaries; large individual diffs use exact line fragments. Concatenation reproduces each original patch byte for byte."
+}

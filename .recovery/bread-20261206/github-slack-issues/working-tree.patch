@@ -1,0 +1,21 @@
+diff --git a/tests/unit/github-slack-issues.test.mjs b/tests/unit/github-slack-issues.test.mjs
+index 7f5360a5707e41b4ef3156b428476e008331c1c7..527519272aa47b6f8de6cd615c697d0ed08876db 100644
+--- a/tests/unit/github-slack-issues.test.mjs
++++ b/tests/unit/github-slack-issues.test.mjs
+@@ -4,7 +4,7 @@ import { hmac } from '../../packages/server/core/crypto.mjs';
+ import { renderSlackNotification } from '../../packages/server/modules/integrations/slack-notifications.mjs';
+ import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
+ 
+-const rows = (f) => f.db.transaction((tx) => tx.all("SELECT event,payload FROM outbox WHERE provider='slack' AND status='pending' ORDER BY created_at,id"));
++const rows = (f) => f.db.transaction((tx) => tx.all("SELECT id,event,payload FROM outbox WHERE provider='slack' AND status='pending' ORDER BY created_at,id"));
+ async function send(f, data, delivery = 'delivery-1', event = 'issues') {
+   const raw = JSON.stringify(data);
+   const result = await f.request('POST', '/api/webhooks/github', raw, { raw: true, anonymous: true, headers: {
+@@ -67,6 +67,7 @@ test('GitHub comments and edits of an unlinked existing issue are announced once
+     expect(await rows(f)).toHaveLength(1);
+     const row = (await rows(f))[0];
+     expect(row.event).toBe('commented');
++    expect(row.id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+     expect(JSON.parse(row.payload).body).toBe('Hello <world>');
+     const msg = JSON.stringify(renderSlackNotification(row, f.env));
+     expect(msg).toContain('https://github.com/example/demo/issues/70#issuecomment-9876');
