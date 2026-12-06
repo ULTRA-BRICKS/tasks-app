@@ -1,0 +1,296 @@
+{
+  "schema": "bread-source-recovery/v2",
+  "source_host": "bread",
+  "source_worktree": "/var/lib/rig-lane/work/tasks-slack-resume-20261107/repo/.worktrees/slack-delivery-fix-20261107",
+  "original_branch": "refs/heads/slack-delivery-fix-20261107",
+  "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+  "original_status_sha256": "cd678c1f3d0cb2b9523d0f53b16c7495395d4bb4c405d6977a94993b72bf3280",
+  "source_index_manifest_sha256": "d399d3fc47cbd98f7eb4f29f3ea8e02ae87aa992b1d7da95b02f9ccbaf69ca6c",
+  "index_special_flags": [],
+  "original_index_tree": "56c2dcbc58c6db92d7ade3d22cd6a8ae70c8b870",
+  "original_tracked_working_tree": "56c2dcbc58c6db92d7ade3d22cd6a8ae70c8b870",
+  "original_full_working_tree": "56c2dcbc58c6db92d7ade3d22cd6a8ae70c8b870",
+  "recovery_branch": "recovery/UB-179-bread-20261206-slack-delivery",
+  "canonical_repository": "https://git.hyperide.ai/ultrabricks/tasks-app",
+  "canonical_source_base": "088787bf2944f597969f05b1d13274b86aac3a22",
+  "task": {
+    "path": "/var/lib/rig-lane/work/tasks-slack-resume-20261107/repo/.worktrees/slack-delivery-fix-20261107",
+    "original_branch": "refs/heads/slack-delivery-fix-20261107",
+    "original_head": "e30c3576885b05795f6063b20044f0a5f64cabc2",
+    "historical_task": null,
+    "current_task": "UB-179",
+    "task_id": "89ef3fcd-6cad-452b-8869-465f6e09df65",
+    "task_url": "https://tasks.glide.vc/tasks/UB-179-finish-native-tasks-and-github-issue-notifications-in-slack",
+    "task_title": "Finish native Tasks and GitHub issue notifications in Slack",
+    "canonical": "https://git.hyperide.ai/ultrabricks/tasks-app",
+    "status": "verified-tracker-association",
+    "related_tasks": [
+      "UB-182"
+    ],
+    "association_basis": "Slack delivery parent UB-179; UB-182 is related implementation. Ignore incidental UB-123 README reference.",
+    "allowed_comment_scope": "Historical WIP preservation only; link verified snapshot branch/directory, preserve task status.",
+    "status_change_allowed": false
+  },
+  "archive_kind": "Plaintext patches with exact staging and historical Git operation metadata",
+  "acceptance_status": "Historical work in progress; implementation acceptance and deployment remain separate.",
+  "patches": {
+    "index.patch": {
+      "sha256": "de0f6d5f5b90e5fe174cbfb649b501c04a810bb2351e163d9dd5f826af32cf6b",
+      "bytes": 73979
+    },
+    "working-tree.patch": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "untracked.patch": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  },
+  "original_status": [
+    {
+      "xy": "M ",
+      "path": "api/linear-consumer.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "docs/OPERATIONS.md"
+    },
+    {
+      "xy": "M ",
+      "path": "docs/openapi.json"
+    },
+    {
+      "xy": "M ",
+      "path": "package.json"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/core/modules.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/service.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-delivery.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-notifications.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "packages/server/modules/integrations/slack-state.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "scripts/slack-worker-production.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "scripts/worker-production.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-inbox-only.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-linear-pairs.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/github-slack-issues.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/linear-slack-pairs.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-delivery.test.mjs"
+    },
+    {
+      "xy": "A ",
+      "path": "tests/unit/slack-render-hardening.test.mjs"
+    },
+    {
+      "xy": "M ",
+      "path": "tests/unit/slack-review-fixes.test.mjs"
+    }
+  ],
+  "source_files": [
+    {
+      "path": "api/linear-consumer.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "d304c3dfb61d332c1b2b4be330923ba908f816b7",
+      "sha256": "6ca543708d3bedf64642729b1c9abed362a9d4af5fd6309574999dd0540ae99e",
+      "bytes": 1712
+    },
+    {
+      "path": "docs/OPERATIONS.md",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f2e4dc33b1545170905b40c37f66384db3f4af16",
+      "sha256": "7312afd1f3e944d8682e02e21d36c54775c968d540e2c4cdcb07cdf447deeea0",
+      "bytes": 18801
+    },
+    {
+      "path": "docs/openapi.json",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "af863ffe097dde6dfcc53f5320873d3316b66412",
+      "sha256": "85923dda8c199494f0a9e78213e59b661e76c1a7f30abbcb4033fe03cb832bf1",
+      "bytes": 214784
+    },
+    {
+      "path": "package.json",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f1c2e78a41a5d7609b97ae2f6102e813fbab5657",
+      "sha256": "0a3614334646d57f9d2277a07fe9a4454f0b71bfac81504151ca09a00d30de28",
+      "bytes": 4632
+    },
+    {
+      "path": "packages/server/core/modules.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "3c8a65cbb646a68e0f13fb4ea0eed0c83593eaba",
+      "sha256": "ec72187107b339616ffebd334f8ae58067138fbd25b271696393cfbb520f368c",
+      "bytes": 3549
+    },
+    {
+      "path": "packages/server/modules/integrations/service.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "3807b8858e9ab39e4576793fcdf2aa63e798d0a1",
+      "sha256": "def504a072b94b72d01b7ebeb3da98393e9b18cd9b68c55bc917548a33a29be3",
+      "bytes": 22433
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-delivery.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "db0e3dbe81a8bbf5917e82330731e52e3aa28464",
+      "sha256": "e653204343d987ecfb8ac8e6c451f9ad2d735b3fd50ececbed9722606b320cbe",
+      "bytes": 21467
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-notifications.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "61744c2d7008c03e430ffbaee6f9e958f749f97d",
+      "sha256": "a2621f36a624472d37a0a7246ec8387987ec0426dd98f8d0caf3a66192085614",
+      "bytes": 19307
+    },
+    {
+      "path": "packages/server/modules/integrations/slack-state.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f2b2af49d307b0a9264a2f357130c9fe52b94026",
+      "sha256": "a82aa50a31b5259b94a73ac5caef6ed5671afdd6130aec327352a615575a220e",
+      "bytes": 2174
+    },
+    {
+      "path": "scripts/slack-worker-production.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f4745ad808605cb18e73ba3be66efb97d86db9fd",
+      "sha256": "fe69249fd0104d0dcadaba77fb4a460ce33c656babcd5e63d8067dc630cc833a",
+      "bytes": 1402
+    },
+    {
+      "path": "scripts/worker-production.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "0cc67582fa52a0ff608d1cea5f42e55201598ed5",
+      "sha256": "611205e8fcd9f5ca2deedea2bd47ee62c511a3f969473db68a5b281fa493a5cb",
+      "bytes": 2450
+    },
+    {
+      "path": "tests/unit/github-inbox-only.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "7ec625fe409293f023c5316c604ee70d111ed654",
+      "sha256": "2b4261edf70400ad7a5184080ccde2e2ac76d5c5d499ddc190921de8527d685c",
+      "bytes": 5754
+    },
+    {
+      "path": "tests/unit/github-linear-pairs.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "7e5989bcef54c649860bada800e39bc8b3197d70",
+      "sha256": "7e58819fb17845ffffb44c83e0c5540fc4ee784442275fa57d995325d55a578e",
+      "bytes": 3877
+    },
+    {
+      "path": "tests/unit/github-slack-issues.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "f026b110cd4d7a374fdfa4a7257e0e0eedd7fdfe",
+      "sha256": "63464a70b58babc556c72c50dd0a4f11ae4a4046d9dc03681dbe5b8c646306eb",
+      "bytes": 11769
+    },
+    {
+      "path": "tests/unit/linear-slack-pairs.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "566ffa879f7b505f661920c5ca3f46a2c8a8f332",
+      "sha256": "812d189ac714fca5982b369ffebf618f72cf5a122649b177d41e13d3b494b1f0",
+      "bytes": 14489
+    },
+    {
+      "path": "tests/unit/slack-delivery.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "c907ff0c51586c29248ad293f64bed325ab0faba",
+      "sha256": "db5db196ba33893a5050fafb897a9eee5747ca82e140b15cc11b0507c73df54b",
+      "bytes": 18264
+    },
+    {
+      "path": "tests/unit/slack-render-hardening.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "49858f3d8d6e653273655ad1f1de64d947708c9e",
+      "sha256": "f30a160aa6e7d75c0db9a3b907227bd3c0a87fcb29e0bcbd706ca70e7ca18fcf",
+      "bytes": 2942
+    },
+    {
+      "path": "tests/unit/slack-review-fixes.test.mjs",
+      "present": true,
+      "classification": "source",
+      "mode": "100644",
+      "git_blob_oid": "c6f5f74d298aaea49114c753293922bd459301a5",
+      "sha256": "594f42997e242bbe1d425b26c1f01588f6f6423b89248e03d4a8f72fd670d51c",
+      "bytes": 33744
+    }
+  ],
+  "operation_commit_ids": [],
+  "operations": [],
+  "canonical_source_unchanged": true,
+  "restoration": "Use a separate checkout at original_head. Apply index.patch with git apply --index; apply working-tree.patch and then untracked.patch with git apply. For each intent-to-add path listed in index_special_flags, run git add --intent-to-add after applying all patches. Operation metadata is retained as inert data; original operation commit IDs remain reachable.",
+  "replay_verified": true,
+  "retained_additional_parents": [
+    "e30c3576885b05795f6063b20044f0a5f64cabc2"
+  ]
+}

@@ -1,0 +1,1742 @@
+diff --git a/api/linear-consumer.mjs b/api/linear-consumer.mjs
+index 762519a76cc56df3478bbc842bf39878189db874..d304c3dfb61d332c1b2b4be330923ba908f816b7 100644
+--- a/api/linear-consumer.mjs
++++ b/api/linear-consumer.mjs
+@@ -1,7 +1,29 @@
+ import { handleCallback } from '@vercel/queue';
+ import { createDatabase } from '../packages/db/index.mjs';
+ import { processLinearMessage } from '../packages/server/modules/linear-live/dispatch.mjs';
++import {
++  trackSlackTransactions,
++  withSlackRequest,
++} from '../packages/server/modules/integrations/slack-wake.mjs';
++import { dispatchSlackNotifications } from '../packages/server/modules/integrations/slack-delivery.mjs';
+ import { uuid } from '../packages/imports/linear-source.mjs';
++// Publish only jobs committed during this callback, including when later work fails.
++export async function processLinearWithSlackWake(db, env, message, options = {}) {
++  const tracked = trackSlackTransactions(db);
++  return withSlackRequest(async (scope, nested) => {
++    try {
++      return await processLinearMessage(tracked, env, message, options);
++    } finally {
++      if (!nested && scope.jobs.size) {
++        await dispatchSlackNotifications(tracked, env, {
++          send: options.slackQueueSend,
++          deadline: options.deadline,
++          jobIds: [...scope.jobs],
++        });
++      }
++    }
++  });
++}
+ let database;
+ export default {
+   fetch: handleCallback(
+@@ -9,7 +31,9 @@ export default {
+       if (!uuid(message?.jobId) || !uuid(message?.generation))
+         throw Error('Invalid queue identity');
+       database ??= await createDatabase({ url: process.env.DATABASE_URL, production: true });
+-      await processLinearMessage(database, process.env, message, { deadline: Date.now() + 45000 });
++      await processLinearWithSlackWake(database, process.env, message, {
++        deadline: Date.now() + 45000,
++      });
+     },
+     {
+       visibilityTimeoutSeconds: 90,
+diff --git a/docs/OPERATIONS.md b/docs/OPERATIONS.md
+index f9ca982017486b2afe1ddd7f573e4acf5fae2f45..f2e4dc33b1545170905b40c37f66384db3f4af16 100644
+--- a/docs/OPERATIONS.md
++++ b/docs/OPERATIONS.md
+@@ -126,3 +126,9 @@ Queue wake delivery is deployment-specific; see [Vercel Queues](https://vercel.c
+ Every mirrored Linear change (creation, field update, status change, comment) is announced by Tasks exactly once, in addition to Linear's own bot, so each Linear post has a Tasks twin. The synchronization account is the configuring administrator, so a Linear creation or comment names the Linear author (`source_people`) and other Linear changes are attributed to `Linear`; the actor never appears as the administrator. Only Linear changes dated at or after the activation time are announced, so a backlog drained by a restarted worker stays silent. A Tasks-origin change produces one Tasks message and one outbound Linear change; the echo of that change from Linear merges to nothing, writes no activity and queues no job, so there is no second message and no ping-pong (`tests/unit/linear-slack-pairs.test.mjs`). Pairing needs the PostgreSQL worker (`tasks-worker`) running with `LINEAR_SYNC_WORKSPACE_ID`, `LINEAR_API_TOKEN`, `LINEAR_WEBHOOK_SECRET`, `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `INTEGRATIONS_WORKSPACE_ID` and an activation saved with `notify:true`. Links use `APP_URL`, which must be the canonical origin.
+ 
+ An inactive Linear writer is logged by the worker as one JSON line `{"event":"linear-worker-inactive","reason":"..."}` when the reason changes and at most every ten minutes while it persists. Reasons: `SYNC_NOT_CONFIGURED` (no `LINEAR_SYNC_WORKSPACE_ID` or no saved Linear settings), `SYNC_DISABLED`, `SYNC_DEPLOYMENT_CHANGED` (stored writer id differs from this deployment's `TASKS_DEPLOYMENT_ID`) and `SYNC_ACTOR_REVOKED` (the configuring administrator lost owner/admin).
++
++## GitHub issue notifications for multiple repositories
++
++The incoming GitHub webhook endpoint uses one explicitly configured workspace (`INTEGRATIONS_WORKSPACE_ID`), one signature secret (`GITHUB_WEBHOOK_SECRET`), and an exact repository allowlist. Set `GITHUB_REPOSITORIES` to comma-separated `owner/repo` names; the entries are case-insensitive. If absent, the existing `GITHUB_REPOSITORY` value is the only allowed incoming repository. An empty or malformed list fails closed. `GITHUB_REPOSITORY` remains the single target for explicit outbound issue exports; the incoming list does not broaden export targets.
++
++Provision each authorized repository's webhook to the canonical `/api/webhooks/github` URL, with HTTPS, the configured HMAC secret, and only the `issues` and `issue_comment` events needed for notifications. Configure the Slack module and verify the actual webhook delivery and Slack bot receipt; a webhook setting or test suite alone is not a live receipt. Do not disable the existing GitHub Slack issue subscription until the new path is verified, and disable workflow subscriptions independently. PR comments do not emit issue notifications. Imported issue creation remains subject to existing idempotency and echo protections. Issue edits, state changes, and comments from the source produce a notification only after Slack activation; duplicate webhook deliveries do not send the same notification twice while the durable outbox receipt remains present.
+diff --git a/docs/openapi.json b/docs/openapi.json
+index 4a4f1d6aa7e8b417c00eff48cb9d32c8cd8efb77..af863ffe097dde6dfcc53f5320873d3316b66412 100644
+--- a/docs/openapi.json
++++ b/docs/openapi.json
+@@ -2,7 +2,7 @@
+   "openapi": "3.1.0",
+   "info": {
+     "title": "tasks-app API",
+-    "version": "0.3.0",
++    "version": "0.4.0",
+     "description": "Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL."
+   },
+   "servers": [
+diff --git a/package.json b/package.json
+index 0a6bf221da0b7e89698e87dfa5a1be8e8ce87fc3..f1c2e78a41a5d7609b97ae2f6102e813fbab5657 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "tasks-app",
+-  "version": "0.3.0",
++  "version": "0.4.0",
+   "private": true,
+   "description": "Modular, API-first issue tracking for small teams. React + Base UI; PostgreSQL in production.",
+   "license": "MIT",
+diff --git a/packages/server/core/modules.mjs b/packages/server/core/modules.mjs
+index 535b5182ddcb07fd8bd8d211dc3d9597e1ace70c..3c8a65cbb646a68e0f13fb4ea0eed0c83593eaba 100644
+--- a/packages/server/core/modules.mjs
++++ b/packages/server/core/modules.mjs
+@@ -1,3 +1,4 @@
++import { deliveryLock } from '../modules/integrations/slack-state.mjs';
+ import { assert, requirePermission } from './errors.mjs';
+ export const MODULES = Object.freeze([
+   {
+@@ -78,6 +79,7 @@ export async function assertModule(tx, workspace, module) {
+ }
+ export async function setModule(tx, actor, module, enabled) {
+   requirePermission(actor, 'admin');
++  if (module === 'slack') await tx.lock(deliveryLock(actor.workspace_id));
+   const descriptor = MODULES.find((m) => m.id === module);
+   assert(descriptor, 404, 'NOT_FOUND', 'Unknown module');
+   assert(
+diff --git a/packages/server/modules/integrations/service.mjs b/packages/server/modules/integrations/service.mjs
+index 590de461f217d0dbcac94451c4af6a67c4b254e8..3807b8858e9ab39e4576793fcdf2aa63e798d0a1 100644
+--- a/packages/server/modules/integrations/service.mjs
++++ b/packages/server/modules/integrations/service.mjs
+@@ -1,5 +1,7 @@
++import { nextSlackOrderTime } from './slack-state.mjs';
++import { deliveryLock } from './slack-state.mjs';
+ import { noteSlackJob } from './slack-wake.mjs';
+-import { syncSlackActivation } from './slack-notifications.mjs';
++import { syncSlackActivation, captureGitHubExternalActivity } from './slack-notifications.mjs';
+ import { runSlackDelivery } from './slack-delivery.mjs';
+ import { id, now, sha256, hmac, constantEqual } from '../../core/crypto.mjs';
+ import { assert, requirePermission } from '../../core/errors.mjs';
+@@ -32,6 +34,20 @@ export function verifySlack(raw, timestamp, signature, secret, time = Date.now()
+     'Invalid Slack signature',
+   );
+ }
++
++// Inbound allowlist is explicit and belongs to exactly INTEGRATIONS_WORKSPACE_ID.
++// GITHUB_REPOSITORY remains the single outbound export target for compatibility.
++export function githubInboundRepositories(env) {
++  const configured = env.GITHUB_REPOSITORIES ?? env.GITHUB_REPOSITORY ?? '';
++  const repos = configured.split(',').map((name) => name.trim().toLowerCase());
++  assert(
++    repos.length && repos.every((name) => /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(name)),
++    503,
++    'GITHUB_REPOSITORIES_INVALID',
++    'GitHub repository allowlist is invalid',
++  );
++  return new Set(repos);
++}
+ export async function receiveWebhook(tx, provider, headers, raw, env) {
+   const workspace = env.INTEGRATIONS_WORKSPACE_ID;
+   assert(workspace, 503, 'INTEGRATIONS_NOT_CONFIGURED', 'Integration workspace is not configured');
+@@ -46,7 +62,7 @@ export async function receiveWebhook(tx, provider, headers, raw, env) {
+       assert(false, 400, 'INVALID_JSON', 'Invalid webhook payload');
+     }
+     assert(
+-      payload.repository?.full_name?.toLowerCase() === env.GITHUB_REPOSITORY?.toLowerCase(),
++      githubInboundRepositories(env).has(payload.repository?.full_name?.toLowerCase()),
+       403,
+       'REPOSITORY_NOT_ALLOWED',
+       'Repository is not configured for this workspace',
+@@ -170,7 +186,21 @@ async function handleGitHub(tx, job) {
+       }
+     }
+   }
++  if (job.event === 'issue_comment') {
++    await captureGitHubExternalActivity(tx, actor, data, job.event);
++    return;
++  }
++  if (job.event === 'issues' && data.action === 'edited') {
++    await captureGitHubExternalActivity(tx, actor, data, job.event);
++    return;
++  }
+   if (job.event === 'issues' && data.issue) {
++    // Keep the integration identity while allowing normal outbound Linear synchronization.
++    if (data.action === 'opened') {
++      actor.syncOrigin = 'github';
++      actor.sourceOccurredAt = data.issue.created_at;
++      actor.sourceAuthor = data.sender?.login;
++    }
+     const ext = `issue:${data.repository.full_name}:${data.issue.number}`;
+     const link = await tx.one(
+       'SELECT issue_id FROM external_links WHERE workspace_id=? AND provider=? AND external_id=?',
+@@ -232,6 +262,8 @@ async function handleGitHub(tx, job) {
+         link.issue_id,
+         `GitHub issue #${data.issue.number} was ${data.action}. ${data.issue.html_url}`,
+       );
++    if (['closed', 'reopened'].includes(data.action))
++      await captureGitHubExternalActivity(tx, actor, data, job.event);
+   }
+ }
+ async function handleSlack(tx, job) {
+@@ -271,6 +303,8 @@ async function handleSlack(tx, job) {
+       'Slack source message',
+     );
+   const confirmationId = id();
++  const confirmationTime = now();
++  const orderedAt = await nextSlackOrderTime(tx, job.workspace_id, confirmationTime);
+   await tx.exec(
+     "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,?,'confirmation',?,'pending',0,?,?)",
+     [
+@@ -284,14 +318,15 @@ async function handleSlack(tx, job) {
+         actor: actor.name,
+         channel,
+       }),
+-      now(),
+-      now(),
++      confirmationTime,
++      orderedAt,
+     ],
+   );
+   noteSlackJob(tx, confirmationId);
+ }
+ export async function setIntegrationConfig(tx, actor, provider, input, env = {}) {
+   requirePermission(actor, 'admin');
++  if (provider === 'slack') await tx.lock(deliveryLock(actor.workspace_id));
+   await assertModule(tx, actor.workspace_id, provider);
+   const activationIntent = Object.hasOwn(input, 'notify') ? { notify: input.notify } : null;
+   input = { ...(await config(tx, actor.workspace_id, provider)), ...input };
+@@ -438,11 +473,20 @@ async function sendOutgoing(job, env, fetcher, { clock, deadline }) {
+ export async function runWorker(
+   db,
+   env,
+-  { limit = 20, fetcher = fetch, clock = Date.now, sleep, deadline = clock() + 55000 } = {},
++  {
++    limit = 20,
++    fetcher = fetch,
++    clock = Date.now,
++    sleep,
++    waitForPacing = true,
++    deadline = clock() + 55000,
++    githubInboxOnly = false,
++  } = {},
+ ) {
+   const results = { processed: 0, failed: 0 };
++  if (githubInboxOnly && !env.INTEGRATIONS_WORKSPACE_ID) return results;
+   // Incoming Slack jobs stay here; Slack outbox delivery owns its separate leases and pacing.
+-  for (const table of ['webhook_deliveries', 'outbox']) {
++  for (const table of githubInboxOnly ? ['webhook_deliveries'] : ['webhook_deliveries', 'outbox']) {
+     for (let n = 0; n < limit && clock() < deadline; n++) {
+       const job = await db
+         .transaction(
+@@ -450,8 +494,8 @@ export async function runWorker(
+             if (clock() >= deadline) return null;
+             await tx.lock('tickets-app:worker:' + table);
+             const row = await tx.one(
+-              `SELECT * FROM ${table} WHERE ${table === 'outbox' ? "provider='github'" : "provider IN ('github','slack')"} AND (status='pending' OR status='processing') AND next_attempt_at<=? AND attempts<5 ORDER BY created_at,id LIMIT 1`,
+-              [now()],
++              `SELECT * FROM ${table} WHERE ${githubInboxOnly ? "provider='github' AND workspace_id=?" : table === 'outbox' ? "provider='github'" : "provider IN ('github','slack')"} AND (status='pending' OR status='processing') AND next_attempt_at<=? AND attempts<5 ORDER BY created_at,id LIMIT 1`,
++              githubInboxOnly ? [env.INTEGRATIONS_WORKSPACE_ID, now()] : [now()],
+             );
+             if (!row) return null;
+             await tx.exec(
+@@ -516,15 +560,21 @@ export async function runWorker(
+       }
+     }
+   }
++  if (githubInboxOnly) return results;
+   const slack = await runSlackDelivery(db, env, {
+     limit,
+     fetcher,
+     clock,
+     sleep,
+     deadline,
+-    waitForPacing: true,
++    waitForPacing,
+   });
+   results.processed += slack.processed;
+   results.failed += slack.failed;
+   return results;
+ }
++
++// Process only verified GitHub inbox jobs for the configured workspace.
++export async function runGithubInboxOnly(db, env, options = {}) {
++  return runWorker(db, env, { ...options, githubInboxOnly: true });
++}
+diff --git a/packages/server/modules/integrations/slack-delivery.mjs b/packages/server/modules/integrations/slack-delivery.mjs
+index 0a2994a02197c12f838effc1c84b8be442218667..db0e3dbe81a8bbf5917e82330731e52e3aa28464 100644
+--- a/packages/server/modules/integrations/slack-delivery.mjs
++++ b/packages/server/modules/integrations/slack-delivery.mjs
+@@ -104,7 +104,6 @@ export async function runSlackDelivery(
+             await tx.exec("SET LOCAL lock_timeout = '10000ms'");
+             await tx.exec("SET LOCAL statement_timeout = '10000ms'");
+           }
+-          await tx.lock(job.workspace_id);
+           await tx.lock(deliveryLock(job.workspace_id));
+           const live = await tx.one(
+             'SELECT status,attempts,next_attempt_at,payload FROM outbox WHERE workspace_id=? AND id=?',
+@@ -427,6 +426,7 @@ export async function processSlackMessage(db, env, message, options = {}) {
+   const deadline = options.deadline ?? clock() + 40000;
+   options = { ...options, clock, deadline };
+   if (isSlackPreview(env)) return { status: 'preview' };
++  if (!env.SLACK_BOT_TOKEN) return { status: 'not-configured' };
+   const existing = await db.transaction(
+     (tx) =>
+       tx.one(
+@@ -446,7 +446,7 @@ export async function processSlackMessage(db, env, message, options = {}) {
+   )
+     return { status: 'inactive-destination' };
+   if (!terminal.includes(existing.status))
+-    await runSlackDelivery(db, env, { ...options, limit: 1, jobId: message.jobId });
++    await runSlackDelivery(db, env, { ...options, limit: 1 });
+   const row = await db.transaction(
+     (tx) =>
+       tx.one(
+@@ -514,3 +514,11 @@ export function withSlackWake(app, { db, env, defer, logger = console, ...option
+     },
+   };
+ }
++
++// Independent of Linear and email workers; safe while another deployment owns Linear.
++export async function runSlackWorkerTick(db, env, options = {}) {
++  const { inspectReadiness } = await import('../../readiness.mjs');
++  const readiness = await inspectReadiness(db);
++  if (readiness.status !== 'ready') return { status: 'not_ready', code: readiness.code };
++  return runSlackDelivery(db, env, { ...options, waitForPacing: false });
++}
+diff --git a/packages/server/modules/integrations/slack-notifications.mjs b/packages/server/modules/integrations/slack-notifications.mjs
+index af38307bb18717e05c203d2889f465dab2e423b2..61744c2d7008c03e430ffbaee6f9e958f749f97d 100644
+--- a/packages/server/modules/integrations/slack-notifications.mjs
++++ b/packages/server/modules/integrations/slack-notifications.mjs
+@@ -2,8 +2,13 @@ import { noteSlackJob } from './slack-wake.mjs';
+ /** Event-time Slack snapshots, reached from recordActivity inside its mutation transaction.
+  * Activation is explicit; imported actors and historical outbox rows cannot publish native events.
+  */
+-import { id } from '../../core/crypto.mjs';
+-import { activationKey, isSlackPreview, slackJsonField } from './slack-state.mjs';
++import { id, sha256 } from '../../core/crypto.mjs';
++import {
++  activationKey,
++  isSlackPreview,
++  slackJsonField,
++  nextSlackOrderTime,
++} from './slack-state.mjs';
+ import { isBotProfile } from '../../../../src/shared/lib/canonical-people.mjs';
+ 
+ const fieldLabels = {
+@@ -120,7 +125,7 @@ function notificationEvent(action, changes, fields) {
+ 
+ /** The armed Slack settings for the actor's workspace, or null when nothing may be announced. */
+ async function armedActivation(tx, actor) {
+-  if (actor.integration) return null;
++  if (actor.integration && actor.syncOrigin !== 'github') return null;
+   const setting = await tx.one(
+     "SELECT enabled,config FROM module_settings WHERE workspace_id=? AND module='slack'",
+     [actor.workspace_id],
+@@ -134,7 +139,7 @@ async function armedActivation(tx, actor) {
+   // Linear-origin changes are announced like native ones, but only when Linear itself changed
+   // after activation: a backlog drained by a restarted worker is history, not news.
+   const backlog =
+-    actor.syncOrigin === 'linear' &&
++    (actor.syncOrigin === 'linear' || actor.syncOrigin === 'github') &&
+     !(Date.parse(actor.sourceOccurredAt) >= Date.parse(active.activated_at));
+   return backlog ? null : { config, active };
+ }
+@@ -143,6 +148,7 @@ async function armedActivation(tx, actor) {
+ async function announcedActor(tx, actor, attribution, config, team) {
+   if (attribution?.name) return attribution.name;
+   if (actor.syncOrigin === 'linear') return 'Linear';
++  if (actor.syncOrigin === 'github') return actor.sourceAuthor || 'GitHub';
+   return mappedActorName(tx, actor, config, team);
+ }
+ 
+@@ -218,29 +224,133 @@ export async function captureSlackNotification(
+     activation_generation: active.generation,
+   };
+   const jobId = id();
++  const orderedAt = await nextSlackOrderTime(tx, actor.workspace_id, time);
+   await tx.exec(
+     "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'slack',?,?,'pending',0,?,?)",
+-    [jobId, actor.workspace_id, event, JSON.stringify(snapshot), time, time],
++    [jobId, actor.workspace_id, event, JSON.stringify(snapshot), time, orderedAt],
+   );
+   noteSlackJob(tx, jobId);
+ }
+ 
++// Called only by the HMAC-verified, repository-scoped GitHub inbox consumer.
++export async function captureGitHubExternalActivity(tx, actor, data, kind) {
++  const issue = data.issue;
++  const repository = data.repository;
++  const comment = data.comment;
++  const isComment = kind === 'issue_comment';
++  const isStatus = !isComment && ['closed', 'reopened'].includes(data.action);
++  if (
++    !issue ||
++    issue.pull_request ||
++    !repository ||
++    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository.full_name ?? '') ||
++    !Number.isSafeInteger(issue.number) ||
++    issue.number <= 0 ||
++    !Number.isSafeInteger(repository.id) ||
++    repository.id <= 0
++  )
++    return;
++  if (
++    isComment &&
++    (!comment ||
++      !Number.isSafeInteger(comment.id) ||
++      comment.id <= 0 ||
++      !['created', 'edited'].includes(data.action))
++  )
++    return;
++  if (!isComment && !isStatus && data.action !== 'edited') return;
++  const occurred = isComment
++    ? data.action === 'created'
++      ? comment.created_at
++      : comment.updated_at
++    : issue.updated_at;
++  actor.syncOrigin = 'github';
++  actor.sourceOccurredAt = occurred;
++  const armed = await armedActivation(tx, actor);
++  if (!armed) return;
++  const { active } = armed;
++  const fingerprint = isComment
++    ? [repository.id, 'comment', comment.id, data.action, occurred]
++    : [repository.id, data.action, issue.number, occurred];
++  const digest = sha256(JSON.stringify([actor.workspace_id, ...fingerprint]));
++  // UUIDv8 carries a deterministic SHA-256-derived identity, with RFC variant bits.
++  const jobId = [
++    digest.slice(0, 8),
++    digest.slice(8, 12),
++    '8' + digest.slice(13, 16),
++    ((parseInt(digest[16], 16) & 3) | 8).toString(16) + digest.slice(17, 20),
++    digest.slice(20, 32),
++  ].join('-');
++  const sourceUrl =
++    'https://github.com/' +
++    repository.full_name +
++    '/issues/' +
++    issue.number +
++    (isComment ? '#issuecomment-' + comment.id : '');
++  const fields =
++    isComment || isStatus
++      ? []
++      : Object.keys(data.changes ?? {})
++          .filter((field) => ['title', 'body'].includes(field))
++          .map((field) => (field === 'body' ? 'Description' : 'Title'));
++  if (!isComment && !isStatus && !fields.length) return;
++  const snapshot = {
++    format: 'tasks-slack-v1',
++    source_url: sourceUrl,
++    key: repository.full_name + '#' + issue.number,
++    title: String(issue.title ?? '').slice(0, 300),
++    actor: String(data.sender?.login ?? 'GitHub').slice(0, 300),
++    team: { name: repository.full_name },
++    status: {
++      name: isStatus ? (data.action === 'closed' ? 'Closed' : 'Open') : (issue.state ?? 'Unknown'),
++      category: data.action === 'closed' ? 'completed' : 'started',
++    },
++    body: isComment ? String(comment.body ?? '').slice(0, 100000) : '',
++    fields,
++    labels: [],
++    occurred_at: occurred,
++    channel: active.channel,
++    activation_generation: active.generation,
++  };
++  const time = new Date().toISOString();
++  const orderedAt = await nextSlackOrderTime(tx, actor.workspace_id, time);
++  const inserted = await tx.exec(
++    "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'slack',?,?,'pending',0,?,?) ON CONFLICT(id) DO NOTHING",
++    [
++      jobId,
++      actor.workspace_id,
++      isComment ? 'commented' : isStatus ? 'status' : 'updated',
++      JSON.stringify(snapshot),
++      time,
++      orderedAt,
++    ],
++  );
++  if (Number(inserted.changes)) noteSlackJob(tx, jobId);
++}
++
+ function escape(value) {
+   return String(value ?? '')
+     .replaceAll('&', '&amp;')
+     .replaceAll('<', '&lt;')
+     .replaceAll('>', '&gt;');
+ }
++// Every pattern is bounded or line-local: this runs on up to 100,000 characters inside the delivery
++// transaction, so a quadratic scan (unclosed `[`, blank lines) would block the event loop under
++// workspace locks. Text after a code span is not at a line start, so a sentinel keeps `^` from
++// matching there.
++const NOT_LINE_START = '\u0001';
+ export function slackMarkdown(value) {
+   return String(value ?? '')
+     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/g)
+-    .map((part) => {
++    .map((part, index) => {
+       if (part.startsWith('`')) return escape(part);
+-      return escape(part)
++      const afterCode = index > 0;
++      const text = ((afterCode ? NOT_LINE_START : '') + escape(part))
+         .replace(/^#{1,6}\s+(.+)$/gm, '\u200b*$1*\u200b')
+-        .replace(/^\s*[-*+]\s+/gm, '• ')
++        .replace(/^[ \t]*[-*+][ \t]+/gm, '• ')
+         .replace(/\*\*(.+?)\*\*/g, '*$1*')
+-        .replace(/!?\[([^\]]*)\]\(([^)]+)\)/g, '$1 ($2)');
++        .replace(/!?\[([^\]\n]{0,500})\]\(([^)\n]{1,6000})\)/g, '$1 ($2)');
++      return afterCode ? text.slice(NOT_LINE_START.length) : text;
+     })
+     .join('');
+ }
+@@ -259,79 +369,99 @@ function controlledLink(url, label, limit = 3000) {
+   );
+   return `<${url}|${safeLabel}>`;
+ }
+-export function renderSlackNotification(job, env) {
+-  const data = JSON.parse(job.payload),
+-    link = `${env.APP_URL}/tasks/${encodeURIComponent(data.issue_id)}`;
+-  if (job.event === 'confirmation')
+-    return {
+-      text: `${bounded(`${escape(data.key)}: ${escape(data.title)}`, Math.max(1, 3999 - link.length))}\n${link}`,
+-    };
+-  // Plain notification previews omit rich card navigation and marker syntax.
+-  const header =
+-    job.event === 'created'
+-      ? `${data.actor} created an issue in ${data.team?.name ?? 'the team'}`
+-      : job.event === 'status'
+-        ? `${data.actor} changed issue status to ${data.status?.name ?? 'Unknown'}`
+-        : job.event === 'commented'
+-          ? `${data.actor} commented on ${data.key}`
+-          : `${data.actor} updated ${data.key}`;
+-  const actorLabel = `*${bounded(escape(data.actor).replaceAll('*', '∗'), 300)}*`;
+-  const taskLink = controlledLink(link, data.key + ' ' + data.title, 2000);
+-  const teamLink = data.team?.id
+-    ? controlledLink(
+-        `${env.APP_URL}/tasks?team_id=${encodeURIComponent(data.team.id)}`,
+-        data.team.name,
+-        1200,
+-      )
+-    : bounded(escape(data.team?.name ?? 'the team'), 300);
+-  const statusLabel = `*${bounded(escape(data.status?.name ?? 'Unknown').replaceAll('*', '∗'), 300)}*`;
+-  const cardHeader =
+-    job.event === 'created'
+-      ? `${actorLabel} created an issue in the ${teamLink} team`
+-      : job.event === 'status'
+-        ? `${data.status?.category === 'completed' ? ':white_check_mark:  ' : ''}${actorLabel} changed issue status to ${statusLabel} in ${teamLink} team`
+-        : job.event === 'commented'
+-          ? `${actorLabel} commented on ${taskLink}`
+-          : `${actorLabel} updated ${taskLink}`;
+-  const mrkdwn = (text, limit = 3000) => ({
+-    type: 'mrkdwn',
+-    text: bounded(text, limit),
+-    verbatim: true,
+-  });
+-  const blocks = [
+-    { type: 'section', text: mrkdwn(cardHeader) },
+-    { type: 'section', text: mrkdwn(controlledLink(link, data.key + ' ' + data.title)) },
+-  ];
+-  if (data.body) blocks.push({ type: 'section', text: mrkdwn(slackMarkdown(data.body)) });
++const mrkdwn = (text, limit = 3000) => ({
++  type: 'mrkdwn',
++  text: bounded(text, limit),
++  verbatim: true,
++});
++const strong = (value) => `*${bounded(escape(value).replaceAll('*', '∗'), 300)}*`;
++// A task in a Linear-numbered team has a placeholder key until the Linear export assigns its
++// code; showing it would make this post disagree with Linear's own for the same task.
++function taskNames(data) {
++  const ref = data.key?.startsWith('PENDING-') ? '' : data.key;
++  return {
++    ref,
++    label: ref ? `${ref} ${data.title}` : data.title,
++    plain: ref ? `${ref}: ${data.title}` : data.title,
++  };
++}
++// Plain notification previews omit rich card navigation and marker syntax.
++function plainHeader(event, data, ref) {
++  if (event === 'created')
++    return `${data.actor} created an issue in ${data.team?.name ?? 'the team'}`;
++  if (event === 'status')
++    return `${data.actor} changed issue status to ${data.status?.name ?? 'Unknown'}`;
++  return `${data.actor} ${event === 'commented' ? 'commented on' : 'updated'} ${ref || data.title}`;
++}
++function teamLink(data, env) {
++  if (!data.team?.id) return bounded(escape(data.team?.name ?? 'the team'), 300);
++  const url = `${env.APP_URL}/tasks?team_id=${encodeURIComponent(data.team.id)}`;
++  return controlledLink(url, data.team.name, 1200);
++}
++function cardHeader(event, data, { taskLink, team }) {
++  const actor = strong(data.actor);
++  if (event === 'created') return `${actor} created an issue in the ${team} team`;
++  if (event === 'status') {
++    const done = data.status?.category === 'completed' ? ':white_check_mark:  ' : '';
++    return `${done}${actor} changed issue status to ${strong(data.status?.name ?? 'Unknown')} in ${team} team`;
++  }
++  return `${actor} ${event === 'commented' ? 'commented on' : 'updated'} ${taskLink}`;
++}
++function labelSummary(labels) {
++  if (!labels?.length) return null;
++  const more = labels.length > 4 ? ` and ${labels.length - 4} more` : '';
++  return labels.slice(0, 4).join(', ') + more;
++}
++function detailFields(event, data) {
+   const values = [
+     ['State', data.status?.name],
+     ['Priority', data.priority === 'None' ? null : data.priority],
+     ['Project', data.project],
+-    [
+-      'Labels',
+-      data.labels?.length
+-        ? data.labels.slice(0, 4).join(', ') +
+-          (data.labels.length > 4 ? ` and ${data.labels.length - 4} more` : '')
+-        : null,
+-    ],
+-    ['Updated', job.event === 'updated' ? data.fields.join(', ') : null],
++    ['Labels', labelSummary(data.labels)],
++    ['Updated', event === 'updated' ? data.fields.join(', ') : null],
+   ].filter(([, value]) => value);
+-  if (values.length)
+-    blocks.push({
+-      type: 'section',
+-      fields: values.map(([label, value]) => mrkdwn(`*${label}*\n${escape(value)}`, 2000)),
+-    });
++  return values.map(([name, value]) => mrkdwn(`*${name}*\n${escape(value)}`, 2000));
++}
++function cardBlocks(job, data, { link, label, taskLink, team }) {
++  const blocks = [
++    { type: 'section', text: mrkdwn(cardHeader(job.event, data, { taskLink, team })) },
++    { type: 'section', text: mrkdwn(controlledLink(link, label)) },
++  ];
++  if (data.body) blocks.push({ type: 'section', text: mrkdwn(slackMarkdown(data.body)) });
++  const fields = detailFields(job.event, data);
++  if (fields.length) blocks.push({ type: 'section', fields });
++  const action = data.source_url
++    ? 'Open in GitHub'
++    : job.event === 'commented'
++      ? 'Reply in Tasks'
++      : 'Open in Tasks';
++  const when = `<!date^${Math.floor(Date.parse(data.occurred_at) / 1000)}^{date_short_pretty} at {time}|${data.occurred_at}>`;
+   blocks.push({
+     type: 'context',
+-    elements: [
+-      mrkdwn(
+-        `<!date^${Math.floor(Date.parse(data.occurred_at) / 1000)}^{date_short_pretty} at {time}|${data.occurred_at}> · <${link}|${job.event === 'commented' ? 'Reply in Tasks' : 'Open in Tasks'}>`,
+-      ),
+-    ],
++    elements: [mrkdwn(`${when} · <${link}|${action}>`)],
+   });
++  return blocks;
++}
++export function renderSlackNotification(job, env) {
++  const data = JSON.parse(job.payload),
++    link =
++      /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+(?:#issuecomment-\d+)?$/.test(
++        data.source_url ?? '',
++      )
++        ? data.source_url
++        : `${env.APP_URL}/tasks/${encodeURIComponent(data.issue_id)}`;
++  const { ref, label, plain } = taskNames(data);
++  if (job.event === 'confirmation')
++    return { text: `${bounded(escape(plain), Math.max(1, 3999 - link.length))}\n${link}` };
++  const context = {
++    link,
++    label,
++    taskLink: controlledLink(link, label, 2000),
++    team: teamLink(data, env),
++  };
+   return {
+-    text: bounded(`${escape(header)}\n${escape(data.key)}: ${escape(data.title)}\n${link}`, 4000),
+-    blocks,
++    text: bounded(`${escape(plainHeader(job.event, data, ref))}\n${escape(plain)}\n${link}`, 4000),
++    blocks: cardBlocks(job, data, context),
+   };
+ }
+ 
+diff --git a/packages/server/modules/integrations/slack-state.mjs b/packages/server/modules/integrations/slack-state.mjs
+index 3edc3bebc3fb303a472b95c1c627c6e13b670895..f2b2af49d307b0a9264a2f357130c9fe52b94026 100644
+--- a/packages/server/modules/integrations/slack-state.mjs
++++ b/packages/server/modules/integrations/slack-state.mjs
+@@ -20,3 +20,30 @@ export const activationKey = (workspace) => `slack-activation:${workspace}`;
+ export const gateKey = (workspace, channel) => `slack-gate:${workspace}:${channel}`;
+ export const deliveryLock = (workspace) => `tickets-app:slack-delivery:${workspace}`;
+ export const isSlackPreview = (env) => Boolean(env.VERCEL_ENV && env.VERCEL_ENV !== 'production');
++
++// The lock is held through commit, preserving new job order when clock milliseconds tie.
++// Historic equal timestamps retain their UUID tie-break because their order is unknowable.
++export async function nextSlackOrderTime(tx, workspace, time) {
++  const key = 'slack-order:' + workspace;
++  await tx.lock('tickets-app:slack-order:' + workspace);
++  const state = await tx.one('SELECT payload FROM outbox WHERE id=? AND workspace_id=?', [
++    key,
++    workspace,
++  ]);
++  const prior = state
++    ? JSON.parse(state.payload).last
++    : (
++        await tx.one(
++          "SELECT MAX(created_at) AS last FROM outbox WHERE workspace_id=? AND provider='slack' AND status NOT IN ('state','lease')",
++          [workspace],
++        )
++      )?.last;
++  const ordered = new Date(
++    Math.max(Date.parse(time), prior ? Date.parse(prior) + 1 : 0),
++  ).toISOString();
++  await tx.exec(
++    "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'slack','ordering',?,'state',0,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
++    [key, workspace, JSON.stringify({ last: ordered }), time, time],
++  );
++  return ordered;
++}
+diff --git a/scripts/slack-worker-production.mjs b/scripts/slack-worker-production.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4745ad808605cb18e73ba3be66efb97d86db9fd
+--- /dev/null
++++ b/scripts/slack-worker-production.mjs
+@@ -0,0 +1,34 @@
++import { setTimeout as sleep } from 'node:timers/promises';
++import { createDatabase } from '../packages/db/index.mjs';
++import { productionEnvironment } from '../packages/server/production-runtime.mjs';
++import { runGithubInboxOnly } from '../packages/server/modules/integrations/service.mjs';
++import { runSlackWorkerTick } from '../packages/server/modules/integrations/slack-delivery.mjs';
++
++const env = productionEnvironment(process.env);
++const db = await createDatabase({ url: env.DATABASE_URL, production: true });
++const abort = new AbortController();
++let stopping = false;
++for (const signal of ['SIGTERM', 'SIGINT'])
++  process.on(signal, () => {
++    stopping = true;
++    abort.abort();
++  });
++try {
++  while (!stopping) {
++    try {
++      const result = await runSlackWorkerTick(db, env, { limit: 5, deadline: Date.now() + 15000 });
++      if (result.status === 'not_ready') console.error(JSON.stringify({ code: result.code }));
++      else if (!stopping)
++        await runGithubInboxOnly(db, env, { limit: 5, deadline: Date.now() + 15000 });
++    } catch (error) {
++      const code =
++        typeof error.code === 'string' && /^[A-Z_]{1,60}$/.test(error.code)
++          ? error.code
++          : 'SLACK_WORKER_TICK_FAILED';
++      console.error(JSON.stringify({ code }));
++    }
++    if (!stopping) await sleep(2000, undefined, { signal: abort.signal }).catch(() => {});
++  }
++} finally {
++  await db.close();
++}
+diff --git a/scripts/worker-production.mjs b/scripts/worker-production.mjs
+index 2dd44a24de6a9e1e72bd5ecb8c2432db588d1cb0..0cc67582fa52a0ff608d1cea5f42e55201598ed5 100644
+--- a/scripts/worker-production.mjs
++++ b/scripts/worker-production.mjs
+@@ -40,7 +40,7 @@ try {
+       const linear = env.LINEAR_SYNC_WORKSPACE_ID
+         ? await stage(() => runPostgresLinearTick(db, env, { limit: 5 }))
+         : undefined;
+-      if (!stopping) await stage(() => runWorker(db, env, { limit: 5 }));
++      if (!stopping) await stage(() => runWorker(db, env, { limit: 5, waitForPacing: false }));
+       if (!stopping) await stage(() => deliverAccountEmails(db, env, { limit: 5 }));
+       if (linear?.processed || linear?.failed)
+         console.log(JSON.stringify({ event: 'linear-worker-tick', ...linear }));
+diff --git a/tests/unit/github-inbox-only.test.mjs b/tests/unit/github-inbox-only.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ec625fe409293f023c5316c604ee70d111ed654
+--- /dev/null
++++ b/tests/unit/github-inbox-only.test.mjs
+@@ -0,0 +1,147 @@
++import { test, expect } from 'bun:test';
++import { fixture } from './helpers.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { runGithubInboxOnly } from '../../packages/server/modules/integrations/service.mjs';
++
++test('GitHub inbox worker runs only the configured workspace incoming GitHub jobs', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'secret',
++    SLACK_CHANNEL_ID: 'C123',
++    SLACK_BOT_TOKEN: 'test-token',
++  });
++  try {
++    const workspace = f.init.workspace_id;
++    f.env.INTEGRATIONS_WORKSPACE_ID = workspace;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      issue: {
++        number: 8,
++        title: 'Only GH',
++        body: '',
++        created_at: new Date(Date.now() + 1000).toISOString(),
++        html_url: 'https://github.com/example/demo/issues/8',
++      },
++    });
++    const req = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'gh-inbox-only',
++      },
++    });
++    expect(req.status).toBe(202);
++    await f.db.transaction(async (tx) => {
++      const t = '2020-01-01T00:00:00.000Z';
++      await tx.exec(
++        "INSERT INTO workspaces(id,name,slug,created_at) VALUES('other-workspace','Other','other',?)",
++        [t],
++      );
++      await tx.exec(
++        "INSERT INTO webhook_deliveries(id,workspace_id,provider,delivery_id,payload,event,status,attempts,next_attempt_at,created_at) VALUES('foreign-gh','other-workspace','github','foreign-delivery','{}','issues','pending',0,?,?)",
++        [t, t],
++      );
++      await tx.exec(
++        "INSERT INTO webhook_deliveries(id,workspace_id,provider,delivery_id,payload,event,status,attempts,next_attempt_at,created_at) VALUES(?,?,'slack',?,'{}','slash_command','pending',0,?,?)",
++        ['not-gh', workspace, 'not-gh-delivery', t, t],
++      );
++      await tx.exec(
++        "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'github','export','{}','pending',0,?,?)",
++        ['not-outbound-gh', workspace, t, t],
++      );
++      await tx.exec(
++        "INSERT INTO outbox(id,workspace_id,provider,event,payload,status,attempts,next_attempt_at,created_at) VALUES(?,?,'linear','sync','{}','pending',0,?,?)",
++        ['not-linear', workspace, t, t],
++      );
++    });
++    let calls = 0;
++    const result = await runGithubInboxOnly(f.db, f.env, {
++      fetcher: async () => {
++        calls++;
++        throw Error('must not send');
++      },
++    });
++    expect(result.processed).toBe(1);
++    expect(result.failed).toBe(0);
++    expect(calls).toBe(0);
++    const states = await f.db.transaction(async (tx) => ({
++      incoming: await tx.all(
++        'SELECT provider,status FROM webhook_deliveries ORDER BY provider,status',
++      ),
++      outgoing: await tx.all(
++        "SELECT provider,status FROM outbox WHERE id IN ('not-outbound-gh','not-linear') ORDER BY provider",
++      ),
++      slack: await tx.all("SELECT status FROM outbox WHERE provider='slack' AND event='created'"),
++    }));
++    expect(states.incoming).toEqual([
++      { provider: 'github', status: 'done' },
++      { provider: 'github', status: 'pending' },
++      { provider: 'slack', status: 'pending' },
++    ]);
++    expect(states.outgoing).toEqual([
++      { provider: 'github', status: 'pending' },
++      { provider: 'linear', status: 'pending' },
++    ]);
++    expect(states.slack).toEqual([{ status: 'pending' }]);
++    expect(
++      (await runGithubInboxOnly(f.db, { ...f.env, INTEGRATIONS_WORKSPACE_ID: '' })).processed,
++    ).toBe(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub-only inbox preserves retry state and resumes a previously failed incoming job', async () => {
++  const f = await fixture({ GITHUB_REPOSITORY: 'example/demo', GITHUB_WEBHOOK_SECRET: 'secret' });
++  try {
++    const w = f.init.workspace_id;
++    f.env.INTEGRATIONS_WORKSPACE_ID = w;
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      issue: {
++        number: 9,
++        title: 'Retry',
++        body: '',
++        html_url: 'https://github.com/example/demo/issues/9',
++      },
++    });
++    const r = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'retry-job',
++      },
++    });
++    expect(r.status).toBe(202);
++    await f.request('PATCH', '/api/v1/modules/github', { enabled: false });
++    expect((await runGithubInboxOnly(f.db, f.env)).failed).toBe(1);
++    let row = await f.db.transaction((tx) =>
++      tx.one("SELECT status,attempts FROM webhook_deliveries WHERE delivery_id='retry-job'"),
++    );
++    expect(row).toEqual({ status: 'pending', attempts: 1 });
++    await f.request('PATCH', '/api/v1/modules/github', { enabled: true });
++    await f.db.transaction((tx) =>
++      tx.exec(
++        "UPDATE webhook_deliveries SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE delivery_id='retry-job'",
++      ),
++    );
++    expect((await runGithubInboxOnly(f.db, f.env)).processed).toBe(1);
++    row = await f.db.transaction((tx) =>
++      tx.one("SELECT status,attempts FROM webhook_deliveries WHERE delivery_id='retry-job'"),
++    );
++    expect(row).toEqual({ status: 'done', attempts: 2 });
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/github-linear-pairs.test.mjs b/tests/unit/github-linear-pairs.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e5989bcef54c649860bada800e39bc8b3197d70
+--- /dev/null
++++ b/tests/unit/github-linear-pairs.test.mjs
+@@ -0,0 +1,102 @@
++import { test, expect } from 'bun:test';
++import { configured } from './linear-live-queue.test.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
++import { enqueueSyncJob } from '../../packages/server/modules/linear-live/store.mjs';
++import { reconcileEntityJob } from '../../packages/server/modules/linear-live/engine.mjs';
++
++const notifications = (f) =>
++  f.db.transaction((tx) =>
++    tx.all(
++      "SELECT * FROM outbox WHERE provider='slack' AND event IN ('created','updated','status','commented')",
++    ),
++  );
++test('GitHub issue flows to Linear once and Linear echo does not repeat Tasks Slack notification', async () => {
++  const c = await configured(undefined, {
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    c.f.env.INTEGRATIONS_WORKSPACE_ID = c.actor.workspace_id;
++    await c.f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: c.f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const future = () => new Date(Date.now() + 5000).toISOString();
++    const raw = JSON.stringify({
++      action: 'opened',
++      repository: { id: 1, full_name: 'example/demo' },
++      sender: { login: 'octocat' },
++      issue: {
++        number: 42,
++        title: 'GH issue',
++        body: 'GH body',
++        html_url: 'https://github.com/example/demo/issues/42',
++        created_at: future(),
++      },
++    });
++    const received = await c.f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'gh-linear-1',
++      },
++    });
++    expect(received.status).toBe(202);
++    await runWorker(c.f.db, c.f.env);
++    expect(await notifications(c.f)).toHaveLength(1);
++    const nativeJob = await c.f.db.transaction((tx) =>
++      tx.one("SELECT * FROM outbox WHERE provider='linear' AND status='pending'"),
++    );
++    expect(nativeJob).toBeTruthy();
++    const nativeId = JSON.parse(nativeJob.payload).targetId;
++    let remote = null,
++      creates = 0;
++    const template = c.source.data.issues.find((r) => r.id === c.source.ids.issue);
++    const fetcher = async (_url, options) => {
++      const { query } = JSON.parse(options.body);
++      if (query.includes('SyncOrganization'))
++        return Response.json({ data: { organization: { id: c.source.ids.org } } });
++      if (query.includes('SyncFind'))
++        return Response.json({ data: { issues: { nodes: remote ? [remote] : [] } } });
++      if (query.includes('issueCreate')) {
++        creates++;
++        remote = {
++          ...template,
++          id: nativeId,
++          title: 'GH issue',
++          description: 'GH body',
++          identifier: 'SRC-99',
++          number: 99,
++          updatedAt: future(),
++        };
++        return Response.json({ data: { issueCreate: { success: true, issue: remote } } });
++      }
++      if (query.includes('SyncEntity')) return Response.json({ data: { issue: remote } });
++      throw Error('Unexpected Linear operation: ' + query.slice(0, 60));
++    };
++    expect(
++      (await reconcileEntityJob(c.f.db, c.env, nativeJob.id, c.config.generation, { fetcher }))
++        .status,
++    ).toBe('exported');
++    const echo = await c.f.db.transaction((tx) =>
++      enqueueSyncJob(
++        tx,
++        c.actor.workspace_id,
++        { kind: 'entity', collection: 'issues', sourceId: nativeId, side: 'source' },
++        'github-linear-echo',
++      ),
++    );
++    expect(
++      (await reconcileEntityJob(c.f.db, c.env, echo.id, c.config.generation, { fetcher })).status,
++    ).toBe('converged');
++    expect(creates).toBe(1);
++    expect(await notifications(c.f)).toHaveLength(1);
++  } finally {
++    await c.f.close();
++  }
++});
+diff --git a/tests/unit/github-slack-issues.test.mjs b/tests/unit/github-slack-issues.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f026b110cd4d7a374fdfa4a7257e0e0eedd7fdfe
+--- /dev/null
++++ b/tests/unit/github-slack-issues.test.mjs
+@@ -0,0 +1,332 @@
++import { test, expect } from 'bun:test';
++import { fixture } from './helpers.mjs';
++import { hmac } from '../../packages/server/core/crypto.mjs';
++import { renderSlackNotification } from '../../packages/server/modules/integrations/slack-notifications.mjs';
++import { runWorker } from '../../packages/server/modules/integrations/service.mjs';
++
++const rows = (f) =>
++  f.db.transaction((tx) =>
++    tx.all(
++      "SELECT id,event,payload FROM outbox WHERE provider='slack' AND status='pending' ORDER BY created_at,id",
++    ),
++  );
++async function send(f, data, delivery = 'delivery-1', event = 'issues') {
++  const raw = JSON.stringify(data);
++  const result = await f.request('POST', '/api/webhooks/github', raw, {
++    raw: true,
++    anonymous: true,
++    headers: {
++      'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++      'x-github-event': event,
++      'x-github-delivery': delivery,
++    },
++  });
++  expect(result.status).toBe(202);
++  await runWorker(f.db, f.env);
++  return result;
++}
++const issue = (number, when) => ({
++  action: 'opened',
++  repository: { id: 1, full_name: 'example/demo' },
++  sender: { login: 'octocat' },
++  issue: {
++    number,
++    title: `Issue ${number}`,
++    body: 'body',
++    html_url: `https://github.com/example/demo/issues/${number}`,
++    created_at: when,
++    updated_at: when,
++  },
++});
++
++test('signed GitHub issue is announced once via Tasks, historical and unrelated integration actors remain silent', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const fresh = issue(42, new Date(Date.now() + 2000).toISOString());
++    await send(f, fresh);
++    expect(await rows(f)).toHaveLength(1);
++    const snapshot = JSON.parse((await rows(f))[0].payload);
++    expect(snapshot.title).toBe('Issue 42');
++    expect(snapshot.actor).toBe('octocat');
++    expect((await send(f, fresh)).data.duplicate).toBe(true);
++    expect(await rows(f)).toHaveLength(1);
++    await send(f, issue(43, '2020-01-01T00:00:00.000Z'), 'old-delivery');
++    expect(await rows(f)).toHaveLength(1);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub close and reopen are announced once, while pre-activation and undated events stay silent', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const data = issue(65, new Date(Date.now() + 2000).toISOString());
++    await send(f, data, 'opened-65');
++    data.action = 'closed';
++    await send(f, data, 'closed-65');
++    expect((await rows(f)).map((r) => r.event).sort()).toEqual(['created', 'status']);
++    expect(JSON.parse((await rows(f)).find((r) => r.event === 'status').payload).status.name).toBe(
++      'Closed',
++    );
++    await send(f, data, 'closed-65');
++    expect(await rows(f)).toHaveLength(2);
++    data.action = 'reopened';
++    delete data.issue.updated_at;
++    await send(f, data, 'undated-65');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub comments and edits of an unlinked existing issue are announced once without creating Tasks comments', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    expect(
++      (
++        await f.request('PATCH', '/api/v1/integrations/slack', {
++          team_id: f.init.team_id,
++          notify: true,
++          user_map: {},
++        })
++      ).status,
++    ).toBe(200);
++    const base = issue(70, '2020-01-01T00:00:00.000Z');
++    const current = new Date(Date.now() + 2000).toISOString();
++    const payload = {
++      ...base,
++      action: 'created',
++      comment: { id: 9876, body: 'Hello <world>', created_at: current, updated_at: current },
++    };
++    await send(f, payload, 'comment-1', 'issue_comment');
++    expect(await rows(f)).toHaveLength(1);
++    const row = (await rows(f))[0];
++    expect(row.event).toBe('commented');
++    expect(row.id).toMatch(
++      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
++    );
++    expect(JSON.parse(row.payload).body).toBe('Hello <world>');
++    const msg = JSON.stringify(renderSlackNotification(row, f.env));
++    expect(msg).toContain('https://github.com/example/demo/issues/70#issuecomment-9876');
++    expect(msg).toContain('Hello &lt;world&gt;');
++    await send(f, payload, 'comment-replay', 'issue_comment');
++    expect(await rows(f)).toHaveLength(1);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++    const edited = {
++      ...base,
++      action: 'edited',
++      issue: { ...base.issue, updated_at: current },
++      changes: { title: { from: 'Old title' } },
++    };
++    await send(f, edited, 'edit-1');
++    expect((await rows(f)).map((r) => r.event).sort()).toEqual(['commented', 'updated']);
++    await send(f, edited, 'edit-replay');
++    expect(await rows(f)).toHaveLength(2);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub PR comments and pre-activation or unsigned issue events cannot announce', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const base = issue(71, '2020-01-01T00:00:00.000Z');
++    const payload = {
++      ...base,
++      action: 'created',
++      issue: { ...base.issue, pull_request: {} },
++      comment: { id: 9877, body: 'PR', created_at: new Date(Date.now() + 2000).toISOString() },
++    };
++    await send(f, payload, 'pr-comment', 'issue_comment');
++    delete payload.issue.pull_request;
++    payload.comment.created_at = '2020-01-01T00:00:00.000Z';
++    await send(f, payload, 'old-comment', 'issue_comment');
++    expect(await rows(f)).toHaveLength(0);
++    const raw = JSON.stringify({ ...base, action: 'edited', changes: { title: { from: 'old' } } });
++    const denied = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=bad',
++        'x-github-event': 'issues',
++        'x-github-delivery': 'bad',
++      },
++    });
++    expect(denied.status).toBe(401);
++    expect(await rows(f)).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub close and reopen for existing unlinked issues are announced without creating a Tasks record', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const data = issue(72, '2020-01-01T00:00:00.000Z');
++    data.action = 'closed';
++    data.issue.updated_at = new Date(Date.now() + 2000).toISOString();
++    await send(f, data, 'closed-unlinked');
++    expect((await rows(f)).map((r) => r.event)).toEqual(['status']);
++    expect(JSON.parse((await rows(f))[0].payload).status.name).toBe('Closed');
++    await send(f, data, 'closed-unlinked-redelivery');
++    expect(await rows(f)).toHaveLength(1);
++    expect((await f.request('GET', '/api/v1/issues')).data.data).toHaveLength(0);
++  } finally {
++    await f.close();
++  }
++});
++
++test('multiple explicit GitHub repositories are matched exactly and scoped to the configured workspace', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_REPOSITORIES: 'example/demo, conloca/private',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const data = issue(91, new Date(Date.now() + 2000).toISOString());
++    data.repository = { id: 2, full_name: 'Conloca/Private' };
++    await send(f, data, 'second-repo');
++    expect(await rows(f)).toHaveLength(1);
++    data.repository = { id: 3, full_name: 'conloca/private-extra' };
++    const raw = JSON.stringify(data);
++    const denied = await f.request('POST', '/api/webhooks/github', raw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', raw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'unlisted',
++      },
++    });
++    expect(denied.status).toBe(403);
++    expect(await rows(f)).toHaveLength(1);
++    f.env.GITHUB_REPOSITORIES = 'example/demo,invalid-repository';
++    data.repository = { id: 1, full_name: 'example/demo' };
++    const malformedRaw = JSON.stringify(data);
++    const bad = await f.request('POST', '/api/webhooks/github', malformedRaw, {
++      raw: true,
++      anonymous: true,
++      headers: {
++        'x-hub-signature-256': 'sha256=' + hmac('gh-secret', malformedRaw),
++        'x-github-event': 'issues',
++        'x-github-delivery': 'malformed-scope',
++      },
++    });
++    expect(bad.status).toBe(503);
++    expect(await rows(f)).toHaveLength(1);
++  } finally {
++    await f.close();
++  }
++});
++
++test('GitHub comment job can pass through Slack queue and persist a receipt', async () => {
++  const f = await fixture({
++    GITHUB_REPOSITORY: 'example/demo',
++    GITHUB_WEBHOOK_SECRET: 'gh-secret',
++    SLACK_CHANNEL_ID: 'C123',
++  });
++  try {
++    f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++    await f.request('PATCH', '/api/v1/integrations/slack', {
++      team_id: f.init.team_id,
++      notify: true,
++      user_map: {},
++    });
++    const current = new Date(Date.now() + 2000).toISOString();
++    const payload = {
++      ...issue(71, current),
++      action: 'created',
++      comment: { id: 9876, body: 'Message', created_at: current },
++    };
++    await send(f, payload, 'github-comment-queue', 'issue_comment');
++    const [job] = await rows(f);
++    expect(job.id).toMatch(
++      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
++    );
++    let delivered;
++    const { processSlackMessage } =
++      await import('../../packages/server/modules/integrations/slack-delivery.mjs');
++    await processSlackMessage(
++      f.db,
++      { ...f.env, SLACK_BOT_TOKEN: 'synthetic' },
++      { jobId: job.id },
++      {
++        fetcher: async (_url, request) => {
++          delivered = JSON.parse(request.body);
++          return Response.json({ ok: true, channel: 'C123', ts: '1234567890.123456' });
++        },
++        send: async () => {},
++      },
++    );
++    expect(JSON.stringify(delivered)).toContain(
++      'https://github.com/example/demo/issues/71#issuecomment-9876',
++    );
++    const result = await f.db.transaction((tx) =>
++      tx.one('SELECT status,payload FROM outbox WHERE id=?', [job.id]),
++    );
++    expect(result.status).toBe('done');
++    expect(JSON.parse(result.payload).receipt.ts).toBe('1234567890.123456');
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/linear-slack-pairs.test.mjs b/tests/unit/linear-slack-pairs.test.mjs
+index 81ac66e2331a17a98dc1df8269efeb09143f042c..566ffa879f7b505f661920c5ca3f46a2c8a8f332 100644
+--- a/tests/unit/linear-slack-pairs.test.mjs
++++ b/tests/unit/linear-slack-pairs.test.mjs
+@@ -3,6 +3,7 @@
+ // transports are substituted. Every mirrored change must yield exactly one Tasks Slack notification;
+ // the Linear echo of a Tasks-origin change must be a no-op (no notification, no Linear job).
+ import { test, expect } from 'bun:test';
++import * as linearConsumer from '../../api/linear-consumer.mjs';
+ import { configured } from './linear-live-queue.test.mjs';
+ import { sourceFixture } from './linear-import-fixture.mjs';
+ import { enqueueSyncJob } from '../../packages/server/modules/linear-live/store.mjs';
+@@ -333,3 +334,29 @@ test('Tasks-origin creation yields one Tasks notification and one Linear create;
+     await c.f.close();
+   }
+ });
++
++test('Linear queue callback wakes a committed Slack notification', async () => {
++  const c = await armed();
++  try {
++    const remote = { ...issueRecord(c), title: 'Queue update', updatedAt: future() };
++    const api = linear(c.source, { issue: remote });
++    const job = await sourceJob(c, 'issues', remote.id, 'consumer-wake');
++    const sent = [];
++    const result = await linearConsumer.processLinearWithSlackWake(
++      c.f.db,
++      { ...c.env, INTEGRATIONS_WORKSPACE_ID: c.actor.workspace_id },
++      { jobId: job.id, generation: c.config.generation },
++      {
++        fetcher: api.fetcher,
++        send: async () => {},
++        slackQueueSend: async (topic, message) => sent.push({ topic, message }),
++      },
++    );
++    expect(result.status).toBe('converged');
++    const rows = await slackRows(c.f);
++    expect(rows).toHaveLength(1);
++    expect(sent).toEqual([{ topic: 'tasks-slack-notifications', message: { jobId: rows[0].id } }]);
++  } finally {
++    await c.f.close();
++  }
++});
+diff --git a/tests/unit/slack-delivery.test.mjs b/tests/unit/slack-delivery.test.mjs
+index 1f5b5aec37d5300fc3daac17b19d308b34850c19..c907ff0c51586c29248ad293f64bed325ab0faba 100644
+--- a/tests/unit/slack-delivery.test.mjs
++++ b/tests/unit/slack-delivery.test.mjs
+@@ -435,3 +435,130 @@ test('synthetic: unrelated successful or failed HTTP routes never republish an e
+     await f.close();
+   }
+ });
++
++test('newer queue wake delivers oldest pending notification first', async () => {
++  const f = await setup();
++  try {
++    await f.create();
++    await f.create();
++    const jobs = await rows(f);
++    const sent = [];
++    await assert.rejects(
++      processSlackMessage(
++        f.db,
++        f.env,
++        { jobId: jobs[1].id },
++        {
++          send: async () => {},
++          fetcher: async (_url, request) => {
++            sent.push(JSON.parse(request.body).client_msg_id);
++            return receipt();
++          },
++        },
++      ),
++      (error) => error.code === 'SLACK_RETRY',
++    );
++    assert.deepEqual(sent, [jobs[0].id]);
++    const after = await rows(f);
++    assert.equal(after[0].status, 'done');
++    assert.equal(after[1].status, 'pending');
++  } finally {
++    await f.close();
++  }
++});
++
++test('a callback without a Slack token parks the notification without retry churn', async () => {
++  const f = await setup();
++  try {
++    await f.create();
++    const job = (await rows(f))[0];
++    const result = await processSlackMessage(
++      f.db,
++      { ...f.env, SLACK_BOT_TOKEN: '' },
++      { jobId: job.id },
++    );
++    assert.equal(result.status, 'not-configured');
++    const after = (await rows(f))[0];
++    assert.equal(after.status, 'pending');
++    assert.equal(after.attempts, 0);
++    await runSlackDelivery(f.db, f.env, { fetcher: receipt });
++    assert.equal((await rows(f))[0].status, 'done');
++  } finally {
++    await f.close();
++  }
++});
++
++test('Slack-only worker delivers the durable outbox without executing other jobs', async () => {
++  const f = await setup();
++  try {
++    await f.create();
++    const job = (await rows(f))[0];
++    const worker = await import('../../packages/server/modules/integrations/slack-delivery.mjs');
++    let calls = 0;
++    const result = await worker.runSlackWorkerTick(f.db, f.env, {
++      fetcher: async () => {
++        calls++;
++        return receipt();
++      },
++    });
++    assert.equal(result.processed, 1);
++    assert.equal(calls, 1);
++    assert.equal((await rows(f))[0].status, 'done');
++    assert.equal((await rows(f))[0].id, job.id);
++  } finally {
++    await f.close();
++  }
++});
++
++test('Slack captures sharing a timestamp keep commit order', async () => {
++  const f = await setup();
++  try {
++    const created = await f.create();
++    const issueId = created.data.id;
++    const fixed = new Date().toISOString();
++    const { captureSlackNotification } =
++      await import('../../packages/server/modules/integrations/slack-notifications.mjs');
++    const actor = { id: f.init.user_id, workspace_id: f.init.workspace_id, name: 'Owner' };
++    for (const title of ['First update', 'Second update']) {
++      await f.db.transaction(async (tx) => {
++        const issue = await tx.one('SELECT * FROM issues WHERE id=?', [issueId]);
++        await captureSlackNotification(
++          tx,
++          actor,
++          { ...issue, title },
++          'updated',
++          { title: { from: 'Before', to: title } },
++          fixed,
++        );
++      });
++      if (title === 'First update') {
++        await assert.rejects(
++          f.db.transaction(async (tx) => {
++            const issue = await tx.one('SELECT * FROM issues WHERE id=?', [issueId]);
++            await captureSlackNotification(
++              tx,
++              actor,
++              { ...issue, title: 'Rolled back' },
++              'updated',
++              { title: { from: 'Before', to: 'Rolled back' } },
++              fixed,
++            );
++            throw Error('rollback');
++          }),
++        );
++      }
++    }
++    const updates = (await rows(f)).filter((row) => row.event === 'updated');
++    assert.deepEqual(
++      updates.map((row) => JSON.parse(row.payload).title),
++      ['First update', 'Second update'],
++    );
++    assert.ok(updates[0].created_at < updates[1].created_at);
++    assert.deepEqual(
++      updates.map((row) => JSON.parse(row.payload).occurred_at),
++      [fixed, fixed],
++    );
++  } finally {
++    await f.close();
++  }
++});
+diff --git a/tests/unit/slack-render-hardening.test.mjs b/tests/unit/slack-render-hardening.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..49858f3d8d6e653273655ad1f1de64d947708c9e
+--- /dev/null
++++ b/tests/unit/slack-render-hardening.test.mjs
+@@ -0,0 +1,68 @@
++// Slack rendering runs inside the delivery transaction while workspace locks are held, on text
++// members and Linear authors control (descriptions up to 100,000 and comments up to 50,000
++// characters). It must stay linear-time, must not glue list bullets onto code spans, and must not
++// show a placeholder key for a task that Linear has not numbered yet.
++import { test, expect } from 'bun:test';
++import {
++  renderSlackNotification,
++  slackMarkdown,
++} from '../../packages/server/modules/integrations/slack-notifications.mjs';
++
++const LIMIT_MS = 1000;
++const size = 100000;
++const adversarial = {
++  'unclosed brackets': '['.repeat(size),
++  'blank lines': '\n'.repeat(size),
++  'spaces and newlines': ' \n'.repeat(size / 2),
++  'open link destinations': '[a]('.repeat(size / 4),
++  'image openers': '!['.repeat(size / 2),
++};
++for (const [name, text] of Object.entries(adversarial))
++  test(`slackMarkdown stays linear on ${name}`, () => {
++    const started = performance.now();
++    slackMarkdown(text);
++    expect(performance.now() - started).toBeLessThan(LIMIT_MS);
++  });
++
++test('bullets are rewritten only at real line starts, never after a code span', () => {
++  expect(slackMarkdown('- `--force` - skip checks')).toBe('• `--force` - skip checks');
++  expect(slackMarkdown('`a` + `b`')).toBe('`a` + `b`');
++  expect(slackMarkdown('```\ncode\n```\n- item')).toBe('```\ncode\n```\n• item');
++  expect(slackMarkdown('Intro\n\n- a\n  * b\n+ c')).toBe('Intro\n\n• a\n• b\n• c');
++});
++
++test('links and images keep their text and destination', () => {
++  expect(
++    slackMarkdown('See [run 42](https://example.test/ci/42) and ![shot](https://x.test/a.png)'),
++  ).toBe('See run 42 (https://example.test/ci/42) and shot (https://x.test/a.png)');
++});
++
++const payload = (key) =>
++  JSON.stringify({
++    format: 'tasks-slack-v1',
++    issue_id: '0f3a0000-0000-4000-8000-000000000001',
++    key,
++    title: 'Created in Tasks',
++    actor: 'Owner',
++    team: { id: 't1', name: 'Team' },
++    status: { name: 'Todo', category: 'unstarted' },
++    labels: [],
++    fields: [],
++    occurred_at: '2026-11-06T12:00:00.000Z',
++  });
++const env = { APP_URL: 'https://tasks.glide.vc' };
++const rendered = (event, key) =>
++  JSON.stringify(renderSlackNotification({ event, payload: payload(key) }, env));
++
++for (const event of ['created', 'updated', 'status', 'commented', 'confirmation'])
++  test(`a ${event} message never shows the placeholder key of a task Linear has not numbered`, () => {
++    const text = rendered(event, 'PENDING-0f3a0000-0000-4000-8000-000000000001');
++    expect(text).not.toContain('PENDING');
++    expect(text).toContain('Created in Tasks');
++    expect(text).toContain('https://tasks.glide.vc/tasks/0f3a0000-0000-4000-8000-000000000001');
++  });
++
++for (const event of ['created', 'updated', 'status', 'commented', 'confirmation'])
++  test(`a ${event} message still shows a real key`, () => {
++    expect(rendered(event, 'UB-113')).toContain('UB-113');
++  });
+diff --git a/tests/unit/slack-review-fixes.test.mjs b/tests/unit/slack-review-fixes.test.mjs
+index 1efae509f79654d7c2943d595778919ddcf04165..c6f5f74d298aaea49114c753293922bd459301a5 100644
+--- a/tests/unit/slack-review-fixes.test.mjs
++++ b/tests/unit/slack-review-fixes.test.mjs
+@@ -138,7 +138,9 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
+           return result;
+         });
+       const probe = await f.db.transaction((tx) =>
+-        tx.one('SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired', [f.init.workspace_id]),
++        tx.one('SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired', [
++          `tickets-app:slack-delivery:${f.init.workspace_id}`,
++        ]),
+       );
+       finishPost.resolve();
+       await pending;
+@@ -854,3 +856,139 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
+     }
+   },
+ );
++
++test('worker can yield without waiting for Slack pacing', async () => {
++  const f = await setup();
++  try {
++    await f.create();
++    await f.create();
++    let sleeps = 0;
++    const result = await runWorker(f.db, f.env, {
++      limit: 2,
++      waitForPacing: false,
++      sleep: async () => {
++        sleeps++;
++        throw Error('unexpected pacing wait');
++      },
++      fetcher: receipt,
++    });
++    assert.equal(result.processed, 1);
++    assert.equal(sleeps, 0);
++    assert.equal((await jobs(f)).filter((job) => job.status === 'pending').length, 1);
++  } finally {
++    await f.close();
++  }
++});
++
++test.skipIf(!process.env.TEST_DATABASE_URL)(
++  'Slack transport does not hold the general workspace write lock',
++  async () => {
++    const f = await setup();
++    const started = barrier(),
++      finish = barrier();
++    let pending;
++    try {
++      await f.create();
++      pending = runSlackDelivery(f.db, f.env, {
++        fetcher: async () => {
++          started.resolve();
++          await finish.promise;
++          return receipt();
++        },
++      });
++      await started.promise;
++      const probe = await f.db.transaction((tx) =>
++        tx.one('SELECT pg_try_advisory_xact_lock(hashtext(?)) AS acquired', [f.init.workspace_id]),
++      );
++      assert.equal(probe.acquired, true);
++    } finally {
++      finish.resolve();
++      await pending?.catch(() => {});
++      await f.close();
++    }
++  },
++);
++
++test.skipIf(!process.env.TEST_DATABASE_URL)(
++  'Slack captures serialize tied timestamps across PostgreSQL transactions and rollbacks',
++  async () => {
++    const f = await fixture({ SLACK_BOT_TOKEN: 'test-token', SLACK_CHANNEL_ID: 'C123' });
++    try {
++      f.env.INTEGRATIONS_WORKSPACE_ID = f.init.workspace_id;
++      await f.request('PATCH', '/api/v1/integrations/slack', {
++        team_id: f.init.team_id,
++        user_map: {},
++        notify: true,
++      });
++      const made = await f.create();
++      const issueId = made.data.id;
++      const actor = { id: f.init.user_id, workspace_id: f.init.workspace_id, name: 'Owner' };
++      const { captureSlackNotification } =
++        await import('../../packages/server/modules/integrations/slack-notifications.mjs');
++      const fixed = new Date().toISOString();
++      let release, entered;
++      const gate = new Promise((r) => {
++        release = r;
++      });
++      const enteredPromise = new Promise((r) => {
++        entered = r;
++      });
++      const capture = async (tx, title) => {
++        const issue = await tx.one('SELECT * FROM issues WHERE id=?', [issueId]);
++        await captureSlackNotification(
++          tx,
++          actor,
++          { ...issue, title },
++          'updated',
++          { title: { from: 'old', to: title } },
++          fixed,
++        );
++      };
++      const first = f.db.transaction(async (tx) => {
++        await capture(tx, 'A');
++        entered();
++        await gate;
++      });
++      await enteredPromise;
++      let secondDone = false;
++      const second = f.db
++        .transaction(async (tx) => {
++          await capture(tx, 'B');
++        })
++        .then(() => {
++          secondDone = true;
++        });
++      await new Promise((r) => setTimeout(r, 100));
++      assert.equal(secondDone, false);
++      release();
++      await Promise.all([first, second]);
++      await assert.rejects(
++        f.db.transaction(async (tx) => {
++          await capture(tx, 'rolled back');
++          throw Error('rollback');
++        }),
++      );
++      await f.db.transaction((tx) => capture(tx, 'C'));
++      const updates = await f.db.transaction((tx) =>
++        tx.all(
++          "SELECT created_at,payload FROM outbox WHERE workspace_id=? AND provider='slack' AND event='updated' ORDER BY created_at,id",
++          [actor.workspace_id],
++        ),
++      );
++      assert.deepEqual(
++        updates.map((row) => JSON.parse(row.payload).title),
++        ['A', 'B', 'C'],
++      );
++      assert.ok(
++        updates[0].created_at < updates[1].created_at &&
++          updates[1].created_at < updates[2].created_at,
++      );
++      assert.deepEqual(
++        updates.map((row) => JSON.parse(row.payload).occurred_at),
++        [fixed, fixed, fixed],
++      );
++    } finally {
++      await f.close();
++    }
++  },
++);
