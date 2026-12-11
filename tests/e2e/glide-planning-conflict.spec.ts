@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { login } from './session-fixture';
+import { teamSourceFixture } from '../unit/linear-import-fixture.mjs';
+import { collections } from '../../packages/imports/linear-source.mjs';
 
 async function difference(page: Page, label: string, local: string, server: string) {
   const group = page
@@ -362,6 +364,374 @@ test.describe('planning confirmation with controlled native responses', () => {
       expect(patchCalls).toBe(1);
     } finally {
       release();
+    }
+  });
+});
+
+async function nativeImportedLead(page: Page) {
+  const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase();
+  const source = teamSourceFixture('PC' + suffix);
+  const person = source.data.users[0] as { name: string; email: string };
+  person.name = 'Imported planning lead ' + suffix;
+  person.email = 'planning-lead-' + suffix.toLowerCase() + '@example.test';
+  const headers = { Origin: new URL(page.url()).origin, 'x-tickets-csrf': '1' };
+  const created = await page.request.post('/api/v1/imports/linear', {
+    headers,
+    data: { manifest: source.manifest },
+  });
+  expect(created.status()).toBe(201);
+  const run: { id: string } = await created.json();
+  for (const collection of collections) {
+    const records = source.data[collection];
+    if (!records.length) continue;
+    const staged = await page.request.post('/api/v1/imports/linear/' + run.id + '/records', {
+      headers,
+      data: { collection, records },
+    });
+    expect(staged.status()).toBe(200);
+  }
+  const planned = await page.request.post('/api/v1/imports/linear/' + run.id + '/plan', {
+    headers,
+  });
+  expect(planned.status()).toBe(200);
+  const plan: { plan_hash: string } = await planned.json();
+  const applied = await page.request.post('/api/v1/imports/linear/' + run.id + '/apply', {
+    headers,
+    data: { plan_hash: plan.plan_hash },
+  });
+  expect(applied.status()).toBe(200);
+  const catalog: { source_people: { id: string; name: string; source_id: string }[] } = await (
+    await page.request.get('/api/v1/catalog')
+  ).json();
+  const lead = catalog.source_people.find((row) => row.source_id === source.ids.user);
+  expect(lead?.name).toBe(person.name);
+  if (!lead) throw new Error('The native import did not expose its permitted source person');
+  return lead;
+}
+
+test('a native imported lead is compared, adopted and retained by a later title save', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const project = await nativeProject(page);
+  const lead = await nativeImportedLead(page);
+  await page.reload();
+  await expect(project.title).toHaveValue(project.name);
+  const changed = await page.request.patch(project.path, {
+    headers: { 'x-tickets-csrf': '1' },
+    data: { version: project.version, lead_id: lead.id },
+  });
+  expect(changed.status()).toBe(200);
+  expect(await changed.json()).toMatchObject({ lead_id: null, lead_source_id: lead.id });
+  const rejected = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname === project.path,
+  );
+  await page.getByRole('combobox', { name: 'Project health', exact: true }).click();
+  await page.getByRole('option', { name: 'off track', exact: true }).click();
+  const rejection = await rejected;
+  expect(rejection.status()).toBe(409);
+  expect((await rejection.json()).error.details.current).toMatchObject({
+    lead_id: null,
+    lead_source_id: lead.id,
+  });
+  await difference(page, 'Lead', 'Unassigned', lead.name);
+  const conflict = page.getByRole('region', { name: 'Resolve conflict', exact: true });
+  await expect(
+    conflict.getByRole('group', { name: 'Lead difference', exact: true }),
+  ).not.toContainText(lead.id);
+  await comparisonEvidence(page, info, 'imported-lead-conflict');
+  page.once('dialog', (dialog) => dialog.accept());
+  await conflict.getByRole('button', { name: 'Use server version', exact: true }).click();
+  await expect(conflict).toHaveCount(0);
+  const leadControl = page.getByRole('combobox', { name: 'Project lead', exact: true });
+  await expect(leadControl).toContainText(lead.name);
+  const renamed = project.name + ' retained lead';
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname === project.path,
+  );
+  await project.title.fill(renamed);
+  await project.title.press('Enter');
+  const acknowledgement = await saved;
+  expect(acknowledgement.status()).toBe(200);
+  expect(acknowledgement.request().postDataJSON().lead_id).toBe(lead.id);
+  expect(await acknowledgement.json()).toMatchObject({
+    name: renamed,
+    lead_id: null,
+    lead_source_id: lead.id,
+  });
+  await expect(leadControl).toContainText(lead.name);
+  await page.reload();
+  await expect(project.title).toHaveValue(renamed);
+  await expect(leadControl).toContainText(lead.name);
+});
+
+async function refreshPlanningQuery(page: Page) {
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+}
+async function reopenPlanningProject(page: Page, id: string) {
+  // Remount the editor without adding a blur commit to a deliberately held write.
+  await page
+    .getByRole('button', { name: 'Back to projects', exact: true })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page).toHaveURL(/\/projects$/);
+  await page.locator('a[href="/projects/' + id + '"]').click();
+}
+async function refusePlanningStorageWrites(page: Page) {
+  await page.evaluate(() => {
+    const setSession = Storage.prototype.setItem.bind(sessionStorage);
+    const setLocal = Storage.prototype.setItem.bind(localStorage);
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage && key.startsWith('plan-draft:'))
+        throw new DOMException('Synthetic blocked planning writes', 'QuotaExceededError');
+      return (this === localStorage ? setLocal : setSession)(key, value);
+    };
+  });
+}
+
+test.describe('planning conflict ownership through pending responses', () => {
+  test.use({ serviceWorkers: 'block' });
+  test('a superseded comparison stays disabled through a failed check until a fresh read is accepted', async ({
+    page,
+  }, info) => {
+    await page.clock.install();
+    const project = await nativeProject(page);
+    const local = project.name + ' local';
+    const remoteV2 = project.name + ' server v2';
+    const remoteV3 = project.name + ' server v3';
+    const changed = await page.request.patch(project.path, {
+      headers: { 'x-tickets-csrf': '1' },
+      data: { name: remoteV2, version: project.version },
+    });
+    expect(changed.status()).toBe(200);
+    let writes = 0;
+    await page.route('**' + project.path, (route) => {
+      if (route.request().method() === 'PATCH') writes++;
+      return route.continue();
+    });
+    await project.title.fill(local);
+    await project.title.press('Enter');
+    await difference(page, 'Name', local, remoteV2);
+    const physical = await planCopy(page, project.id);
+    expect(physical).not.toBeNull();
+    const conflict = page.getByRole('region', { name: 'Resolve conflict', exact: true });
+    const useServer = conflict.getByRole('button', { name: 'Use server version', exact: true });
+    const keepLocal = conflict.getByRole('button', {
+      name: 'Keep my draft and retry',
+      exact: true,
+    });
+    await expect(useServer).toBeEnabled();
+    await expect(keepLocal).toBeEnabled();
+    let reads = 0,
+      verificationHeld = false,
+      allowFresh = false;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/v1/projects', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      reads++;
+      if (reads === 1) return route.continue();
+      verificationHeld = true;
+      await held;
+      if (!allowFresh)
+        return route.fulfill({
+          ...uncertainSave,
+          headers: { 'x-glide-test-verification': 'failed' },
+        });
+      const response = await route.fetch();
+      return route.fulfill({
+        response,
+        headers: { ...response.headers(), 'x-glide-test-verification': 'fresh' },
+      });
+    });
+    try {
+      const advanced = await page.request.patch(project.path, {
+        headers: { 'x-tickets-csrf': '1' },
+        data: { name: remoteV3, version: project.version + 1 },
+      });
+      expect(advanced.status()).toBe(200);
+      await refreshPlanningQuery(page);
+      await expect(page.locator('.issue-detail-toolbar .breadcrumb')).toContainText(remoteV3);
+      await expect.poll(() => verificationHeld).toBe(true);
+      await expect(useServer).toBeDisabled();
+      await expect(keepLocal).toBeDisabled();
+      await expect(conflict).toContainText('Checking the latest server version before you choose.');
+      await comparisonEvidence(page, info, 'stale-comparison-checking');
+      const failed = page.waitForResponse(
+        (response) => response.headers()['x-glide-test-verification'] === 'failed',
+      );
+      release();
+      expect((await failed).status()).toBe(503);
+      await expect(conflict).toContainText(
+        'This comparison is out of date. Check saved changes before choosing.',
+      );
+      await expect(useServer).toBeDisabled();
+      await expect(keepLocal).toBeDisabled();
+      expect(await planCopy(page, project.id)).toEqual(physical);
+      allowFresh = true;
+      const fresh = page.waitForResponse(
+        (response) => response.headers()['x-glide-test-verification'] === 'fresh',
+      );
+      await page.getByRole('button', { name: 'Check saved changes', exact: true }).click();
+      expect((await fresh).status()).toBe(200);
+      await difference(page, 'Name', local, remoteV3);
+      await expect(useServer).toBeEnabled();
+      await expect(keepLocal).toBeEnabled();
+      expect(await planCopy(page, project.id)).toEqual(physical);
+      expect(writes).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
+  test('Escape retires a clean title copy and follows a remote update without a write or conflict', async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const project = await nativeProject(page);
+    let writes = 0;
+    await page.route('**' + project.path, (route) => {
+      if (route.request().method() === 'PATCH') writes++;
+      return route.continue();
+    });
+    await project.title.fill(project.name + ' cancelled');
+    await project.title.press('Escape');
+    await expect(project.title).toHaveValue(project.name);
+    await expect.poll(() => planCopy(page, project.id)).toBeNull();
+    const remoteName = project.name + ' remote update';
+    const changed = await page.request.patch(project.path, {
+      headers: { 'x-tickets-csrf': '1' },
+      data: { name: remoteName, version: project.version },
+    });
+    expect(changed.status()).toBe(200);
+    const refreshed = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === '/api/v1/projects',
+    );
+    await refreshPlanningQuery(page);
+    await (await refreshed).finished();
+    await expect(project.title).toHaveValue(remoteName);
+    await expect(page.getByRole('region', { name: 'Resolve conflict', exact: true })).toHaveCount(
+      0,
+    );
+    await page.getByRole('button', { name: 'Back to projects', exact: true }).click();
+    await page.locator('a[href="/projects/' + project.id + '"]').click();
+    await expect(project.title).toHaveValue(remoteName);
+    await expect(page.getByRole('region', { name: 'Resolve conflict', exact: true })).toHaveCount(
+      0,
+    );
+    expect(await planCopy(page, project.id)).toBeNull();
+    expect(writes).toBe(0);
+  });
+
+  test('an explicit revert retry before A settles survives remount and native 409 without discarding unseen B', async ({
+    page,
+  }) => {
+    const project = await nativeProject(page);
+    const sentName = project.name + ' original A';
+    const writes: { name: string; version: number }[] = [];
+    let releaseA: () => void = () => {},
+      releaseRetry: () => void = () => {};
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    const retryHeld = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
+    });
+    await page.route('**' + project.path, async (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) await firstHeld;
+      else if (writes.length === 2) await retryHeld;
+      return route.continue();
+    });
+    try {
+      await project.title.fill(sentName);
+      await project.title.press('Enter');
+      await expect.poll(() => writes.length).toBe(1);
+      const physicalA = await planCopy(page, project.id);
+      if (!physicalA) throw new Error('The original native PATCH has no retained recovery copy');
+      await refusePlanningStorageWrites(page);
+      await project.title.fill(project.name);
+      await reopenPlanningProject(page, project.id);
+      await expect(project.title).toHaveValue(project.name);
+      const conflict = page.getByRole('region', { name: 'Resolve conflict', exact: true });
+      await expect(conflict).toContainText('Your draft matches these server fields.');
+      expect(await planCopy(page, project.id)).toEqual(physicalA);
+      const separateB: [string, string] = [
+        physicalA[0],
+        JSON.stringify({ ...JSON.parse(physicalA[1]), name: project.name + ' independent B' }),
+      ];
+      // Model another writer's physical copy after X already recorded A as its predecessor.
+      // Direct Storage assignment leaves the application's injected setItem failure in place.
+      await page.evaluate(([key, value]) => {
+        sessionStorage[key] = value;
+      }, separateB);
+      page.once('dialog', (dialog) => dialog.accept());
+      await conflict.getByRole('button', { name: 'Keep my draft and retry', exact: true }).click();
+      await expect.poll(() => writes.length).toBe(2);
+      expect(writes[1]).toMatchObject({ name: project.name, version: project.version });
+      await reopenPlanningProject(page, project.id);
+      await expect(project.title).toHaveValue(project.name);
+      expect(await planCopy(page, project.id)).toEqual(separateB);
+      const original = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' &&
+          new URL(response.url()).pathname === project.path &&
+          response.request().postDataJSON().name === sentName,
+      );
+      releaseA();
+      expect((await original).status()).toBe(200);
+      const retry = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' &&
+          new URL(response.url()).pathname === project.path &&
+          response.request().postDataJSON().name === project.name,
+      );
+      releaseRetry();
+      expect((await retry).status()).toBe(409);
+      await expect(project.title).toHaveValue(project.name);
+      const checked = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'GET' &&
+          new URL(response.url()).pathname === '/api/v1/projects',
+      );
+      await project.title.focus();
+      await project.title.press('Tab');
+      await (await checked).finished();
+      await difference(page, 'Name', project.name, sentName);
+      expect(writes).toHaveLength(2);
+      expect(await planCopy(page, project.id)).toEqual(separateB);
+      page.once('dialog', (dialog) => dialog.accept());
+      await conflict.getByRole('button', { name: 'Use server version', exact: true }).click();
+      await expect(
+        page.getByText(
+          'A separate browser draft is still saved. The server version was not applied, and neither draft was removed.',
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(project.title).toHaveValue(project.name);
+      await expect(conflict).toBeVisible();
+      expect(await planCopy(page, project.id)).toEqual(separateB);
+      await reopenPlanningProject(page, project.id);
+      await expect(project.title).toHaveValue(project.name);
+      expect(await planCopy(page, project.id)).toEqual(separateB);
+      expect(writes).toHaveLength(2);
+      const saved: { id: string; name: string; version: number }[] = await (
+        await page.request.get('/api/v1/projects')
+      ).json();
+      expect(saved.find((row) => row.id === project.id)).toMatchObject({
+        name: sentName,
+        version: project.version + 1,
+      });
+    } finally {
+      releaseA();
+      releaseRetry();
     }
   });
 });

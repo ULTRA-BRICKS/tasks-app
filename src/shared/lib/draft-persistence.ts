@@ -28,7 +28,9 @@ type PageOnlyDraft = { value: string; predecessor?: string | null };
 const pageOnlyDrafts = new Map<string, PageOnlyDraft>();
 function pageOnlyRecord(key: string, value: string): PageOnlyDraft {
   const previous = pageOnlyDrafts.get(key);
-  if (previous?.value === value) return previous;
+  // A successor edit or version-only retry cannot acquire an unrelated physical
+  // copy as its cleanup target. Only a successful session write resets lineage.
+  if (previous) return previous.value === value ? previous : { ...previous, value };
   try {
     return { value, predecessor: sessionStorage.getItem(key) };
   } catch {
@@ -39,6 +41,7 @@ type PageCopyCleanup = 'cleared' | 'different-copy' | 'storage-unavailable';
 function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
   const copy = pageOnlyDrafts.get(key),
     shadow = copy?.value === value;
+  if (copy && !shadow) return 'different-copy';
   try {
     const stored = sessionStorage.getItem(key);
     if (
@@ -55,7 +58,7 @@ function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
     syncUnloadWarning();
     notify();
   }
-  return copy && !shadow ? 'different-copy' : 'cleared';
+  return 'cleared';
 }
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {

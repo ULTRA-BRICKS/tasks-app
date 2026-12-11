@@ -703,6 +703,13 @@ function checkPlanningPageProtection() {
   expect(first.removeConfirmedPageCopy(key, value)).toBe('different-copy');
   expect(sessionStorage.getItem(key)).toBe('Newer stored B');
   expect(first.getPageOnlyDraft(key)).toBe(value);
+  const rebased = JSON.stringify({ name: 'Exact page-only plan', version: 2 });
+  first.setPageOnlyDraft(key, rebased);
+  expect(first.getPageOnlyPredecessor(key, rebased)).toBe('Known predecessor C');
+  expect(first.removeConfirmedPageCopy(key, rebased)).toBe('different-copy');
+  expect(sessionStorage.getItem(key)).toBe('Newer stored B');
+  first.setPageOnlyDraft(key, value);
+  expect(first.getPageOnlyPredecessor(key, value)).toBe('Known predecessor C');
   const store = sessionStorage as MemoryStorage;
   store.setItem(key, 'Known predecessor C');
   store.failedRemovals.add(key);
@@ -730,6 +737,11 @@ function checkPlanningPageProtection() {
   expect(first.removeConfirmedPageCopy(key, value)).toBe('different-copy');
   expect(store.getItem(key)).toBe('Newer stored B');
   store.setItem(key, value);
+  first.setPageOnlyDraft(key, 'Different active page copy B');
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('different-copy');
+  expect(store.getItem(key)).toBe(value);
+  expect(first.getPageOnlyDraft(key)).toBe('Different active page copy B');
+  first.setPageOnlyDraft(key, null);
   expect(first.removeConfirmedPageCopy(key, value)).toBe('cleared');
   expect(store.getItem(key)).toBeNull();
 }
