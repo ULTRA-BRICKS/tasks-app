@@ -577,7 +577,7 @@ test('core shared sign-in stays available while Conloca is not configured', asyn
   page,
 }, info) => {
   test.skip(phase === 'before', 'Shared core capability gate is new');
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 320, height: 844 });
   await anonymous(page);
   await page.route('**/api/auth/options', (route) =>
     route.fulfill({
@@ -594,6 +594,11 @@ test('core shared sign-in stays available while Conloca is not configured', asyn
   await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
   await expect(page.getByRole('link', { name: 'Continue with Conloca', exact: true })).toHaveCount(
     0,
+  );
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Continue with Slack', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
   );
   await evidence(page, info, 'core-provider-disabled');
 });
@@ -1583,7 +1588,13 @@ test('recognized native creation validation permits editing the rejected draft',
     route.request().method() === 'POST'
       ? route.fulfill({
           status: 422,
-          json: { error: { code: 'VALIDATION_ERROR', message: 'Native validation fixture' } },
+          json: {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Native validation fixture',
+              request_id: crypto.randomUUID(),
+            },
+          },
         })
       : route.continue(),
   );
@@ -1599,8 +1610,13 @@ const creationSurfaces = [
   { path: 'documents', api: 'documents', noun: 'document' },
   { path: 'initiatives', api: 'initiatives', noun: 'initiative' },
 ] as const;
-for (const surface of creationSurfaces) {
-  test(`unconfirmed successful ${surface.noun} creation retains the exact request across reload`, async ({
+const creationOutcomes = [
+  ...creationSurfaces.map((surface) => ({ ...surface, failure: 'invalid-success' })),
+  { ...creationSurfaces[0], failure: 'incomplete-422' },
+  { ...creationSurfaces[0], failure: 'incomplete-413' },
+];
+for (const surface of creationOutcomes) {
+  test(`${surface.failure} ${surface.noun} creation retains the exact request across reload`, async ({
     page,
   }) => {
     test.skip(phase === 'before', 'Create success validation is new');
@@ -1611,6 +1627,7 @@ for (const surface of creationSurfaces) {
         teams: { id: string }[];
       };
       const project = await page.request.post('/api/v1/projects', {
+        headers: { 'x-tickets-csrf': '1' },
         data: { name: linkedProjectName, team_ids: [catalog.teams[0].id] },
       });
       expect(project.status()).toBe(201);
@@ -1635,12 +1652,23 @@ for (const surface of creationSurfaces) {
       const response = await route.fetch();
       expect(response.status()).toBe(201);
       ids.push(((await response.json()) as { id: string }).id);
-      if (keys.length === 1) return route.fulfill({ status: 201, json: {} });
+      if (keys.length === 1) {
+        if (surface.failure === 'incomplete-422')
+          return route.fulfill({ status: 422, json: { error: { code: 'INVALID_REFERENCE' } } });
+        if (surface.failure === 'incomplete-413')
+          return route.fulfill({ status: 413, json: { error: { code: 'BODY_TOO_LARGE' } } });
+        return route.fulfill({ status: 201, json: {} });
+      }
       return route.fulfill({ response });
     });
     await page.getByRole('button', { name: 'Create ' + surface.noun, exact: true }).click();
     await expect(
-      page.getByText('Creation could not be confirmed.', { exact: false }),
+      page.getByText(
+        surface.failure === 'invalid-success'
+          ? 'Creation could not be confirmed.'
+          : 'Request failed',
+        { exact: false },
+      ),
     ).toBeVisible();
     await expect(title).toHaveAttribute('readonly', '');
     if (surface.path === 'initiatives')
@@ -1648,17 +1676,69 @@ for (const surface of creationSurfaces) {
     page.on('dialog', (dialog) => void dialog.accept());
     await page.reload();
     await expect(title).toHaveValue('Unconfirmed native ' + surface.noun);
+    await expect(page.getByText('may already have succeeded', { exact: false })).toBeVisible();
     const retryName =
       surface.path === 'tasks' || surface.path === 'projects'
         ? 'Retry creation'
         : 'Retry creating ' + surface.noun;
     await page.getByRole('button', { name: retryName, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp('/' + surface.path + '/[a-f0-9-]{36}$'));
+    await expect(page).toHaveURL(new URL('/' + surface.path + '/' + ids[0], page.url()).href);
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
     expect(bodies[1]).toBe(bodies[0]);
     expect(ids[1]).toBe(ids[0]);
   });
+}
+
+async function holdPlanningHandoff(page: Page) {
+  const originalUrl = page.url(),
+    marker = crypto.randomUUID();
+  let ready = false,
+    continuations = 0,
+    dialogs = 0;
+  await page.evaluate((value) => {
+    (window as unknown as { planningGuardDocument: string }).planningGuardDocument = value;
+  }, marker);
+  page.on('dialog', (dialog) => {
+    dialogs++;
+    void dialog.dismiss();
+  });
+  const continuation = await localContinuation(originalUrl, () => {
+    continuations++;
+  });
+  await page.route('**/api/v1/me', (route) =>
+    ready
+      ? route.continue()
+      : route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'GLIDE_HANDOFF_REQUIRED',
+              message: 'Finish shared sign-in without losing this plan',
+              details: { continuation_url: continuation },
+            },
+          },
+        }),
+  );
+  await revalidateOnVisibility(page, '/api/v1/me');
+  await expect(
+    page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
+  ).toBeVisible();
+  expect(page.url()).toBe(originalUrl);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { planningGuardDocument: string }).planningGuardDocument,
+    ),
+  ).toBe(marker);
+  expect(continuations).toBe(0);
+  expect(dialogs).toBe(0);
+  return async () => {
+    ready = true; // Synthetic readiness after the same account finishes sign-in in another tab.
+    await page.getByRole('button', { name: 'Check this tab’s session', exact: true }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
+    ).toHaveCount(0);
+  };
 }
 
 for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) {
@@ -1672,7 +1752,6 @@ for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) 
       surface.path === 'projects'
         ? page.getByPlaceholder('Project name', { exact: true })
         : page.getByRole('textbox', { name: 'Title', exact: true });
-    await title.fill('Stored request for ' + surface.noun);
     await page.evaluate(() => {
       const state = window as unknown as {
         blockCreateStorage: boolean;
@@ -1704,6 +1783,7 @@ for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) 
         return (this === localStorage ? setLocal : setSession)(key, value);
       };
     });
+    await title.fill('Stored request for ' + surface.noun);
     const keys: string[] = [],
       bodies: unknown[] = [];
     await page.route('**/api/v1/' + surface.api, (route) => {
@@ -1724,9 +1804,12 @@ for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) 
           .blockedCreateAttempt,
     );
     expect(attempt.key).toMatch(/^[a-f0-9-]{36}$/);
+    const resume = surface.path === 'projects' ? await holdPlanningHandoff(page) : undefined;
     await page.evaluate(() => {
       (window as unknown as { blockCreateStorage: boolean }).blockCreateStorage = false;
     });
+    await resume?.();
+    await expect(title).toHaveValue('Stored request for ' + surface.noun);
     const retryName =
       surface.path === 'projects' ? 'Retry creation' : 'Retry creating ' + surface.noun;
     await page.getByRole('button', { name: retryName, exact: true }).click();
@@ -1876,6 +1959,13 @@ test('an unrelated subscription request cannot lock or mislabel the link dialog'
   const dialog = page.getByRole('dialog', { name: 'Link a task', exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('Wait for the result', { exact: false })).toHaveCount(0);
+  await expect(
+    dialog.getByText('Another task action is finishing.', { exact: false }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole('textbox', { name: 'Target task key', exact: true }),
+  ).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Link task', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   const finished = page.waitForResponse(

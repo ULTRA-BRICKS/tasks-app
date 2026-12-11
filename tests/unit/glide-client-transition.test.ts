@@ -429,22 +429,47 @@ test('a memory-only document can recheck its original account without adopting a
   expect(headers).toEqual(['', '', 'first:workspace']);
 });
 
-test('only recognized native creation validation releases a frozen attempt', () => {
+test('only recognized complete native creation validation releases a frozen attempt', () => {
   for (const status of [400, 422])
     for (const code of ['INVALID_RESPONSE', 'HTTP_ERROR', 'FORBIDDEN'])
-      expect(isCreateValidationError(new ApiError(status, code, 'Unconfirmed result'))).toBe(false);
-  expect(isCreateValidationError(new ApiError(400, 'INVALID_JSON', 'Malformed JSON body'))).toBe(
-    true,
-  );
+      expect(
+        isCreateValidationError(new ApiError(status, code, 'Unconfirmed result', undefined, true)),
+      ).toBe(false);
+  for (const [status, code] of [
+    [400, 'INVALID_JSON'],
+    [422, 'VALIDATION_ERROR'],
+    [422, 'INVALID_TEAM'],
+    [422, 'INVALID_REFERENCE'],
+    [413, 'BODY_TOO_LARGE'],
+  ] as const) {
+    expect(
+      isCreateValidationError(new ApiError(status, code, 'Native rejection', undefined, true)),
+    ).toBe(true);
+    expect(isCreateValidationError(new ApiError(status, code, 'Unconfirmed response'))).toBe(false);
+  }
   expect(
-    isCreateValidationError(new ApiError(422, 'VALIDATION_ERROR', 'Native schema rejection')),
-  ).toBe(true);
-  expect(
-    isCreateValidationError(new ApiError(422, 'INVALID_TEAM', 'Native reference rejection')),
-  ).toBe(true);
-  expect(isCreateValidationError(new ApiError(403, 'VALIDATION_ERROR', 'Wrong status'))).toBe(
-    false,
-  );
+    isCreateValidationError(new ApiError(403, 'VALIDATION_ERROR', 'Wrong status', undefined, true)),
+  ).toBe(false);
+});
+
+test('an incomplete or malformed native rejection envelope cannot release the request', async () => {
+  for (const [status, code] of [
+    [422, 'INVALID_REFERENCE'],
+    [413, 'BODY_TOO_LARGE'],
+  ] as const) {
+    const complete = { code, message: 'Native validation result', request_id: crypto.randomUUID() };
+    for (const error of [
+      { code },
+      { code, message: complete.message },
+      { ...complete, message: '' },
+      { ...complete, request_id: 'not-a-request-id' },
+      complete,
+    ]) {
+      const client = createApiClient(async () => Response.json({ error }, { status }));
+      const failure = await rejection(client.api('/auth/login', { method: 'POST', json: {} }));
+      expect(isCreateValidationError(failure)).toBe(error === complete);
+    }
+  }
 });
 
 test('native create success must identify a usable object before its retry key is acknowledged', () => {
@@ -453,21 +478,18 @@ test('native create success must identify a usable object before its retry key i
     {},
     [],
     { id: 'not-an-object-id', version: 1, title: 'Task' },
-    { id: '12345678-1234-1234-1234-123456789012', version: 1 },
+    { id: '12345678-1234-1234-9234-123456789012', version: 1 },
+    { id: '12345678-1234-9234-9234-123456789012', version: 1, title: 'Invalid version' },
+    { id: '12345678-1234-1234-1234-123456789012', version: 1, title: 'Invalid variant' },
   ]) {
     expect(() => assertCreateResult(result, 'title')).toThrow('Creation could not be confirmed');
   }
   expect(() =>
     assertCreateResult(
-      { id: '12345678-1234-1234-1234-123456789012', version: 1, title: 'Created task' },
+      { id: '12345678-1234-1234-9234-123456789012', version: 1, title: 'Created task' },
       'title',
     ),
   ).not.toThrow();
-  expect(isCreateValidationError(new ApiError(422, 'INVALID_REFERENCE', 'Unknown label'))).toBe(
-    true,
-  );
-  expect(isCreateValidationError(new ApiError(413, 'BODY_TOO_LARGE', 'Too large'))).toBe(true);
-  expect(isCreateValidationError(new ApiError(413, 'HTTP_ERROR', 'Proxy error'))).toBe(false);
 });
 
 test('the native body reader emits the exact oversized-create envelope', async () => {

@@ -3,7 +3,7 @@ import { copyActions } from '@/shared/lib/copy-formats';
 import { Link, useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Flag } from 'lucide-react';
-import { api, errorMessage } from '@/shared/api/client';
+import { api, errorMessage, createRetryMessage, createStorageMessage } from '@/shared/api/client';
 import {
   ActionMenu,
   ContextRow,
@@ -126,6 +126,26 @@ export function KnowledgePage({ kind }: { kind: Kind }) {
     />
   );
 }
+function KnowledgeCreationHint({
+  existing,
+  attempt,
+  busy,
+  error,
+}: {
+  existing: boolean;
+  attempt: boolean;
+  busy: boolean;
+  error: string | null;
+}) {
+  if (existing || !attempt || busy) return null;
+  return (
+    <p className="document-create-hint">
+      {error === createStorageMessage
+        ? 'Nothing was sent. Retry creation after browser storage is available.'
+        : createRetryMessage}
+    </p>
+  );
+}
 function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
   const { data: me } = useMe(),
     { data: catalog } = useCatalog(),
@@ -191,6 +211,12 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
       <div className="issue-detail-scroll">
         <div className="knowledge-document">
           {model.error && <ErrorState message={model.error} />}
+          <KnowledgeCreationHint
+            existing={Boolean(row)}
+            attempt={Boolean(model.draft.attempt)}
+            busy={model.busy}
+            error={model.error}
+          />
           {model.storageError && (
             <ErrorState message="Local storage could not retain a copy. Keep this tab open and copy your text before leaving." />
           )}

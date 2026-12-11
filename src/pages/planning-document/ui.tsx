@@ -1,5 +1,6 @@
 import { personOptions, canonicalPersonValue } from '@/shared/lib/people';
 import { mergeVersioned } from '@/shared/lib/versioned';
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -29,6 +30,7 @@ import {
   isCreateValidationError,
   assertCreateResult,
   createStorageMessage,
+  createRetryMessage,
 } from '@/shared/api/client';
 interface Plan {
   id: string;
@@ -75,6 +77,25 @@ function exactPlanDraftStored(key: string, draft: Draft) {
   } catch {
     return false;
   }
+}
+function storedPlanDraft(key: string) {
+  return draftPersistence.getPageOnlyDraft(key) ?? sessionStorage.getItem(key) ?? 'null';
+}
+function PlanCreationHint({
+  draft,
+  error,
+  noun,
+}: {
+  draft: Draft;
+  error: string | null;
+  noun: string;
+}) {
+  const message = draft.attempt
+    ? error === createStorageMessage
+      ? 'Nothing was sent. Retry creation after browser storage is available.'
+      : createRetryMessage
+    : `Private draft. Nothing is published until you create this ${noun}.`;
+  return <p className="document-create-hint">{message}</p>;
 }
 function sameDraft(a: Draft, b: Draft) {
   return (
@@ -196,7 +217,7 @@ function PlanEditor({
     : { to: '/' + kind, state: undefined, label: kind };
   const [draft, setDraft] = useState<Draft>(() => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as Draft | null;
+      const saved = JSON.parse(storedPlanDraft(storageKey)) as Draft | null;
       if (
         saved &&
         typeof saved.name === 'string' &&
@@ -218,7 +239,9 @@ function PlanEditor({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null),
     [conflict, setConflict] = useState<Plan | null>(null),
-    [storageError, setStorageError] = useState(false);
+    [storageError, setStorageError] = useState(
+      Boolean(draftPersistence.getPageOnlyDraft(storageKey)),
+    );
   const syncClean = useCallback(() => {
     const server = latestServer.current;
     if (
@@ -247,8 +270,13 @@ function PlanEditor({
     setDraft(next);
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(next));
+      draftPersistence.setPageOnlyDraft(storageKey, null);
       setStorageError(false);
     } catch {
+      draftPersistence.setPageOnlyDraft(
+        storageKey,
+        unsaved.current || next.attempt ? JSON.stringify(next) : null,
+      );
       setStorageError(true);
     }
   }
@@ -289,6 +317,7 @@ function PlanEditor({
   }
   function requestSave(input: Record<string, unknown>, key: string | undefined) {
     if (!existing && !exactPlanDraftStored(storageKey, current.current)) {
+      draftPersistence.setPageOnlyDraft(storageKey, JSON.stringify(current.current));
       setStorageError(true);
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
     }
@@ -326,7 +355,10 @@ function PlanEditor({
     setError(null);
     setConflict(null);
     const unchanged = !unsaved.current;
-    if (unchanged) unsaved.current = false;
+    if (unchanged) {
+      unsaved.current = false;
+      draftPersistence.setPageOnlyDraft(storageKey, null);
+    }
     if (unchanged)
       try {
         sessionStorage.removeItem(storageKey);
@@ -415,6 +447,7 @@ function PlanEditor({
       setStorageError(true);
     }
     unsaved.current = false;
+    draftPersistence.setPageOnlyDraft(storageKey, null);
     setConflict(null);
     setError(null);
   }
@@ -426,14 +459,14 @@ function PlanEditor({
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       try {
-        if (sessionStorage.getItem(storageKey)) {
+        if (unsaved.current || current.current.attempt || sessionStorage.getItem(storageKey)) {
           event.preventDefault();
-          event.returnValue = '';
+          event.returnValue = 'Keep this page open to preserve unsaved work.';
         }
       } catch {
         if (current.current.name) {
           event.preventDefault();
-          event.returnValue = '';
+          event.returnValue = 'Keep this page open to preserve unsaved work.';
         }
       }
     };
@@ -554,11 +587,7 @@ function PlanEditor({
           {storageError && (
             <ErrorState message="Browser storage is unavailable. Keep this page open until your edits are saved." />
           )}
-          {!existing && (
-            <p className="document-create-hint">
-              Private draft. Nothing is published until you create this {noun}.
-            </p>
-          )}
+          {!existing && <PlanCreationHint draft={draft} error={error} noun={noun} />}
           {existing && (
             <section className="detail-section">
               <h3>Tasks</h3>

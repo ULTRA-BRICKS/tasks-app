@@ -5,6 +5,7 @@ type Persistence = typeof import('../../src/shared/lib/draft-persistence').draft
 class MemoryStorage implements Storage {
   private values = new Map<string, string>();
   failWrites = false;
+  failedRemovals = new Set<string>();
   failReads = false;
   writesRemaining: number | null = null;
   get length() {
@@ -27,7 +28,8 @@ class MemoryStorage implements Storage {
     this.values.set(key, value);
   }
   removeItem(key: string) {
-    if (this.failWrites) throw new Error('Synthetic storage failure');
+    if (this.failWrites || this.failedRemovals.has(key))
+      throw new Error('Synthetic storage failure');
     this.values.delete(key);
   }
 }
@@ -479,6 +481,121 @@ function checkSessionReceiptCase(
   expect(reopened.getItem(key)).toBeNull();
   expect(reopened.list(owner)).toEqual([]);
 }
+function receiptFixture(key: string) {
+  const ancestor: RecoveryDraft = {
+    key,
+    value: 'Already superseded text',
+    updatedAt: 1,
+    writer: 'ancestor',
+    path: '/tasks/synthetic',
+    clock: { ancestor: 1 },
+    valueVersion: 'ancestor-value',
+  };
+  const receipt: RecoveryDraft = {
+    key,
+    value: null,
+    updatedAt: 3,
+    writer: 'receipt',
+    path: ancestor.path,
+    clock: { ancestor: 1, submitted: 1, receipt: 1 },
+    acknowledgedVersion: 'submitted-value',
+    acknowledgedClock: { ancestor: 1, submitted: 1 },
+  };
+  return {
+    ancestor,
+    receipt,
+    slot: (writer: string) => 'tickets-recovery-v1:' + encodeURIComponent(key) + ':' + writer,
+  };
+}
+function checkSelectiveReceiptCleanup(session: MemoryStorage, durable: MemoryStorage) {
+  for (const mode of ['session-receipt', 'durable-receipt', 'session-body']) {
+    const owner = { workspace_id: 'selective-cleanup', id: mode },
+      key = `input-draft:${owner.workspace_id}:${owner.id}:comment`;
+    const { ancestor, receipt, slot } = receiptFixture(key);
+    if (mode === 'session-body') {
+      session.setItem(key, JSON.stringify(ancestor));
+      session.failedRemovals.add(key);
+    } else {
+      putRecovery(durable, ancestor);
+      durable.failedRemovals.add(slot(ancestor.writer));
+      session.setItem(key, JSON.stringify(receipt));
+    }
+    if (mode === 'session-receipt') durable.writesRemaining = 0;
+    else putRecovery(durable, receipt);
+    const first = freshPersistence();
+    expect(first.getItem(key)).toBeNull();
+    expect(() => first.removeLocalCopies(owner, true)).toThrow('could not be removed');
+    const retained =
+      mode === 'session-receipt' ? session.getItem(key) : durable.getItem(slot(receipt.writer));
+    expect((JSON.parse(retained!) as RecoveryDraft).acknowledgedVersion).toBe('submitted-value');
+    session.failedRemovals.clear();
+    durable.failedRemovals.clear();
+    durable.writesRemaining = null;
+    const reopened = freshPersistence();
+    expect(reopened.getItem(key)).toBeNull();
+    expect(reopened.list(owner)).toEqual([]);
+    reopened.removeLocalCopies(owner);
+    expect(session.getItem(key)).toBeNull();
+    expect(durable.getItem(slot(ancestor.writer))).toBeNull();
+    expect(durable.getItem(slot(receipt.writer))).toBeNull();
+    expect(freshPersistence().getItem(key)).toBeNull();
+  }
+}
+function checkReceiptPromotionAcrossTabs(session: MemoryStorage, durable: MemoryStorage) {
+  for (const useEvent of [true, false]) {
+    const owner = { workspace_id: 'receipt-promotion', id: String(useEvent) },
+      key = `input-draft:${owner.workspace_id}:${owner.id}:comment`;
+    const { ancestor, receipt, slot } = receiptFixture(key);
+    putRecovery(durable, ancestor);
+    session.setItem(key, JSON.stringify(receipt));
+    durable.writesRemaining = 0;
+    const first = freshPersistence(),
+      firstWindow = window;
+    expect(first.getItem(key)).toBeNull();
+    expect(first.hasPendingRecoveryHistory(owner)).toBe(true);
+    expect(first.hasMemoryOnly()).toBe(true);
+    durable.writesRemaining = null;
+    const second = freshPersistence();
+    second.retryRecoveryHistory(owner);
+    const promoted = durable.getItem(slot(receipt.writer));
+    expect(promoted).not.toBeNull();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: firstWindow });
+    if (useEvent) {
+      const event = new Event('storage');
+      Object.defineProperties(event, {
+        storageArea: { value: durable },
+        key: { value: slot(receipt.writer) },
+        newValue: { value: promoted },
+      });
+      firstWindow.dispatchEvent(event);
+    } else first.retryRecoveryHistory(owner);
+    expect(first.hasPendingRecoveryHistory(owner)).toBe(false);
+    expect(first.hasMemoryOnly()).toBe(false);
+    const leaving = new Event('beforeunload', { cancelable: true });
+    firstWindow.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+    second.removeLocalCopies(owner);
+  }
+}
+function checkPlanningPageProtection() {
+  const first = freshPersistence(),
+    owner = { workspace_id: 'planning-page', id: 'owner' },
+    key = 'plan-draft:planning-page:owner:projects:new';
+  const value = JSON.stringify({
+    name: 'Exact page-only plan',
+    attempt: { key: 'same-request', input: { name: 'Exact page-only plan' } },
+  });
+  first.setPageOnlyDraft(key, value);
+  expect(first.hasMemoryOnly()).toBe(true);
+  const leaving = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(leaving);
+  expect(leaving.defaultPrevented).toBe(true);
+  first.removeLocalCopies(owner, true);
+  expect(first.getPageOnlyDraft(key)).toBe(value);
+  expect(first.hasMemoryOnly()).toBe(true);
+  first.setPageOnlyDraft(key, null);
+  expect(first.hasMemoryOnly()).toBe(false);
+}
 function checkInventoryKinds(session: MemoryStorage, durable: MemoryStorage) {
   const owner = { workspace_id: 'inventory', id: 'owner' };
   const first = freshPersistence();
@@ -505,6 +622,9 @@ function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStora
     checkSubmittedReceiptClock(session, durable);
     for (const concurrent of [false, true]) checkSessionReceiptCase(session, durable, concurrent);
     checkInventoryKinds(session, durable);
+    checkSelectiveReceiptCleanup(session, durable);
+    checkReceiptPromotionAcrossTabs(session, durable);
+    checkPlanningPageProtection();
   } finally {
     Object.defineProperty(globalThis, 'window', previousWindow);
   }

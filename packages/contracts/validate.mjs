@@ -1,4 +1,5 @@
 import { AppError } from '../server/core/errors.mjs';
+import { isUuid } from './uuid.mjs';
 export function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const d = new Date(value + 'T00:00:00Z');
@@ -58,11 +59,7 @@ export function validate(value, schema, path = '$') {
     if (value.includes('\0')) fail('null bytes are not allowed');
     if (schema.enum && !schema.enum.includes(value)) fail('unknown option');
     if (schema.pattern && !new RegExp(schema.pattern).test(value)) fail('invalid format');
-    if (
-      schema.format === 'uuid' &&
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-    )
-      fail('must be a UUID');
+    if (schema.format === 'uuid' && !isUuid(value)) fail('must be a UUID');
     if (schema.format === 'date' && !validDate(value))
       fail('must be a real YYYY-MM-DD date between 1900 and 2200');
     if (schema.format === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))

@@ -19,6 +19,9 @@ const memory = new Map<string, RecoveryDraft | null>();
 const legacyAnchors = new Map<string, RecoveryDraft>();
 const problems = new Map<string, string>();
 const memoryOnly = new Set<string>();
+// Planning keeps its existing sessionStorage backend; this document-only fallback
+// survives authentication hiding and same-document navigation when that backend fails.
+const pageOnlyDrafts = new Map<string, string>();
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {
   event.preventDefault();
@@ -26,7 +29,7 @@ function warnMemoryOnly(event: BeforeUnloadEvent) {
 }
 function syncUnloadWarning() {
   if (typeof window === 'undefined') return;
-  const needed = memoryOnly.size > 0;
+  const needed = memoryOnly.size > 0 || pageOnlyDrafts.size > 0;
   if (needed === unloadWarningAttached) return;
   if (needed) window.addEventListener('beforeunload', warnMemoryOnly);
   else window.removeEventListener('beforeunload', warnMemoryOnly);
@@ -414,8 +417,8 @@ function retryRecoveryHistory(owner: DraftOwner) {
     },
   );
   for (const key of byKey.keys()) {
-    if (!draftBelongsTo(key, owner) || !pendingHistory(key).length) continue;
-    canReplaceMirror(key);
+    if (!draftBelongsTo(key, owner)) continue;
+    if (pendingHistory(key).length) canReplaceMirror(key);
     refreshRecoveryOutcome(key);
   }
   notify();
@@ -572,23 +575,40 @@ function storedCoverage(item: RecoveryDraft, allowReceipt = true) {
   );
   return { session, durable: durable && (session || migrationAnchorStored(item.key)) };
 }
-function removeStoredCopies(owner: DraftOwner) {
+function removeStoredCopy(
+  store: Storage,
+  name: string,
+  owner: DraftOwner,
+  durable: boolean,
+  receiptsOnly: boolean,
+) {
+  if (durable ? !name.startsWith(prefix) : !draftBelongsTo(name, owner)) return;
+  const item = parsedRecord(store.getItem(name));
+  if (
+    durable &&
+    (!item || name !== physical(item.key, item.writer) || !draftBelongsTo(item.key, owner))
+  )
+    return;
+  if ((item?.value === null) !== receiptsOnly) return;
+  store.removeItem(name);
+  if (store.getItem(name) !== null) throw new Error('Stored draft removal was not confirmed');
+}
+function removeStoredPhase(owner: DraftOwner, receiptsOnly: boolean) {
   const durable = visitStorage(
     () => localStorage,
-    (store, name) => {
-      if (!name.startsWith(prefix)) return;
-      const item = parsedRecord(store.getItem(name));
-      if (item && name === physical(item.key, item.writer) && draftBelongsTo(item.key, owner))
-        store.removeItem(name);
-    },
+    (store, name) => removeStoredCopy(store, name, owner, true, receiptsOnly),
   );
   const session = visitStorage(
     () => sessionStorage,
-    (store, key) => {
-      if (draftBelongsTo(key, owner)) store.removeItem(key);
-    },
+    (store, name) => removeStoredCopy(store, name, owner, false, receiptsOnly),
   );
   return session && durable;
+}
+function removeStoredCopies(owner: DraftOwner) {
+  // A receipt may suppress a body in either store. Keep every physical receipt
+  // until all covered local and current-tab bodies have been confirmed removed.
+  if (!removeStoredPhase(owner, false)) return false;
+  return removeStoredPhase(owner, true);
 }
 function scanStoredDrafts(owner: DraftOwner) {
   const copies = new Map<string, RecoveryDraft[]>(),
@@ -654,8 +674,10 @@ function savedDraftInventory(owner: DraftOwner) {
 }
 function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, cleanupComplete: boolean) {
   const current = memory.get(key);
+  const receipts = cleanupComplete
+    ? []
+    : [...(byKey.get(key)?.values() ?? [])].filter((item) => item.value === null);
   if (preserveMemoryOnly && memoryOnly.has(key) && (current?.value != null || !cleanupComplete)) {
-    const receipts = pendingHistory(key);
     byKey.delete(key);
     if (current) indexRecord(current);
     for (const receipt of receipts) indexRecord(receipt);
@@ -668,9 +690,18 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, cleanupComple
   writerCounters.delete(key);
   problems.delete(key);
   memoryOnly.delete(key);
+  for (const receipt of receipts) indexRecord(receipt);
+  if (receipts.length) refreshRecoveryOutcome(key);
 }
 export const draftPersistence = {
-  hasMemoryOnly: () => memoryOnly.size > 0,
+  hasMemoryOnly: () => memoryOnly.size > 0 || pageOnlyDrafts.size > 0,
+  getPageOnlyDraft: (key: string) => pageOnlyDrafts.get(key),
+  setPageOnlyDraft: (key: string, value: string | null) => {
+    if (value === null) pageOnlyDrafts.delete(key);
+    else pageOnlyDrafts.set(key, value);
+    syncUnloadWarning();
+    notify();
+  },
   hasPendingRecoveryHistory: (owner: DraftOwner) =>
     [...byKey.keys()].some((key) => draftBelongsTo(key, owner) && pendingHistory(key).length > 0),
   retryRecoveryHistory,
@@ -742,6 +773,9 @@ export const draftPersistence = {
     if (!complete) indexed = false; // A later same-document login must reread surviving disk copies.
     for (const key of new Set([...memory.keys(), ...byKey.keys()]))
       if (draftBelongsTo(key, owner)) forgetLocalCopy(key, preserveMemoryOnly, complete);
+    if (!preserveMemoryOnly)
+      for (const key of pageOnlyDrafts.keys())
+        if (draftBelongsTo(key, owner)) pageOnlyDrafts.delete(key);
     syncUnloadWarning();
     notify();
     if (!complete) throw new Error('Some saved browser drafts could not be removed.');
@@ -801,6 +835,7 @@ function refreshStoredCoverage() {
     const { session, durable } = storedCoverage(item);
     storageOutcome(item, true, session, durable);
   }
+  for (const key of byKey.keys()) if (memory.get(key)?.value == null) refreshRecoveryOutcome(key);
 }
 function receiveStorageChange(event: StorageEvent) {
   if (event.key !== null && !event.key.startsWith(prefix)) return;

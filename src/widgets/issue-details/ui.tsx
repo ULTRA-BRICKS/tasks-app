@@ -495,7 +495,8 @@ function TaskRelationDialog({
   onTypeChange: (value: string) => void;
   action: TaskAction;
 }) {
-  const submission = action.pendingRelation.current;
+  const submission =
+    action.isPending && action.variables?.kind === 'relation' ? action.variables : null;
   const relationship = submission
     ? (
         {
@@ -516,6 +517,12 @@ function TaskRelationDialog({
         <output>
           Linking {submission.target}. Relationship: {relationship}. Wait for the result before
           closing this dialog.
+        </output>
+      )}
+      {action.isPending && !submission && (
+        <output>
+          Another task action is finishing. Linking will be available when it completes. You can
+          close this dialog.
         </output>
       )}
       {readOnly && !submission && (

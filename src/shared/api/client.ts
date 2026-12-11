@@ -1,4 +1,5 @@
 import type { Actor } from '@tickets/contracts';
+import { isUuid } from '../../../packages/contracts/uuid.mjs';
 
 export class ApiError extends Error {
   constructor(
@@ -11,6 +12,7 @@ export class ApiError extends Error {
       glide_account?: { id: string; label: string };
       continuation_url?: string;
     },
+    public nativeEnvelope = false,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -38,6 +40,7 @@ const createValidationCodes = new Set([
 export function isCreateValidationError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
+    error.nativeEnvelope &&
     ((error.status === 400 && error.code === 'INVALID_JSON') ||
       (error.status === 413 && error.code === 'BODY_TOO_LARGE') ||
       (error.status === 422 && createValidationCodes.has(error.code)))
@@ -49,8 +52,7 @@ export function assertCreateResult(value: unknown, nameField: 'title' | 'name'):
   const item =
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   if (
-    typeof item.id !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id) ||
+    !isUuid(item.id) ||
     !Number.isSafeInteger(item.version) ||
     Number(item.version) < 1 ||
     typeof item[nameField] !== 'string' ||
@@ -62,6 +64,8 @@ export function assertCreateResult(value: unknown, nameField: 'title' | 'name'):
       'Creation could not be confirmed. Your draft and retry key are kept; retry creation to recover the result safely.',
     );
 }
+export const createRetryMessage =
+  'Creation may already have succeeded. Retry sends the same request; editing is paused to avoid duplicates.';
 export const createStorageMessage =
   'Creation is paused until this exact request can be saved in browser storage. Keep this page open and retry creation when storage is available.';
 
@@ -115,9 +119,22 @@ function identityError(path: string, status: number, code?: string) {
   if (code === 'GLIDE_NOT_A_MEMBER') return path !== '/v1/me';
   return status === 401 && !['/v1/me', '/auth/login'].includes(path);
 }
+function nativeErrorEnvelope(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  const item = error as Record<string, unknown>;
+  return (
+    typeof item.code === 'string' &&
+    item.code.length > 0 &&
+    typeof item.message === 'string' &&
+    item.message.length > 0 &&
+    isUuid(item.request_id)
+  );
+}
 function assertResponse(
   response: Response,
-  data: { error?: { code?: string; message?: string; details?: ApiError['details'] } } | null,
+  data: {
+    error?: { code?: string; message?: string; details?: ApiError['details']; request_id?: string };
+  } | null,
   path: string,
 ) {
   if (response.ok) return;
@@ -128,6 +145,7 @@ function assertResponse(
     data?.error?.code ?? 'HTTP_ERROR',
     data?.error?.message ?? 'Request failed',
     data?.error?.details,
+    nativeErrorEnvelope(data?.error),
   );
 }
 function assertActor(value: unknown): asserts value is Actor {
