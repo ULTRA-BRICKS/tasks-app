@@ -9,7 +9,7 @@ import type {
   SavedView,
 } from '@tickets/contracts';
 import { useEffect } from 'react';
-import { draftPersistence } from '@/shared/lib/draft-persistence';
+import { draftPersistence, type DraftOwner } from '@/shared/lib/draft-persistence';
 import { api, ApiError, setBrowserIdentity, completeBrowserLogout } from '@/shared/api/client';
 export const useMe = () => {
   const client = useQueryClient();
@@ -118,8 +118,15 @@ export function moduleEnabled(catalog: Catalog | undefined, id: string) {
 export { PersonCardById, PersonChip } from './person-chip';
 
 /** Revoke succeeded: remove private UI even if the subsequent document navigation is cancelled. */
-export async function clearBrowserSession(client: QueryClient) {
+export async function clearBrowserSession(client: QueryClient, owner?: DraftOwner) {
   completeBrowserLogout();
+  if (owner) {
+    try {
+      draftPersistence.removeLocalCopies(owner, true);
+    } catch {
+      /* An inaccessible store cannot expose data to the signed-out view. Keep clearing private UI. */
+    }
+  }
   await client.cancelQueries();
   client.removeQueries({
     predicate: (query) => !['me', 'account-options'].includes(String(query.queryKey[0])),

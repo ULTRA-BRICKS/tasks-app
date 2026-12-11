@@ -42,12 +42,15 @@ Slack app (api.slack.com/apps → OAuth & Permissions):
 
 `tests/unit/slack-signin.test.mjs`: option gating, authorize URL and cookie flags, full sign-in and session use, hashed storage, replay, non-member, other workspace, wrong team/audience/expiry/nonce/unverified email, state missing/foreign/tampered/expired, denial, Slack outage, rate limit, password login unaffected, secret not leaked.
 
-## Adding members from Slack (operator tool)
+## Mapping existing members from Slack (current operator tool)
 
-`scripts/slack-members.mjs` (`tasks-slack-members` on bread) lists the Slack workspace with the bot token and adds its humans as Tasks members through the app's own services: `invite` + `acceptInvite` for each missing email (role `member`, a random password nobody knows, so the person signs in with Slack or after a password reset), `setIntegrationConfig` for the `user_map` (Slack ID to member, existing mappings are kept) and `syncSlackProfiles` for Slack names and photos. Existing members are never modified, so the owner keeps the `owner` role.
+`scripts/slack-members.mjs` (`tasks-slack-members` on Bread) defaults to **mapping-only**, including when invoked with a DB-only environment that omits the server's shared-auth settings. It maps existing Tasks memberships to Slack IDs and synchronizes Slack names and photos. `--apply` enables writes but does not authorize account creation. Existing membership roles stay unchanged.
 
-- Dry run by default: prints counts (humans, bots, deactivated, no email, other team), guests skipped and the emails it would create. `--apply` writes. `--role admin|viewer` and `--include-guests` are opt-in.
-- It needs `SLACK_BOT_TOKEN` with `users:read` **and** `users:read.email` (the app itself never reads Slack emails), `SLACK_TEAM_ID`, `INTEGRATIONS_WORKSPACE_ID`, `DATABASE_URL`.
-- Output carries emails and counts, never tokens.
-- The Slack mapping keeps at most 100 entries (the Settings schema limit); further members are still created and counted in `unmapped`. A failed profile sync is reported as `sync.error` (exit code 1) and never discards the report of the accounts already created.
+Shared Glide deployments add accounts through [the explicit Glide member procedure](GLIDE-SIGNIN.md#adding-a-glide-member), which uses immutable account IDs. Slack sign-in remains retired.
+
+- Dry run is the default; `--apply` writes mappings and profile synchronization. `--role admin|viewer` and `--include-guests` remain explicit options.
+- Only an operator who has verified a standalone local-password deployment may add `--standalone-accounts` to provision missing accounts using the existing invitation services. That flag is rejected when shared Glide settings are present. New standalone accounts need the normal password-reset flow; Slack cannot sign them in.
+- Required environment: `SLACK_BOT_TOKEN` with `users:read` and `users:read.email`, `SLACK_TEAM_ID`, `INTEGRATIONS_WORKSPACE_ID`, and `DATABASE_URL`. Output contains account emails and counts, never credentials.
+- `provisioning` identifies the chosen mode; `existing`, `mapped` and `sync` report completed mapping/profile work. Missing accounts are currently reported in `failed` with `ACCOUNT_PROVISIONING_DISABLED` or `SHARED_SIGNIN_ENABLED` and an explicit `next_step`. The command exits1 for this partial completion even when existing members were mapped successfully. Treat those codes as policy skips, distinct from provider/database failures; do not retry with standalone provisioning on Glide.
+- The Settings mapping limit is100 entries; further accounts are counted in `unmapped`. A failed profile synchronization is reported in `sync.error` without discarding the completed mapping report.
 - Covered by `tests/unit/slack-members.test.mjs`.

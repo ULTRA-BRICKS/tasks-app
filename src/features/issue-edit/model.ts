@@ -1,3 +1,4 @@
+import { assertTaskAvailable } from '@/shared/lib/task-availability';
 import { rollbackOptimistic } from '@/shared/lib/optimistic';
 import { mergeVersioned } from '@/shared/lib/versioned';
 import {
@@ -13,11 +14,13 @@ export function useIssueUpdate() {
   return useMutation({
     mutationKey: ['issue-write'],
     scope: { id: 'issue-writes' },
-    mutationFn: ({ issue, patch }: { issue: Issue; patch: Omit<IssuePatch, 'version'> }) =>
-      api<Issue>(`/v1/issues/${issue.id}`, {
+    mutationFn: ({ issue, patch }: { issue: Issue; patch: Omit<IssuePatch, 'version'> }) => {
+      assertTaskAvailable(client, issue.id);
+      return api<Issue>(`/v1/issues/${issue.id}`, {
         method: 'PATCH',
         json: { ...patch, version: issue.version },
-      }),
+      });
+    },
     onMutate: async ({ issue, patch }) => {
       await client.cancelQueries({ queryKey: ['issues'] });
       const lists = client.getQueriesData<InfiniteData<Page<Issue>>>({ queryKey: ['issues'] });

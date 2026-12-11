@@ -45,6 +45,14 @@ async function delayIdentityRead(page: Page) {
   return () => release?.();
 }
 
+async function revalidateOnVisibility(page: Page, path: string) {
+  const response = page.waitForResponse(
+    (result) => result.request().method() === 'GET' && new URL(result.url()).pathname === path,
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+  return response;
+}
+
 async function evidence(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`glide-signin-${phase}-${name}.png`);
   await page.screenshot({ path, fullPage: true });
@@ -90,6 +98,17 @@ for (const width of [320, 390, 1440]) {
       width,
     );
     await evidence(page, info, String(width));
+    if (phase === 'after') {
+      await page.route('https://chat.glide.vc/glide/auth/conloca?**', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<h1>Conloca entry fixture</h1>' }),
+      );
+      await page.getByRole('link', { name: 'Continue with Conloca', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Conloca entry fixture' })).toBeVisible();
+      const activated = new URL(page.url());
+      expect(activated.origin + activated.pathname).toBe(options.conlocaSignInUrl);
+      expect(activated.searchParams.get('app')).toBe('tasks');
+      expect(activated.searchParams.get('path')).toBe(destination);
+    }
   });
 }
 
@@ -140,7 +159,7 @@ test('native MFA retries and credential changes preserve the continuation destin
   await page.getByLabel('Authentication code', { exact: true }).fill('000000');
   optionsUnavailable = true;
   await page.clock.fastForward(16000);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await revalidateOnVisibility(page, '/api/auth/options');
   await expect(
     page.getByText('Could not refresh sign-in options.', { exact: false }),
   ).toBeVisible();
@@ -322,7 +341,7 @@ test('temporary authority and task failures preserve the comment, portal safety 
     return route.fulfill(failure);
   });
   await page.clock.fastForward(16000);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await revalidateOnVisibility(page, '/api/v1/me');
   await expect(
     page.getByRole('heading', { name: 'Could not confirm your Glide session' }),
   ).toBeVisible();
@@ -561,12 +580,18 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
   const dirtyTitle = 'Unsaved title retained across a missing task';
   await title.fill(dirtyTitle);
   let patches = 0;
-  let status = 503;
-  await page.route('**' + issuePath, (route) => {
+  let status = 503,
+    holding = false;
+  let releaseRead: () => void = () => {};
+  const pendingRead = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  await page.route('**' + issuePath, async (route) => {
     if (route.request().method() !== 'GET') {
       patches++;
       return route.continue();
     }
+    if (holding) await pendingRead;
     return status
       ? route.fulfill({
           status,
@@ -580,7 +605,7 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
       : route.continue();
   });
   await page.clock.fastForward(16000);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await revalidateOnVisibility(page, issuePath);
   await expect(page.getByText('Could not refresh this task.', { exact: false })).toBeVisible();
   await expect(comment).toHaveValue(draft);
   status = 404;
@@ -598,15 +623,26 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
   await expect(title).toHaveValue(dirtyTitle);
   expect(patches).toBe(0);
   status = 503;
+  const failedAgain = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === issuePath && response.status() === 503,
+  );
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await failedAgain;
   await expect(
     page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
   ).toBeVisible();
   await expect(title).toHaveAttribute('readonly', '');
   await expect(comment).toHaveCount(0);
   expect(patches).toBe(0);
+  holding = true;
+  await page.getByRole('button', { name: 'Close task', exact: true }).click();
+  expect(await openFirstTask(page)).toBe(issuePath);
+  await expect(title).toHaveAttribute('readonly', '');
+  await expect(
+    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
+  ).toBeVisible();
   status = 0;
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  releaseRead();
   await expect(comment).toHaveValue(draft);
   await expect(comment).toBeEditable();
 });
@@ -711,6 +747,8 @@ test('an ambiguous comment response reuses the persisted revision key after relo
   const result = await page.request.get(new URL(issuePath, page.url()).href);
   const issue = (await result.json()) as { comments: { body: string }[] };
   expect(issue.comments.filter((item) => item.body === text)).toHaveLength(1);
+  await page.reload();
+  await expect(comment).toHaveValue('');
 });
 
 test('a memory-only comment can sign in in another tab and restore the original account', async ({
@@ -817,13 +855,11 @@ test('an expired Finish sign-in attempt restores credentials without resending t
   await page.goto(destination);
   await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
   await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
-  await page.evaluate(() =>
-    window.addEventListener('beforeunload', (event) => {
-      event.preventDefault();
-      event.returnValue = '';
-    }),
+  // No-content navigation keeps the actual document and its retry action in every browser.
+  // The separate cancelled-navigation case still exercises an explicit beforeunload Stay.
+  await page.route('https://chat.glide.vc/glide/auth/continue?**', (route) =>
+    route.fulfill({ status: 204 }),
   );
-  page.on('dialog', (dialog) => dialog.dismiss());
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('button', { name: 'Finish shared Glide sign-in', exact: true }).click();
   await expect(
@@ -894,9 +930,150 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   );
   await page.clock.install();
   await page.clock.fastForward(16000);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await revalidateOnVisibility(page, issuePath);
   await expect(page.getByRole('textbox', { name: 'Target task key', exact: true })).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: 'Linking is paused' })).toBeVisible();
+  await expect(
+    page.getByRole('combobox', { name: 'Relationship type', exact: true }),
+  ).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Link task', exact: true }).last()).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Export to GitHub', exact: true })).toBeDisabled();
+});
+
+test('a queued title PATCH is refused at dispatch after the task returns 404', async ({ page }) => {
+  test.skip(phase === 'before', 'Queued unavailable-task dispatch protection is new');
+  await page.clock.install();
+  await login(page);
+  const issuePath = await openFirstTask(page);
+  let missing = false,
+    patches = 0;
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**' + issuePath, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      patches++;
+      const response = await route.fetch();
+      if (patches === 1) await held;
+      return route.fulfill({ response });
+    }
+    return missing
+      ? route.fulfill({
+          status: 404,
+          json: { error: { code: 'NOT_FOUND', message: 'Task unavailable' } },
+        })
+      : route.continue();
+  });
+  const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
+  const nextPriority = (await priority.textContent())?.includes('Urgent') ? 'High' : 'Urgent';
+  await priority.click();
+  await page.getByRole('option', { name: nextPriority, exact: true }).click();
+  await expect.poll(() => patches).toBe(1);
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Queued title kept while task is unavailable');
+  await title.press('Enter');
+  missing = true;
+  await page.clock.fastForward(16000);
+  await revalidateOnVisibility(page, issuePath);
+  await expect(title).toHaveAttribute('readonly', '');
+  release();
+  await expect(
+    page.getByText('This task could not be confirmed. Your draft is kept;', { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
+  ).toBeVisible();
+  expect(patches).toBe(1);
+});
+
+test('a clean title ends editing on readonly blur and accepts a later confirmed name', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Read-only edit cleanup is new');
+  await page.clock.install();
+  await login(page);
+  const issuePath = await openFirstTask(page);
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.focus();
+  let missing = true,
+    patches = 0;
+  await page.route('**' + issuePath, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      patches++;
+      return route.continue();
+    }
+    if (missing)
+      return route.fulfill({
+        status: 404,
+        json: { error: { code: 'NOT_FOUND', message: 'Task unavailable' } },
+      });
+    const response = await route.fetch();
+    const task = (await response.json()) as { version: number };
+    return route.fulfill({
+      json: { ...task, title: 'Confirmed remote title after recovery', version: task.version + 1 },
+    });
+  });
+  await page.clock.fastForward(16000);
+  await revalidateOnVisibility(page, issuePath);
+  await expect(title).toHaveAttribute('readonly', '');
+  await title.evaluate((input: HTMLTextAreaElement) => input.blur());
+  missing = false;
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(title).toHaveValue('Confirmed remote title after recovery');
+  expect(patches).toBe(0);
+});
+
+test('a legacy raw new-task draft keeps one creation key through upgrade, lost response and confirmed cleanup', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Legacy mirror reconciliation is new');
+  await login(page);
+  await page.goto('/tasks/new');
+  const text = 'Legacy create delivery ' + crypto.randomUUID();
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill(text);
+  await page.evaluate(() => {
+    const key = Object.keys(sessionStorage).find((name) => name.startsWith('ticket-new:'));
+    if (!key) throw new Error('No new-task draft exists');
+    const wrapped = JSON.parse(sessionStorage.getItem(key)!) as { value: string };
+    sessionStorage.setItem(key, wrapped.value);
+    const prefix = 'tickets-recovery-v1:' + encodeURIComponent(key) + ':';
+    for (const name of Object.keys(localStorage))
+      if (name.startsWith(prefix)) localStorage.removeItem(name);
+  });
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem.bind(localStorage);
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage)
+        throw new DOMException('Synthetic legacy retag failure', 'QuotaExceededError');
+      set(key, value);
+    };
+  });
+  await page.reload();
+  await expect(title).toHaveValue(text);
+  const keys: string[] = [],
+    ids: string[] = [];
+  await page.route('**/api/v1/issues', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    keys.push(route.request().headers()['idempotency-key']);
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    ids.push(((await response.json()) as { id: string }).id);
+    return keys.length === 1 ? route.abort('failed') : route.fulfill({ response });
+  });
+  // Positive shortcut: the title leaves modified Enter for the page create action.
+  await title.press('ControlOrMeta+Enter');
+  await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
+  expect(keys).toHaveLength(1);
+  await page.reload();
+  await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/(?!new)[^/]+$/);
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  expect(ids[1]).toBe(ids[0]);
+  await page.goto('/tasks/new');
+  await page.reload();
+  await expect(title).toHaveValue('');
 });

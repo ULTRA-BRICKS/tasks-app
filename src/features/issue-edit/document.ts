@@ -59,16 +59,6 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string, unavai
       if (next !== current.current) publish(next);
     }
   }, [issue, publish]);
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (draftDirty(current.current)) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, []);
   function captureConflict(failure: unknown) {
     if (failure instanceof ApiError && failure.details?.current) {
       const incoming = failure.details.current as Partial<IssueDetail>;
@@ -142,8 +132,8 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string, unavai
       editing.current = true;
     },
     endEdit: () => {
-      if (blocked.current) return;
       editing.current = false;
+      if (blocked.current) return;
       if (!running.current) {
         const next = observeDocument(current.current, latest.current);
         if (next !== current.current) publish(next);

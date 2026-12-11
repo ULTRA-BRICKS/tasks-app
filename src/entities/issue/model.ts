@@ -1,5 +1,5 @@
 import { feedRefreshInterval } from '@/shared/lib/feed-refresh';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   Issue,
   IssueDetail,
@@ -8,7 +8,8 @@ import type {
   PreCanonicalCodeHistory,
   SourceTaskReference,
 } from '@tickets/contracts';
-import { api } from '@/shared/api/client';
+import { api, ApiError } from '@/shared/api/client';
+import { markTaskUnavailable, confirmTaskAvailable } from '@/shared/lib/task-availability';
 import type { sourceTaskReference } from '@/shared/lib/task-reference';
 export function useIssues(
   filters: IssueFilters,
@@ -33,12 +34,26 @@ export function useIssues(
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
 }
-export const useIssue = (id: string | undefined) =>
-  useQuery({
+export function useIssue(id: string | undefined) {
+  const client = useQueryClient();
+  return useQuery({
     queryKey: ['issue', id],
-    queryFn: ({ signal }) => api<IssueDetail>('/v1/issues/' + encodeURIComponent(id!), { signal }),
+    queryFn: async ({ signal }) => {
+      try {
+        const issue = await api<IssueDetail>('/v1/issues/' + encodeURIComponent(id!), { signal });
+        confirmTaskAvailable(client, id!, issue.id);
+        return issue;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          const previous = client.getQueryData<IssueDetail>(['issue', id]);
+          markTaskUnavailable(client, previous?.id ?? id!);
+        }
+        throw error;
+      }
+    },
     enabled: Boolean(id),
   });
+}
 /** Explicit historical lookup; bare codes keep resolving through useIssue to their current holder. */
 export const usePreCanonicalCode = (code: string | null) =>
   useQuery({

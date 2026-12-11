@@ -334,6 +334,21 @@ jobs:
       - name: Verify installed public shell upgrades before shared sign-in
         run: bun tests/runtime-glide-upgrade.mjs ../baseline/dist
         working-directory: candidate
+      - name: Run focused candidate shared sign-in browser checks
+        run: bun run test:e2e tests/e2e/glide-signin.spec.ts
+        working-directory: candidate
+        env:
+          GLIDE_SIGNIN_EVIDENCE_PHASE: after
+      - name: Retain focused shared sign-in browser evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: glide-shared-signin-focused
+          path: |
+            candidate/test-results/
+            candidate/playwright-report/
+          if-no-files-found: error
+          retention-days: 14
       - name: Retain built-shell upgrade evidence
         if: always()
         uses: https://github.com/actions/upload-artifact@v3

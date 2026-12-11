@@ -108,16 +108,6 @@ function IssueDraftPage() {
     }
   }
   useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (current.current.title || current.current.description) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, []);
-  useEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (!e.defaultPrevented && !e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();

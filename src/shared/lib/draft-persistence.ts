@@ -15,6 +15,7 @@ export type RecoveryDraft = {
 const prefix = 'tickets-recovery-v1:';
 const writer = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now());
 const memory = new Map<string, RecoveryDraft | null>();
+const legacyAnchors = new Map<string, RecoveryDraft>();
 const problems = new Map<string, string>();
 const memoryOnly = new Set<string>();
 let unloadWarningAttached = false;
@@ -125,6 +126,12 @@ function copies(key: string) {
   ensureIndex();
   return [...(byKey.get(key)?.values() ?? [])];
 }
+function causalTips(items: RecoveryDraft[]) {
+  const drafts = items.filter((item) => item.value !== null);
+  return drafts.filter(
+    (item) => !drafts.some((other) => followsClock(clockOf(other), clockOf(item))),
+  );
+}
 function outstanding(key: string) {
   const items = copies(key),
     acknowledgements = new Map<string, RecoveryDraft[]>();
@@ -136,7 +143,7 @@ function outstanding(key: string) {
       acknowledgements.set(identity, matches);
     }
   }
-  return items.filter((item) => {
+  return causalTips(items).filter((item) => {
     const identity = copyIdentity(item);
     return (
       identity !== null &&
@@ -172,6 +179,21 @@ function reconcileMirror(selected: RecoveryDraft, items: RecoveryDraft[]) {
     ) ?? current
   );
 }
+function legacyMirror(key: string, raw: string) {
+  const anchor = copies(key).find((item) => item.value === raw) ?? {
+    key,
+    value: raw,
+    writer: writer + '-legacy',
+    clock: advanceClock({}, writer),
+    updatedAt: 0,
+    path: typeof location === 'undefined' ? '/drafts' : location.pathname + location.search,
+  };
+  // Keep the old raw mirror's causal identity when a storage-full upgrade cannot retag it.
+  // It is persisted with the next durable edit before any creation request can be sent.
+  legacyAnchors.set(key, anchor);
+  indexRecord(anchor);
+  return reconcileMirror(anchor, copies(key));
+}
 function load(key: string): string | null {
   if (memory.has(key)) return memory.get(key)?.value ?? null;
   let selected: RecoveryDraft | null = null;
@@ -188,14 +210,7 @@ function load(key: string): string | null {
         selected = parsed;
         selected = reconcileMirror(parsed, copies(key));
       } else {
-        selected = copies(key).find((item) => item.value === raw) ?? {
-          key,
-          value: raw,
-          writer,
-          clock: advanceClock({}, writer),
-          updatedAt: 0,
-          path: typeof location === 'undefined' ? '/drafts' : location.pathname + location.search,
-        };
+        selected = legacyMirror(key, raw);
       }
     }
   } catch {
@@ -283,6 +298,8 @@ function persistRecord(item: RecoveryDraft, updateCurrent: boolean) {
     }
   } catch {}
   try {
+    const anchor = legacyAnchors.get(item.key);
+    if (anchor) localStorage.setItem(physical(anchor.key, anchor.writer), JSON.stringify(anchor));
     localStorage.setItem(physical(item.key, item.writer), serialized);
     durable = true;
   } catch {}
@@ -325,6 +342,21 @@ function write(
   storageOutcome(item, updateCurrent, session, durable);
   notify();
   if (!session && !durable) throw new Error('Draft remains only in page memory');
+}
+function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
+  if (preserveMemoryOnly && memoryOnly.has(key)) {
+    byKey.delete(key);
+    const current = memory.get(key);
+    if (current) indexRecord(current);
+    legacyAnchors.delete(key);
+    return;
+  }
+  memory.delete(key);
+  legacyAnchors.delete(key);
+  byKey.delete(key);
+  writerCounters.delete(key);
+  problems.delete(key);
+  memoryOnly.delete(key);
 }
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0,
@@ -373,8 +405,8 @@ export const draftPersistence = {
     ensureIndex();
     return [...byKey.keys()].some((key) => draftBelongsTo(key, owner));
   },
-  removeLocalCopies: (owner: DraftOwner) => {
-    // Called only after explicit confirmation in recovery UI, never on autosave.
+  removeLocalCopies: (owner: DraftOwner, preserveMemoryOnly = false) => {
+    // Explicit recovery deletion or confirmed logout of this exact mapped actor; never autosave.
     const names = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
     for (const name of names) {
       if (!name?.startsWith(prefix)) continue;
@@ -395,13 +427,7 @@ export const draftPersistence = {
     for (const key of tabKeys)
       if (key && draftBelongsTo(key, owner)) sessionStorage.removeItem(key);
     for (const key of new Set([...memory.keys(), ...byKey.keys()]))
-      if (draftBelongsTo(key, owner)) {
-        memory.delete(key);
-        byKey.delete(key);
-        writerCounters.delete(key);
-        problems.delete(key);
-        memoryOnly.delete(key);
-      }
+      if (draftBelongsTo(key, owner)) forgetLocalCopy(key, preserveMemoryOnly);
     syncUnloadWarning();
     notify();
   },

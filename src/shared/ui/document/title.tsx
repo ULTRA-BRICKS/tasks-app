@@ -69,14 +69,13 @@ export function InlineTitle({
         if (!readOnly) onChange(e.target.value.replace(/[\r\n]+/g, ' '));
       }}
       onBlur={() => {
-        if (readOnly) return;
-        if (!canceled.current) onCommit?.();
+        if (!readOnly && !canceled.current) onCommit?.();
         onEditEnd?.();
         canceled.current = false;
       }}
       onKeyDown={(e) => {
         if (readOnly || e.nativeEvent.isComposing) return;
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           e.currentTarget.blur();
         }

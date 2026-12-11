@@ -247,7 +247,7 @@ function AccountActions({ close }: { close: () => void }) {
     setSignOutError(undefined);
     try {
       await api('/auth/logout', { method: 'POST' });
-      await clearBrowserSession(client);
+      await clearBrowserSession(client, me);
       setSigningOut(false);
       if (!draftPersistence.hasMemoryOnly()) window.location.assign('/login');
     } catch (error) {

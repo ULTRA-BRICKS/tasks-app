@@ -3,7 +3,8 @@ import { invalidateTaskDetails } from '@/shared/lib/task-query-aliases';
 import { copyActions } from '@/shared/lib/copy-formats';
 import { ImportedSourceLink } from '@/shared/ui';
 import { IssueProperties } from '@/features/issue-properties';
-import { useEffect, useState, useRef } from 'react';
+import { useState, useRef } from 'react';
+import { useTaskUnavailable } from '@/shared/lib/task-availability';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -48,30 +49,30 @@ function taskReadMessage(error: unknown) {
     : 'Could not refresh this task. Showing the last confirmed version; your draft is kept. ' +
         errorMessage(error);
 }
-function useTaskUnavailable(id: string, error: unknown) {
-  const client = useQueryClient();
-  const [missingId, setMissingId] = useState<string | null>(null);
-  const missing = error instanceof ApiError && error.status === 404;
-  if (missing && missingId !== id) setMissingId(id);
-  useEffect(
-    () =>
-      client.getQueryCache().subscribe((event) => {
-        if (
-          event.type === 'updated' &&
-          event.query.queryKey[0] === 'issue' &&
-          event.query.queryKey[1] === id &&
-          event.action.type === 'success' &&
-          !event.action.manual
-        )
-          setMissingId(null);
-      }),
-    [client, id],
+function TaskReadFeedback({
+  error,
+  unavailable,
+  retry,
+}: {
+  error: unknown;
+  unavailable: boolean;
+  retry: () => void;
+}) {
+  if (error == null && !unavailable) return null;
+  return (
+    <ErrorState
+      message={
+        unavailable
+          ? 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.'
+          : taskReadMessage(error)
+      }
+      retry={retry}
+    />
   );
-  return missing || missingId === id;
 }
 export function IssueDetails({ id, onClose }: { id: string; onClose: () => void }) {
   const query = useIssue(id);
-  const unavailable = useTaskUnavailable(id, query.error);
+  const unavailable = useTaskUnavailable(query.data?.id ?? id);
   // The properties and activity sit below the description: reveal the task with its editor.
   const editorReady = useDescriptionEditorReady();
   return (
@@ -88,16 +89,11 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
         </>
       ) : query.data ? (
         <>
-          {query.error != null && (
-            <ErrorState
-              message={
-                unavailable
-                  ? 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.'
-                  : taskReadMessage(query.error)
-              }
-              retry={() => void query.refetch()}
-            />
-          )}
+          <TaskReadFeedback
+            error={query.error}
+            unavailable={unavailable}
+            retry={() => void query.refetch()}
+          />
           <Editor
             key={query.data.id}
             issue={query.data}
@@ -448,6 +444,12 @@ function TaskRelationDialog({
 }) {
   return (
     <Modal open={open} onOpenChange={onOpenChange} title="Link a task">
+      {readOnly && (
+        <output>
+          Linking is paused because this task cannot be edited. Your target is kept. Close this
+          dialog and retry the task refresh.
+        </output>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
