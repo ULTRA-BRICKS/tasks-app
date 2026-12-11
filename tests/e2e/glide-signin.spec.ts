@@ -1666,9 +1666,13 @@ for (const surface of creationOutcomes) {
     const keys: string[] = [],
       bodies: string[] = [],
       ids: string[] = [];
-    let releaseFirst: () => void = () => {};
+    let releaseFirst: () => void = () => {},
+      releaseRetry: () => void = () => {};
     const firstHeld = new Promise<void>((resolve) => {
       releaseFirst = resolve;
+    });
+    const retryHeld = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
     });
     await page.route('**/api/v1/' + surface.api, async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
@@ -1685,6 +1689,7 @@ for (const surface of creationOutcomes) {
           return route.fulfill({ status: 413, json: { error: { code: 'BODY_TOO_LARGE' } } });
         return route.fulfill({ status: 201, json: {} });
       }
+      if (surface.path !== 'tasks') await retryHeld;
       return route.fulfill({ response });
     });
     await page.getByRole('button', { name: 'Create ' + surface.noun, exact: true }).click();
@@ -1723,6 +1728,17 @@ for (const surface of creationOutcomes) {
       await restoreDraftRequestStorage(page);
     }
     await page.getByRole('button', { name: retryName, exact: true }).click();
+    try {
+      if (surface.path !== 'tasks') {
+        await expect.poll(() => ids.length).toBe(2);
+        await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+        await expect(page.getByText('Creation is paused', { exact: false })).toHaveCount(0);
+        await expect(page.getByText('This retry was not sent.', { exact: false })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+      }
+    } finally {
+      releaseRetry();
+    }
     await expect(page).toHaveURL(new URL('/' + surface.path + '/' + ids[0], page.url()).href);
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
@@ -1856,6 +1872,121 @@ test('an old planning PATCH cannot clear newer page-only work after a route remo
     release();
   }
 });
+
+for (const retained of [false, true]) {
+  test(`a confirmed planning PATCH releases its own recovery after ${retained ? 'Activity reconnect' : 'route navigation'}`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Confirmed unmounted planning recovery is new');
+    await login(page);
+    const catalog = (await (await page.request.get('/api/v1/catalog')).json()) as {
+      teams: { id: string }[];
+    };
+    const oldName = 'Before pending planning save ' + crypto.randomUUID();
+    const seeded = await page.request.post('/api/v1/projects', {
+      headers: { 'x-tickets-csrf': '1' },
+      data: { name: oldName, team_ids: [catalog.teams[0].id] },
+    });
+    expect(seeded.status()).toBe(201);
+    const project = (await seeded.json()) as { id: string };
+    await page.goto('/projects/' + project.id);
+    await blockDraftRequestStorage(page);
+    let release: () => void = () => {},
+      patchCalls = 0,
+      unavailable = false;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/v1/me', (route) =>
+      unavailable ? route.fulfill(outage) : route.continue(),
+    );
+    const apiPath = '/api/v1/projects/' + project.id;
+    await page.route('**' + apiPath, async (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      patchCalls++;
+      await held; // Hold before the native commit, so navigation initially sees the old list.
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      return route.fulfill({ response });
+    });
+    try {
+      const title = page.getByRole('textbox', { name: 'Title', exact: true });
+      await title.fill('Confirmed planning save after navigation');
+      await title.press('Enter');
+      await expect.poll(() => patchCalls).toBe(1);
+      const projectLink = page.locator('a[href="/projects/' + project.id + '"]');
+      if (retained) {
+        unavailable = true;
+        await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+        await expect(
+          page.getByRole('heading', { name: 'Could not confirm your Glide session', exact: true }),
+        ).toBeVisible();
+      } else {
+        await page
+          .getByRole('button', { name: 'Back to projects', exact: true })
+          .evaluate((button: HTMLButtonElement) => button.click());
+        await expect(page).toHaveURL(/\/projects$/);
+        await expect(projectLink).toContainText(oldName);
+      }
+      const settled = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' && new URL(response.url()).pathname === apiPath,
+      );
+      release();
+      await (await settled).finished();
+      if (retained) {
+        unavailable = false;
+        await page.getByRole('button', { name: 'Retry', exact: true }).click();
+        await expect(title).toHaveValue('Confirmed planning save after navigation');
+        await expect(page.getByText('Saving…', { exact: true })).toHaveCount(0);
+      } else await expect(projectLink).toContainText('Confirmed planning save after navigation');
+      expect(patchCalls).toBe(1);
+      const returnTo = page.url(),
+        marker = crypto.randomUUID();
+      await page.evaluate((value) => {
+        (window as unknown as { savedPlanDocument: string }).savedPlanDocument = value;
+      }, marker);
+      let ready = false,
+        continuations = 0,
+        dialogs = 0;
+      page.on('dialog', (dialog) => {
+        dialogs++;
+        void dialog.dismiss();
+      });
+      const continuation = await localContinuation(returnTo, () => {
+        ready = true;
+        continuations++;
+      });
+      await page.route('**/api/v1/me', (route) =>
+        ready
+          ? route.continue()
+          : route.fulfill({
+              status: 409,
+              json: {
+                error: {
+                  code: 'GLIDE_HANDOFF_REQUIRED',
+                  message: 'Finish shared sign-in',
+                  details: { continuation_url: continuation },
+                },
+              },
+            }),
+      );
+      expect((await revalidateOnVisibility(page, '/api/v1/me')).status()).toBe(409);
+      await expect.poll(() => continuations).toBe(1);
+      await expect(page).toHaveURL(returnTo);
+      if (retained) await expect(title).toHaveValue('Confirmed planning save after navigation');
+      else await expect(projectLink).toContainText('Confirmed planning save after navigation');
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { savedPlanDocument?: string }).savedPlanDocument,
+        ),
+      ).toBeUndefined();
+      expect(dialogs).toBe(0);
+    } finally {
+      release();
+    }
+  });
+}
 
 for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) {
   test(`${surface.noun} creation sends nothing until the exact frozen attempt is stored`, async ({
@@ -2060,6 +2191,7 @@ test('an unrelated subscription request cannot lock or mislabel the link dialog'
   page,
 }) => {
   test.skip(phase === 'before', 'Relation-specific progress ownership is new');
+  await page.clock.install();
   await login(page);
   const issuePath = await openFirstTask(page);
   let release: () => void = () => {};
@@ -2090,7 +2222,8 @@ test('an unrelated subscription request cannot lock or mislabel the link dialog'
         })
       : route.continue(),
   );
-  await revalidateOnVisibility(page, issuePath);
+  await page.clock.fastForward(16000);
+  expect((await revalidateOnVisibility(page, issuePath)).status()).toBe(404);
   await expect(
     dialog.getByText('Linking is paused because this task cannot be confirmed.', { exact: false }),
   ).toBeVisible();

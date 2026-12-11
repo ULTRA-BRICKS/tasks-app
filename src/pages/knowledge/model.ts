@@ -182,6 +182,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
     }
     if (!row) {
+      setError('');
       mayHaveSent.current = true;
       setCreationOutcome('sending');
     }

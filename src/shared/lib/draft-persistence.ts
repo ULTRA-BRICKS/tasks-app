@@ -865,6 +865,22 @@ function reindexActive(keys: Iterable<string>) {
     if (item) indexRecord(item);
   }
 }
+function refreshIndexedSlot(slot: string) {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(slot);
+  } catch {
+    return; // An inaccessible store is not evidence that its known copy was removed.
+  }
+  const item = parsedRecord(raw);
+  if (raw !== null && (!item || slot !== physical(item.key, item.writer))) return;
+  const affected = removeIndexedSlot(slot);
+  if (item) {
+    indexRecord(item);
+    affected.add(item.key);
+  }
+  reindexActive(affected);
+}
 function refreshStoredCoverage() {
   for (const item of memory.values()) {
     if (!item || item.value === null) continue;
@@ -879,10 +895,7 @@ function receiveStorageChange(event: StorageEvent) {
     indexed = false;
     byKey.clear();
     reindexActive(memory.keys());
-  } else if (event.newValue !== null) {
-    const item = parsedRecord(event.newValue);
-    if (item && event.key === physical(item.key, item.writer)) indexRecord(item);
-  } else reindexActive(removeIndexedSlot(event.key));
+  } else refreshIndexedSlot(event.key); // Queued events may describe an older physical value.
   // RAM is never evidence of a saved copy; inspect both physical stores independently.
   refreshStoredCoverage();
   notify();

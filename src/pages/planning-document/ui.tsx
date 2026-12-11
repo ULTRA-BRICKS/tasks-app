@@ -1,7 +1,7 @@
 import { personOptions, canonicalPersonValue } from '@/shared/lib/people';
 import { mergeVersioned } from '@/shared/lib/versioned';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Folder, CalendarRange } from 'lucide-react';
@@ -85,6 +85,16 @@ function exactPlanDraftStored(key: string, draft: Draft) {
 function storedPlanDraft(key: string) {
   return draftPersistence.getPageOnlyDraft(key) ?? sessionStorage.getItem(key) ?? 'null';
 }
+function forgetConfirmedPlanDraft(key: string, sent: Draft) {
+  const confirmed = JSON.stringify(sent);
+  if (draftPersistence.getPageOnlyDraft(key) === confirmed)
+    draftPersistence.setPageOnlyDraft(key, null);
+  try {
+    if (sessionStorage.getItem(key) === confirmed) sessionStorage.removeItem(key);
+  } catch {
+    // A newer or unreadable stored revision remains untouched.
+  }
+}
 function PlanCreationHint({
   draft,
   outcome,
@@ -98,6 +108,22 @@ function PlanCreationHint({
     ? creationOutcomeMessage(outcome)
     : `Private draft. Nothing is published until you create this ${noun}.`;
   return <p className="document-create-hint">{message}</p>;
+}
+function PlanSaveError({
+  error,
+  existing,
+  conflict,
+  busy,
+  retry,
+}: {
+  error: string | null;
+  existing: boolean;
+  conflict: boolean;
+  busy: boolean;
+  retry: () => void;
+}) {
+  if (!error) return null;
+  return <ErrorState message={error} retry={existing && !conflict && !busy ? retry : undefined} />;
 }
 function sameDraft(a: Draft, b: Draft) {
   return (
@@ -234,6 +260,7 @@ function PlanEditor({
   const current = useRef(draft),
     version = useRef(draft.version),
     mounted = useRef(true),
+    confirmedWhileHidden = useRef<{ result: Plan; sent: Draft } | null>(null),
     mayHaveSent = useRef(Boolean(draft.attempt)),
     lock = useRef(false),
     requested = useRef(false),
@@ -249,14 +276,6 @@ function PlanEditor({
   const [creationOutcome, setCreationOutcome] = useState<CreationOutcome>(() =>
     initialCreationOutcome(Boolean(draft.attempt)),
   );
-  useEffect(() => {
-    mounted.current = true;
-    setBusy(lock.current);
-    setCreationOutcome((outcome) => resumedCreationOutcome(outcome, lock.current));
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const syncClean = useCallback(() => {
     const server = latestServer.current;
     if (
@@ -338,6 +357,7 @@ function PlanEditor({
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
     }
     if (!existing) {
+      setError(null);
       mayHaveSent.current = true;
       setCreationOutcome('sending');
     }
@@ -399,9 +419,33 @@ function PlanEditor({
     );
     void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
   }
+  const resumeSave = useEffectEvent(() => {
+    const confirmed = confirmedWhileHidden.current;
+    if (confirmed) {
+      confirmedWhileHidden.current = null;
+      acknowledgeSave(confirmed.result, confirmed.sent);
+      syncClean();
+    }
+    const pending = lock.current;
+    setBusy(pending);
+    setCreationOutcome((outcome) => resumedCreationOutcome(outcome, pending));
+  });
+  useEffect(() => {
+    mounted.current = true;
+    resumeSave();
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   function finishSave(result: Plan, sent: Draft) {
     if (!mounted.current) {
-      void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
+      if (existing) {
+        forgetConfirmedPlanDraft(storageKey, sent);
+        // Activity may reconnect this same editor. Reconcile its refs/UI only then;
+        // an actually unmounted editor can never write a later editor's draft.
+        confirmedWhileHidden.current = { result, sent };
+      }
+      void client.invalidateQueries({ queryKey: [kind] });
       return false;
     }
     acknowledgeSave(result, sent);
@@ -582,7 +626,13 @@ function PlanEditor({
               readOnly={frozen}
             />
           )}
-          {error && <ErrorState message={error} retry={conflict ? undefined : () => void save()} />}
+          <PlanSaveError
+            error={error}
+            existing={Boolean(existing)}
+            conflict={Boolean(conflict)}
+            busy={busy}
+            retry={() => void save()}
+          />
           {conflict && (
             <section className="document-feedback" aria-label="Resolve conflict">
               <h3>A newer server version exists</h3>

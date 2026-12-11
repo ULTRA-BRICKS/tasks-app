@@ -507,6 +507,15 @@ function receiptFixture(key: string) {
     slot: (writer: string) => 'tickets-recovery-v1:' + encodeURIComponent(key) + ':' + writer,
   };
 }
+function dispatchStorageChange(store: Storage, key: string, newValue: string | null) {
+  const event = new Event('storage');
+  Object.defineProperties(event, {
+    storageArea: { value: store },
+    key: { value: key },
+    newValue: { value: newValue },
+  });
+  window.dispatchEvent(event);
+}
 function checkSelectiveReceiptCleanup(session: MemoryStorage, durable: MemoryStorage) {
   for (const mode of ['session-receipt', 'durable-receipt', 'session-body']) {
     const owner = { workspace_id: 'selective-cleanup', id: mode },
@@ -568,6 +577,10 @@ function checkReceiptOnlyCleanup(session: MemoryStorage, durable: MemoryStorage)
     expect(() => first.removeLocalCopies(owner, true)).toThrow('could not be removed');
     expect(durable.getItem(slot(ancestor.writer))).toBeNull();
     expect(durable.getItem(slot(removed.writer))).toBeNull();
+    // A queued write event from another tab predates the confirmed body removal.
+    dispatchStorageChange(durable, slot(ancestor.writer), JSON.stringify(ancestor));
+    expect(first.list(owner)).toEqual([]);
+    expect(first.getItem(key)).toBeNull();
     for (const recover of [
       () => first.retryRecoveryHistory(owner),
       () => first.list(owner),
@@ -595,6 +608,44 @@ function checkReceiptOnlyCleanup(session: MemoryStorage, durable: MemoryStorage)
     expect(first.hasPendingRecoveryHistory(owner)).toBe(false);
     session.failedRemovals.clear();
     durable.failedRemovals.clear();
+    first.removeLocalCopies(owner);
+  }
+}
+function checkCurrentStorageEvents(durable: MemoryStorage) {
+  for (const inaccessible of [false, true]) {
+    const owner = { workspace_id: 'storage-events', id: String(inaccessible) },
+      key = `input-draft:${owner.workspace_id}:${owner.id}:comment`;
+    const { ancestor, slot } = receiptFixture(key);
+    const current: RecoveryDraft = {
+      ...ancestor,
+      value: 'Current physical draft',
+      updatedAt: 2,
+      clock: { ancestor: 2 },
+      valueVersion: 'current-value',
+    };
+    putRecovery(durable, ancestor);
+    const first = freshPersistence();
+    expect(first.list(owner).map((item) => item.value)).toEqual([ancestor.value]);
+    putRecovery(durable, current);
+    if (inaccessible) {
+      durable.failReads = true;
+      dispatchStorageChange(durable, slot(ancestor.writer), null);
+      durable.failReads = false;
+      expect(first.list(owner).map((item) => item.value)).toEqual([ancestor.value]);
+    }
+    dispatchStorageChange(durable, slot(ancestor.writer), JSON.stringify(ancestor));
+    expect(first.list(owner).map((item) => item.value)).toEqual([current.value]);
+    dispatchStorageChange(durable, slot(ancestor.writer), null);
+    expect(first.list(owner).map((item) => item.value)).toEqual([current.value]);
+    // An unreadable or wrongly addressed replacement is not proof of deletion.
+    for (const invalid of ['{', JSON.stringify({ ...current, writer: 'another-writer' })]) {
+      durable.setItem(slot(ancestor.writer), invalid);
+      dispatchStorageChange(durable, slot(ancestor.writer), null);
+      expect(first.list(owner).map((item) => item.value)).toEqual([current.value]);
+    }
+    durable.removeItem(slot(ancestor.writer));
+    dispatchStorageChange(durable, slot(ancestor.writer), JSON.stringify(ancestor));
+    expect(first.list(owner)).toEqual([]);
     first.removeLocalCopies(owner);
   }
 }
@@ -681,6 +732,7 @@ function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStora
     checkInventoryKinds(session, durable);
     checkSelectiveReceiptCleanup(session, durable);
     checkReceiptOnlyCleanup(session, durable);
+    checkCurrentStorageEvents(durable);
     checkReceiptPromotionAcrossTabs(session, durable);
     checkPlanningPageProtection();
   } finally {
