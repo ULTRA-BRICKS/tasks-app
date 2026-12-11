@@ -1,8 +1,9 @@
 // Operator tool: turns the humans of the connected Slack workspace into Tasks members, maps them to
-// their Slack accounts and pulls Slack names and photos (docs/SLACK-SIGNIN.md, "Adding members").
+// their Slack accounts and pulls Slack names and photos. Shared Glide mode only maps existing members.
 // It only uses the app's own services: invite/acceptInvite for accounts, setIntegrationConfig for
 // the Slack mapping and syncSlackProfiles for names and photos. Reading emails needs the bot scope
 // users:read.email, which this tool uses and the running app never does.
+import { glideAuthSettings } from '../identity/glide-session.mjs';
 import { secret } from '../../core/crypto.mjs';
 import { AppError, assert } from '../../core/errors.mjs';
 import { acceptInvite, invite, sessionScopes } from '../identity/service.mjs';
@@ -61,6 +62,64 @@ export async function listSlackPeople(env, fetcher = fetch) {
   throw new AppError(502, 'SLACK_REQUEST_FAILED', 'Slack returned too many pages');
 }
 
+async function importCandidate(
+  person,
+  { report, handled, byEmail, userIds, sharedSignIn, apply, db, actor, role },
+) {
+  // Two Slack accounts can carry one email; the first one wins and the other is reported.
+  if (handled.has(person.email)) {
+    report.duplicate_emails.push(person.email);
+    return;
+  }
+  handled.add(person.email);
+  const account = byEmail.get(person.email);
+  // An account that exists without a membership here needs its own password to join (acceptInvite
+  // refuses to reset it), so an operator adds it by a normal invitation instead.
+  if (account && !account.member) {
+    report.other_workspace_accounts.push(person.email);
+    return;
+  }
+  const existing = account;
+  if (existing) {
+    report.existing.push(person.email);
+    userIds.set(person.slack_id, existing.id);
+    return;
+  }
+  if (sharedSignIn) {
+    report.failed.push({ email: person.email, code: 'SHARED_SIGNIN_ENABLED' });
+    return;
+  }
+  if (!apply) {
+    report.created.push(person.email);
+    return;
+  }
+  try {
+    const invitation = await db.transaction((tx) =>
+      invite(tx, actor, { email: person.email, role }),
+    );
+    try {
+      await acceptInvite(db, {
+        token: invitation.token,
+        name: (person.name || person.email.split('@')[0]).slice(0, 100),
+        password: secret(),
+      });
+    } catch (error) {
+      // The unused invitation must not stay live: nobody ever receives its token.
+      await db.transaction((tx) =>
+        tx.exec('DELETE FROM invitations WHERE id=? AND used_at IS NULL', [invitation.id]),
+      );
+      throw error;
+    }
+    const created = await db.transaction((tx) =>
+      tx.one('SELECT id FROM users WHERE email=?', [person.email]),
+    );
+    userIds.set(person.slack_id, created.id);
+    report.created.push(person.email);
+  } catch (error) {
+    report.failed.push({ email: person.email, code: error.code ?? 'ERROR' });
+  }
+}
+
 /**
  * Plans (dry run) or performs (apply) the member import. Existing members are never modified;
  * accounts get an unknown random password because they sign in with Slack.
@@ -76,6 +135,7 @@ export async function importSlackMembers({
 }) {
   for (const name of ['SLACK_BOT_TOKEN', 'SLACK_TEAM_ID', 'INTEGRATIONS_WORKSPACE_ID'])
     assert(env[name], 503, 'SLACK_NOT_CONFIGURED', `${name} is not set; nothing was changed`);
+  const sharedSignIn = Boolean(glideAuthSettings(env));
   const people = await listSlackPeople(env, fetcher);
   const candidates = people.humans.filter((p) => includeGuests || !p.guest);
   const owner = await db.transaction((tx) =>
@@ -134,56 +194,18 @@ export async function importSlackMembers({
   );
   const byEmail = new Map(accounts.map((account) => [account.email, account]));
   const handled = new Set();
-  for (const person of candidates) {
-    // Two Slack accounts can carry one email; the first one wins and the other is reported.
-    if (handled.has(person.email)) {
-      report.duplicate_emails.push(person.email);
-      continue;
-    }
-    handled.add(person.email);
-    const account = byEmail.get(person.email);
-    // An account that exists without a membership here needs its own password to join (acceptInvite
-    // refuses to reset it), so an operator adds it by a normal invitation instead.
-    if (account && !account.member) {
-      report.other_workspace_accounts.push(person.email);
-      continue;
-    }
-    const existing = account;
-    if (existing) {
-      report.existing.push(person.email);
-      userIds.set(person.slack_id, existing.id);
-      continue;
-    }
-    if (!apply) {
-      report.created.push(person.email);
-      continue;
-    }
-    try {
-      const invitation = await db.transaction((tx) =>
-        invite(tx, actor, { email: person.email, role }),
-      );
-      try {
-        await acceptInvite(db, {
-          token: invitation.token,
-          name: (person.name || person.email.split('@')[0]).slice(0, 100),
-          password: secret(),
-        });
-      } catch (error) {
-        // The unused invitation must not stay live: nobody ever receives its token.
-        await db.transaction((tx) =>
-          tx.exec('DELETE FROM invitations WHERE id=? AND used_at IS NULL', [invitation.id]),
-        );
-        throw error;
-      }
-      const created = await db.transaction((tx) =>
-        tx.one('SELECT id FROM users WHERE email=?', [person.email]),
-      );
-      userIds.set(person.slack_id, created.id);
-      report.created.push(person.email);
-    } catch (error) {
-      report.failed.push({ email: person.email, code: error.code ?? 'ERROR' });
-    }
-  }
+  for (const person of candidates)
+    await importCandidate(person, {
+      report,
+      handled,
+      byEmail,
+      userIds,
+      sharedSignIn,
+      apply,
+      db,
+      actor,
+      role,
+    });
   if (!apply) return report;
   const mapped = await db.transaction(async (tx) => {
     await tx.lock(actor.workspace_id);

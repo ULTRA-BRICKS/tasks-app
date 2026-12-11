@@ -341,7 +341,7 @@ const timedOut = (unconfirmed = false) =>
   fail(
     unconfirmed
       ? 'Could not confirm CLI sign-in before the deadline. Browser approval may already be recorded. Run login again.'
-      : 'Timed out waiting for the code to be approved',
+      : 'Could not complete CLI sign-in before the deadline. Approval may already be recorded. Run login again.',
     'LOGIN_TIMEOUT',
   );
 

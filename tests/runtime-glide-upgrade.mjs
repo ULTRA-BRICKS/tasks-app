@@ -91,9 +91,9 @@ await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const origin = 'http://127.0.0.1:' + server.address().port;
 await mkdir('upgrade-evidence', { recursive: true });
 try {
-  for (const [name, launcher] of [
-    ['chromium', chromium],
-    ['webkit', webkit],
+  for (const { name, launcher } of [
+    { name: 'chromium', launcher: chromium },
+    { name: 'webkit', launcher: webkit },
   ]) {
     upgraded = false;
     loginResponses.length = 0;

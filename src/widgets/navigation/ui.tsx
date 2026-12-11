@@ -1,3 +1,4 @@
+import { clearBrowserSession } from '@/entities/workspace';
 import { TeamNavigationRow } from '@/features/team-management';
 import { copyActions } from '@/shared/lib/copy-formats';
 import { useMobileChrome } from '@/shared/lib/mobile-chrome';
@@ -245,7 +246,8 @@ function AccountActions({ close }: { close: () => void }) {
     setSignOutError(undefined);
     try {
       await api('/auth/logout', { method: 'POST' });
-      client.clear();
+      await clearBrowserSession(client);
+      setSigningOut(false);
       window.location.assign('/login');
     } catch (error) {
       setSignOutError(error);

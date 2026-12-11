@@ -3,7 +3,7 @@ import { invalidateTaskDetails } from '@/shared/lib/task-query-aliases';
 import { copyActions } from '@/shared/lib/copy-formats';
 import { ImportedSourceLink } from '@/shared/ui';
 import { IssueProperties } from '@/features/issue-properties';
-import { useEffect, useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -20,7 +20,7 @@ import {
   ChevronLeft,
   Layers,
 } from 'lucide-react';
-import type { IssueDetail, IssuePatch, Issue } from '@tickets/contracts';
+import type { IssueDetail, IssuePatch, Issue, Catalog } from '@tickets/contracts';
 import { useIssue, StatusIcon } from '@/entities/issue';
 import { useCatalog, useMe, moduleEnabled, PersonChip } from '@/entities/workspace';
 import { useIssueUpdate, useIssueWriteBusy, useInlineDocument } from '@/features/issue-edit';
@@ -39,9 +39,15 @@ import {
   useDescriptionEditorReady,
   TaskImageAssetsProvider,
 } from '@/shared/ui';
-import { api, errorMessage } from '@/shared/api/client';
+import { api, errorMessage, ApiError } from '@/shared/api/client';
 import { formatDate } from '@/shared/lib/date';
 import { ActivityFeed } from './activity-feed';
+function taskReadMessage(error: unknown) {
+  return error instanceof ApiError && error.status === 404
+    ? 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.'
+    : 'Could not refresh this task. Showing the last confirmed version; your draft is kept. ' +
+        errorMessage(error);
+}
 export function IssueDetails({ id, onClose }: { id: string; onClose: () => void }) {
   const query = useIssue(id);
   // The properties and activity sit below the description: reveal the task with its editor.
@@ -59,12 +65,124 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
           <ErrorState message={errorMessage(query.error)} retry={() => void query.refetch()} />
         </>
       ) : query.data ? (
-        <Editor key={query.data.id} issue={query.data} onClose={onClose} />
+        <>
+          {query.error != null && (
+            <ErrorState message={taskReadMessage(query.error)} retry={() => void query.refetch()} />
+          )}
+          <Editor
+            key={query.data.id}
+            issue={query.data}
+            onClose={onClose}
+            unavailable={query.error instanceof ApiError && query.error.status === 404}
+          />
+        </>
       ) : null}
     </section>
   );
 }
-function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void }) {
+function useTaskAction(
+  issue: IssueDetail,
+  unavailable: boolean,
+  target: string,
+  relationType: string,
+  onRelationCreated: () => void,
+) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { kind: string; data?: unknown }) => {
+      if (unavailable)
+        throw new ApiError(404, 'TASK_UNAVAILABLE', 'Confirm this task before changing it.');
+      if (input.kind === 'subscription')
+        return api(`/v1/issues/${issue.id}/subscription`, {
+          method: issue.subscribed ? 'DELETE' : 'POST',
+        });
+      if (input.kind === 'relation') {
+        const other = await api<Issue>('/v1/issues/' + encodeURIComponent(target));
+        return api(`/v1/issues/${issue.id}/relations`, {
+          method: 'POST',
+          json: { target_id: other.id, type: relationType },
+        });
+      }
+      if (input.kind === 'unlink') return api('/v1/relations/' + input.data, { method: 'DELETE' });
+      if (input.kind === 'export')
+        return api(`/v1/issues/${issue.id}/export/github`, { method: 'POST' });
+    },
+    onSuccess: (_result, variables) => {
+      void invalidateTaskDetails(client, issue.id);
+      void client.invalidateQueries({ queryKey: ['notifications'] });
+      if (variables.kind === 'relation') {
+        onRelationCreated();
+      }
+    },
+  });
+}
+function TaskHeader({
+  catalog,
+  issue,
+  draft,
+  onError,
+  onClose,
+}: {
+  catalog: Catalog | undefined;
+  issue: IssueDetail;
+  draft: { title: string; description: string };
+  onError: (message: string) => void;
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <header className="issue-detail-toolbar" data-page-header>
+      <div className="breadcrumb">
+        <Layers size={14} />
+        <span>{catalog?.teams.find((t) => t.id === issue.team_id)?.name}</span>
+        <span className="muted">/</span>
+        <span>{issue.key}</span>
+      </div>
+      <div className="toolbar-actions">
+        <ActionMenu
+          label="Task actions"
+          items={copyActions({
+            title: draft.title,
+            body: draft.description,
+            key: issue.key,
+            path: '/tasks/' + issue.id,
+            kind: issue.kind === 'epic' ? 'epic' : 'task',
+          })}
+        />
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Copy task link"
+          onClick={() => {
+            void navigator.clipboard
+              .writeText(window.location.origin + '/tasks/' + issue.id)
+              .then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              })
+              .catch(() =>
+                onError('Clipboard is unavailable. Copy the address from your browser.'),
+              );
+          }}
+        >
+          {copied ? <Check size={15} /> : <Copy size={15} />}
+        </Button>
+        <Button variant="ghost" size="icon" aria-label="Close task" onClick={onClose}>
+          <X size={17} />
+        </Button>
+      </div>
+    </header>
+  );
+}
+function Editor({
+  issue,
+  onClose,
+  unavailable,
+}: {
+  issue: IssueDetail;
+  onClose: () => void;
+  unavailable: boolean;
+}) {
   const { data: catalog } = useCatalog(),
     { data: me } = useMe(),
     client = useQueryClient();
@@ -77,11 +195,10 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
     [target, setTarget] = useState(''),
     [relationType, setRelationType] = useState('blocks'),
     [subissue, setSubissue] = useState(false),
-    [copied, setCopied] = useState(false),
     [localError, setLocalError] = useState<string | null>(null);
   const mutation = useIssueUpdate(),
     busy = useIssueWriteBusy(),
-    readOnly = me?.role === 'viewer';
+    readOnly = unavailable || me?.role === 'viewer';
   const propertyLock = useRef(false);
   const [propertyPending, setPropertyPending] = useState(false);
   const propertiesDisabled = readOnly || busy || propertyPending;
@@ -104,31 +221,9 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
     if (!dirty || window.confirm('Discard the local title and description edits?'))
       document.discard();
   }
-  const action = useMutation({
-    mutationFn: async (input: { kind: string; data?: unknown }) => {
-      if (input.kind === 'subscription')
-        return api(`/v1/issues/${issue.id}/subscription`, {
-          method: issue.subscribed ? 'DELETE' : 'POST',
-        });
-      if (input.kind === 'relation') {
-        const other = await api<Issue>('/v1/issues/' + encodeURIComponent(target));
-        return api(`/v1/issues/${issue.id}/relations`, {
-          method: 'POST',
-          json: { target_id: other.id, type: relationType },
-        });
-      }
-      if (input.kind === 'unlink') return api('/v1/relations/' + input.data, { method: 'DELETE' });
-      if (input.kind === 'export')
-        return api(`/v1/issues/${issue.id}/export/github`, { method: 'POST' });
-    },
-    onSuccess: (_result, variables) => {
-      void invalidateTaskDetails(client, issue.id);
-      void client.invalidateQueries({ queryKey: ['notifications'] });
-      if (variables.kind === 'relation') {
-        setRelationOpen(false);
-        setTarget('');
-      }
-    },
+  const action = useTaskAction(issue, unavailable, target, relationType, () => {
+    setRelationOpen(false);
+    setTarget('');
   });
   async function attach(file: File) {
     let reservation:
@@ -174,47 +269,13 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
       importedImages={issue.imported_images}
       onDisplayedAttachments={setDisplayedAttachments}
     >
-      <header className="issue-detail-toolbar" data-page-header>
-        <div className="breadcrumb">
-          <Layers size={14} />
-          <span>{catalog?.teams.find((t) => t.id === issue.team_id)?.name}</span>
-          <span className="muted">/</span>
-          <span>{issue.key}</span>
-        </div>
-        <div className="toolbar-actions">
-          <ActionMenu
-            label="Task actions"
-            items={copyActions({
-              title: draft.title,
-              body: draft.description,
-              key: issue.key,
-              path: '/tasks/' + issue.id,
-              kind: issue.kind === 'epic' ? 'epic' : 'task',
-            })}
-          />
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Copy task link"
-            onClick={() => {
-              void navigator.clipboard
-                .writeText(window.location.origin + '/tasks/' + issue.id)
-                .then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                })
-                .catch(() =>
-                  setLocalError('Clipboard is unavailable. Copy the address from your browser.'),
-                );
-            }}
-          >
-            {copied ? <Check size={15} /> : <Copy size={15} />}
-          </Button>
-          <Button variant="ghost" size="icon" aria-label="Close task" onClick={onClose}>
-            <X size={17} />
-          </Button>
-        </div>
-      </header>
+      <TaskHeader
+        catalog={catalog}
+        issue={issue}
+        draft={draft}
+        onError={setLocalError}
+        onClose={onClose}
+      />
       <div className="detail-layout">
         <div className="detail-main">
           <DocumentText
@@ -256,7 +317,12 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
               ))}
             </section>
           )}
-          <TaskActivity issue={issue} readOnly={readOnly} action={action} />
+          <TaskActivity
+            issue={issue}
+            readOnly={readOnly}
+            action={action}
+            unavailable={unavailable}
+          />
         </div>
         <aside className="detail-properties" aria-label="Task properties">
           <IssueProperties
@@ -332,7 +398,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
             onChange={(e) => setTarget(e.target.value)}
             required
           />
-          {action.error && <ErrorState message={errorMessage(action.error)} />}
+          {action.error != null && <ErrorState message={errorMessage(action.error)} />}
           <Button variant="default" type="submit" disabled={!target.trim() || action.isPending}>
             Link task
           </Button>
@@ -562,24 +628,20 @@ function useCommentDraft(issue: IssueDetail) {
       setCommentStorageError(true);
     }
   }
-  useEffect(() => {
-    if (!commentStorageError || !comment) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [comment, commentStorageError]);
 
   const commentRevision = useRef(0);
   const commentAction = useMutation({
     mutationFn: (input: {
       data: unknown;
       revision: number;
-      commentDraft: RecoveryDraft | null;
+      commentDraft: RecoveryDraft;
       kind: string;
-    }) => api(`/v1/issues/${issue.id}/comments`, { method: 'POST', json: { body: input.data } }),
+    }) =>
+      api(`/v1/issues/${issue.id}/comments`, {
+        method: 'POST',
+        json: { body: input.data },
+        headers: { 'idempotency-key': 'comment:' + input.commentDraft.valueVersion },
+      }),
     onSuccess: (_result, input) => {
       void invalidateTaskDetails(client, issue.id);
       void client.invalidateQueries({ queryKey: ['notifications'] });
@@ -593,32 +655,36 @@ function useCommentDraft(issue: IssueDetail) {
       if (input.revision === commentRevision.current) setComment('');
     },
   });
-  return {
-    comment,
-    changeComment,
-    commentStorageError,
-    commentRevision,
-    commentAction,
-    commentKey,
-  };
+  function submitComment() {
+    if (!comment.trim() || commentAction.isPending) return;
+    let saved = draftPersistence.capture(commentKey);
+    if (!saved?.valueVersion || saved.value !== comment) {
+      changeComment(comment);
+      saved = draftPersistence.capture(commentKey);
+    }
+    if (!saved?.valueVersion) return;
+    commentAction.mutate({
+      kind: 'comment',
+      data: comment,
+      revision: commentRevision.current,
+      commentDraft: saved,
+    });
+  }
+  return { comment, changeComment, commentStorageError, commentAction, submitComment };
 }
 function TaskActivity({
   issue,
   readOnly,
   action,
+  unavailable,
 }: {
   issue: IssueDetail;
   readOnly: boolean;
   action: TaskAction;
+  unavailable: boolean;
 }) {
-  const {
-    comment,
-    changeComment,
-    commentStorageError,
-    commentRevision,
-    commentAction,
-    commentKey,
-  } = useCommentDraft(issue);
+  const { comment, changeComment, commentStorageError, commentAction, submitComment } =
+    useCommentDraft(issue);
   return (
     <section className="detail-section activity-section">
       <header>
@@ -626,7 +692,7 @@ function TaskActivity({
         <Button
           variant="ghost"
           size="sm"
-          disabled={action.isPending}
+          disabled={unavailable || action.isPending}
           onClick={() => action.mutate({ kind: 'subscription' })}
         >
           {issue.subscribed ? <BellOff size={14} /> : <Bell size={14} />}{' '}
@@ -652,13 +718,7 @@ function TaskActivity({
           className="comment-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (comment.trim())
-              commentAction.mutate({
-                kind: 'comment',
-                data: comment,
-                revision: commentRevision.current,
-                commentDraft: draftPersistence.capture(commentKey),
-              });
+            submitComment();
           }}
         >
           <Textarea
@@ -684,8 +744,15 @@ function TaskActivity({
           </div>
         </form>
       )}
-      {commentAction.error && <ErrorState message={errorMessage(commentAction.error)} />}
-      {action.error && <ErrorState message={errorMessage(action.error)} />}
+      {commentAction.error != null && (
+        <ErrorState
+          message={
+            'Comment posting was not confirmed. Your draft is kept; retrying the same draft cannot create a duplicate. ' +
+            errorMessage(commentAction.error)
+          }
+        />
+      )}
+      {action.error != null && <ErrorState message={errorMessage(action.error)} />}
     </section>
   );
 }

@@ -5,7 +5,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthShell } from './shell';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { Button, Input, ErrorState, Loading } from '@/shared/ui';
-import { api, errorMessage, ApiError } from '@/shared/api/client';
+import { api, errorMessage, ApiError, resumeSharedSignIn } from '@/shared/api/client';
+import { clearBrowserSession } from '@/entities/workspace';
 type SignInOptions = {
   passwordReset: boolean;
   sharedSignIn: boolean;
@@ -16,14 +17,7 @@ type SignInOptions = {
 export function LoginPage() {
   const options = useQuery({
     queryKey: ['account-options'],
-    queryFn: () =>
-      api<{
-        passwordReset: boolean;
-        sharedSignIn: boolean;
-        sharedReturnUrl?: string;
-        conlocaSignInUrl?: string;
-        recoveryUrl?: string;
-      }>('/auth/options'),
+    queryFn: () => api<SignInOptions>('/auth/options'),
   });
   if (options.isPending)
     return (
@@ -31,15 +25,29 @@ export function LoginPage() {
         <Loading label="Loading sign-in options" />
       </AuthShell>
     );
-  if (options.error)
+  if (options.error && !options.data)
     return (
       <AuthShell title="Sign-in is unavailable">
         <ErrorState message={errorMessage(options.error)} retry={() => void options.refetch()} />
       </AuthShell>
     );
-  return <LoginForm options={options.data} />;
+  return (
+    <LoginForm
+      options={options.data!}
+      optionsError={options.error}
+      retryOptions={() => void options.refetch()}
+    />
+  );
 }
-function LoginForm({ options }: { options: SignInOptions }) {
+function LoginForm({
+  options,
+  optionsError,
+  retryOptions,
+}: {
+  options: SignInOptions;
+  optionsError: unknown;
+  retryOptions: () => void;
+}) {
   const navigate = useNavigate();
   const location = useLocation(),
     passwordId = useId(),
@@ -52,12 +60,14 @@ function LoginForm({ options }: { options: SignInOptions }) {
     [password, setPassword] = useState(''),
     [mfaToken, setMfaToken] = useState(''),
     [mfaRequired, setMfaRequired] = useState(false),
+    [handoffReady, setHandoffReady] = useState(false),
     client = useQueryClient();
   const mutation = useMutation({
     mutationFn: (input: { email: string; password: string; mfa_token?: string }) =>
       api<{ sharedReturnUrl?: string }>('/auth/login', { method: 'POST', json: input }),
     onSuccess: (result) => {
       if (result.sharedReturnUrl) {
+        setHandoffReady(true);
         window.location.assign(
           result.sharedReturnUrl +
             '?' +
@@ -86,6 +96,27 @@ function LoginForm({ options }: { options: SignInOptions }) {
   useEffect(() => {
     if (mfaRequired && !mutation.isPending) mfaInput.current?.focus();
   }, [mfaRequired, mutation.isPending, mutation.error]);
+  if (handoffReady)
+    return (
+      <AuthShell
+        title="Finish shared Glide sign-in"
+        description="Your password was accepted. Complete the shared session to open Tasks and Chat."
+      >
+        <p>
+          If the next page did not open, continue here. You do not need to enter your password
+          again.
+        </p>
+        <Button
+          variant="default"
+          onClick={() => {
+            resumeSharedSignIn();
+            void client.invalidateQueries({ queryKey: ['me'] });
+          }}
+        >
+          Finish shared Glide sign-in
+        </Button>
+      </AuthShell>
+    );
   return (
     <AuthShell
       title="Welcome back"
@@ -105,9 +136,18 @@ function LoginForm({ options }: { options: SignInOptions }) {
         </>
       }
     >
+      {optionsError != null && (
+        <ErrorState
+          message={
+            'Could not refresh sign-in options. Your entered details are kept. ' +
+            errorMessage(optionsError)
+          }
+          retry={retryOptions}
+        />
+      )}
       <ConlocaEntry
         url={options.conlocaSignInUrl}
-        pending={mutation.isPending}
+        pending={mutation.isPending || Boolean(optionsError)}
         path={location.pathname + location.search + location.hash}
       />
       <form
@@ -131,16 +171,17 @@ function LoginForm({ options }: { options: SignInOptions }) {
         }}
         onSubmit={(e) => {
           e.preventDefault();
-          if (submitting.current) return;
+          if (submitting.current || optionsError) return;
           // Browser autofill can update the fields without a React change event.
           const data = new FormData(e.currentTarget);
           const address = data.get('email'),
             secret = data.get('password');
           if (typeof address !== 'string' || typeof secret !== 'string') return;
+          const code = data.get('mfa_token');
           const input = {
             email: address.trim(),
             password: secret,
-            ...(mfaRequired ? { mfa_token: String(data.get('mfa_token') || '').trim() } : {}),
+            ...(mfaRequired ? { mfa_token: typeof code === 'string' ? code.trim() : '' } : {}),
           };
           setEmail(input.email);
           setPassword(input.password);
@@ -249,7 +290,7 @@ function LoginForm({ options }: { options: SignInOptions }) {
           className="auth-submit"
           variant="default"
           type="submit"
-          disabled={mutation.isPending}
+          disabled={mutation.isPending || Boolean(optionsError)}
         >
           {mutation.isPending ? 'Signing in…' : 'Continue'}
           <ArrowRight size={18} aria-hidden="true" />
@@ -306,8 +347,8 @@ export function GlideAccessDeniedPage({
   const client = useQueryClient();
   const logout = useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST', json: { logout_proof: logoutProof } }),
-    onSuccess: () => {
-      client.clear();
+    onSuccess: async () => {
+      await clearBrowserSession(client);
       window.location.assign(
         window.location.pathname + window.location.search + window.location.hash,
       );
@@ -366,7 +407,10 @@ export function InvitePage() {
     );
   if (options.data.sharedSignIn)
     return (
-      <AuthShell title="Join your team." description="Accept your invitation to Tasks.">
+      <AuthShell
+        title="This password invitation is no longer used"
+        description="Tasks uses your shared Glide account."
+      >
         <p>
           Tasks uses your Glide account. Ask your workspace owner to add your Glide account to
           Tasks. This link cannot create a separate password account.

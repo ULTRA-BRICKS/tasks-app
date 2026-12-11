@@ -113,3 +113,14 @@ Use this explicit operator path for a requested new teammate. Do not turn shared
 4. Add the reported `proposedBinding` to the existing declarative identity map in glide-infra, preserving every existing binding. Use the normal reviewed PR, CI and deployment procedure. A database row alone does not grant shared sign-in. Verify the person's current `/me` identity and workspace through their normal login after deployment.
 
 The source entry point is `bun scripts/glide-member.mjs --help`; the native package supplies `tasks-glide-member`. There is no public provisioning HTTP endpoint. This release does not execute the procedure for any production account.
+
+
+### Recovery after an interrupted browser action
+
+After password acceptance, Tasks keeps an explicit **Finish shared Glide sign-in** action until the browser completes the Chat continuation. A retry reads the current native session again and obtains a fresh handoff; it does not submit the password again. Sign-in capabilities are independent of the account epoch, and a failed background capability refresh preserves the entered credentials and MFA code while submission is paused.
+
+A confirmed logout immediately deactivates the current document actor and removes private queries, including when a before-unload warning cancels navigation. The browser cookie is still governed by native revocation, so a delayed logout response cannot erase a later session. Reload or an explicit sign-in begins a new account check.
+
+Comment submissions use the persisted exact draft revision as their idempotency key. If a response is lost, retrying that same revision after reload retrieves its original committed result. Editing produces a new revision. A comment with no working browser-storage copy retains a document-level before-unload warning even if authentication removes the editor; signed-out pages never display its text.
+
+The Slack member importer can still map and synchronize existing members in shared mode, but it refuses to create new password-only accounts. Use the explicit Glide membership procedure above for new access.

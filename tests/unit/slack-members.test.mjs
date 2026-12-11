@@ -291,3 +291,30 @@ test('the Slack mapping never exceeds the 100 entries the settings schema accept
     await f.close();
   }
 }, 120000);
+
+test('shared Glide mode refuses new Slack-only accounts but preserves existing profile mappings', async () => {
+  const f = await fixture();
+  try {
+    const setup = options(f, slackApi(), { apply: true });
+    Object.assign(setup.env, {
+      APP_URL: 'https://tasks.glide.vc',
+      GLIDE_AUTH_URL: 'http://127.0.0.1:8065',
+      GLIDE_AUTH_PUBLIC_URL: 'https://chat.glide.vc',
+      GLIDE_AUTH_COOKIE_DOMAIN: 'glide.vc',
+      GLIDE_AUTH_WORKSPACE_ID: f.init.workspace_id,
+      GLIDE_AUTH_USER_MAP: JSON.stringify({ ['a'.repeat(26)]: f.init.user_id }),
+    });
+    const report = await importSlackMembers(setup);
+    expect(report.created).toEqual([]);
+    expect(report.failed).toEqual([
+      { email: 'new.one@example.test', code: 'SHARED_SIGNIN_ENABLED' },
+      { email: 'new.two@example.test', code: 'SHARED_SIGNIN_ENABLED' },
+    ]);
+    expect(await emails(f)).toEqual(['owner@example.test']);
+    expect(report.existing).toEqual(['owner@example.test']);
+    expect(report.mapped).toBe(1);
+    expect(report.sync.counts.mapped).toBe(1);
+  } finally {
+    await f.close();
+  }
+});

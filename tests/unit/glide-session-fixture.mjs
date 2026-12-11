@@ -8,6 +8,15 @@ export const SUBJECT = 'a'.repeat(26);
 export const SESSION = 'b'.repeat(26);
 function nativeLoginResponse(native, options) {
   const input = JSON.parse(options.body);
+  native.loginInputs.push(input);
+  if (
+    native.expectedLogin &&
+    (input.login_id !== native.expectedLogin.login_id ||
+      input.password !== native.expectedLogin.password)
+  )
+    throw new Error('Unexpected native credential payload');
+  if (options.headers['x-requested-with'] !== 'XMLHttpRequest')
+    throw new Error('Native browser cookie request header missing');
   if (native.expectedMfaToken && input.token !== native.expectedMfaToken)
     return Response.json({ id: 'api.user.check_user_mfa.bad_code.app_error' }, { status: 401 });
   if (native.loginError) return Response.json({ id: native.loginError }, { status: 401 });
@@ -38,17 +47,24 @@ export async function sharedFixture() {
   const native = {
     status: 200,
     calls: [],
+    loginInputs: [],
     user: { id: SUBJECT, delete_at: 0, email: 'a-different-address@example.test', is_bot: false },
   };
   const glideFetch = async (url, options) => {
     native.calls.push({ url, method: options.method || 'GET' });
     if (options.redirect !== 'error') throw new Error('Redirects must be refused');
-    if (url.endsWith('/login')) return nativeLoginResponse(native, options);
+    const login = url === env.GLIDE_AUTH_URL + '/api/v4/users/login' && options.method === 'POST';
+    const me =
+      url === env.GLIDE_AUTH_URL + '/api/v4/users/me' &&
+      (!options.method || options.method === 'GET');
+    const logout = url === env.GLIDE_AUTH_URL + '/api/v4/users/logout' && options.method === 'POST';
+    if (!login && !me && !logout) throw new Error('Unexpected native endpoint or method');
+    if (login) return nativeLoginResponse(native, options);
     if (options.headers.authorization !== 'Bearer ' + (native.token || SESSION))
       throw new Error('Unexpected token');
     if (native.status !== 200) return new Response(null, { status: native.status });
-    if (url === env.GLIDE_AUTH_URL + '/api/v4/users/me') return Response.json(native.user);
-    if (url === env.GLIDE_AUTH_URL + '/api/v4/users/logout') {
+    if (me) return Response.json(native.user);
+    if (logout) {
       native.status = 401;
       return Response.json({ status: 'OK' });
     }

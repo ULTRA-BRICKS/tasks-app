@@ -1,3 +1,5 @@
+import type { Actor } from '@tickets/contracts';
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -73,6 +75,25 @@ function assertResponse(
     data?.error?.details,
   );
 }
+function assertActor(value: unknown): asserts value is Actor {
+  const actor = value as Partial<Actor> | null;
+  if (
+    !actor ||
+    typeof actor !== 'object' ||
+    ![actor.id, actor.workspace_id].every((id) => typeof id === 'string' && id.length > 0) ||
+    typeof actor.name !== 'string' ||
+    typeof actor.email !== 'string' ||
+    !['owner', 'admin', 'member', 'viewer'].includes(String(actor.role)) ||
+    !['session', 'token'].includes(String(actor.auth_type)) ||
+    !Array.isArray(actor.scopes) ||
+    !actor.scopes.every((scope) => typeof scope === 'string')
+  )
+    throw new ApiError(
+      0,
+      'INVALID_IDENTITY_RESPONSE',
+      'Could not confirm the signed-in account. Retry to continue; your unsaved changes are kept.',
+    );
+}
 /** One instance belongs to one document. Its accepted actor can never become another actor. */
 export function createApiClient(
   send: (path: string, init: RequestInit) => Promise<Response> = (path, init) => fetch(path, init),
@@ -82,6 +103,8 @@ export function createApiClient(
   let identityEpoch = 0;
   let identityTransition = false;
   let loginPending = false;
+  let handoffReady = false;
+  let signedOut = false;
   const loginWaiters = new Set<() => void>();
   function setBrowserIdentity(identity: string | undefined) {
     if (identityTransition) return false;
@@ -99,6 +122,7 @@ export function createApiClient(
   }
   function finishLogin() {
     loginPending = false;
+    handoffReady = false;
     for (const finish of loginWaiters) finish();
     loginWaiters.clear();
   }
@@ -126,6 +150,9 @@ export function createApiClient(
     });
   }
   function assertDocument(path: string) {
+    if (path === '/auth/options') return;
+    if (path === '/v1/me' && signedOut)
+      throw new ApiError(401, 'SIGNED_OUT', 'This page has signed out. Sign in to continue.');
     if (identityTransition) throw path === '/v1/me' ? reloadRequired() : changed();
     if (pinnedIdentity && !activeIdentity && !publicPaths.has(path)) throw changed();
   }
@@ -133,36 +160,41 @@ export function createApiClient(
     if (loginPending)
       throw new ApiError(409, 'SIGNIN_PENDING', 'Wait for the current sign-in attempt.');
     loginPending = true;
+    handoffReady = false;
+    signedOut = false;
     identityEpoch += 1;
   }
-  async function read(path: string, init: RequestInit, startedEpoch: number, isLogin: boolean) {
-    const endpoint = '/api' + path;
+  async function read(path: string, init: RequestInit) {
     try {
-      const response = await send(endpoint, init);
+      const response = await send('/api' + path, init);
       const text = await response.text();
-      return { response, text };
+      return { ok: true as const, response, text };
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      if (!isLogin && startedEpoch !== identityEpoch) throw changed();
-      if (path === '/v1/me') setBrowserIdentity(undefined);
-      throw new ApiError(
-        0,
-        'NETWORK_UNAVAILABLE',
-        `Cannot reach ${endpoint.split(/[?#]/, 1)[0]}. Check the API process and network; your unsaved changes are kept.`,
-      );
+      return { ok: false as const };
     }
   }
-  async function retrySupersededRead(
+  function retrySupersededRead(
     path: string,
     startedEpoch: number,
     isLogin: boolean,
     signal?: AbortSignal | null,
   ) {
-    // Cookie headers can precede the continuation body. No focus read may publish a new actor first.
-    if (path === '/v1/me') await waitForLogin(signal);
-    if (isLogin || startedEpoch === identityEpoch) return false;
+    if (isLogin || path === '/auth/options' || startedEpoch === identityEpoch) return false;
     if (path === '/v1/me' && !identityTransition && !signal?.aborted) return true;
     throw changed();
+  }
+  function acceptRead(result: Awaited<ReturnType<typeof read>>, path: string) {
+    if (!result.ok)
+      throw new ApiError(
+        0,
+        'NETWORK_UNAVAILABLE',
+        `Cannot reach ${('/api' + path).split(/[?#]/, 1)[0]}. Check the API process and network; your unsaved changes are kept.`,
+      );
+    const data = decodeResponse(result.response, result.text, ('/api' + path).split(/[?#]/, 1)[0]);
+    assertResponse(result.response, data, path);
+    if (path === '/v1/me') assertActor(data);
+    return data;
   }
   async function api<T>(path: string, options: RequestInit & { json?: unknown } = {}): Promise<T> {
     assertDocument(path);
@@ -173,36 +205,50 @@ export function createApiClient(
     const startedEpoch = identityEpoch;
     let keepHandoff = false;
     try {
-      const result = await read(
-        path,
-        {
-          ...init,
-          credentials: 'same-origin',
-          headers: requestHeaders(init, json, path === '/v1/me' ? undefined : activeIdentity),
-          body: json !== undefined ? JSON.stringify(json) : init.body,
-        },
-        startedEpoch,
-        isLogin,
-      );
-      if (await retrySupersededRead(path, startedEpoch, isLogin, init.signal))
+      const result = await read(path, {
+        ...init,
+        credentials: 'same-origin',
+        headers: requestHeaders(
+          init,
+          json,
+          ['/v1/me', '/auth/options'].includes(path) ? undefined : activeIdentity,
+        ),
+        body: json !== undefined ? JSON.stringify(json) : init.body,
+      });
+      // A body or transport failure from an old read follows the same login barrier.
+      if (path === '/v1/me') await waitForLogin(init.signal);
+      // No await is allowed between this epoch check and response publication.
+      if (retrySupersededRead(path, startedEpoch, isLogin, init.signal))
         return api<T>(path, options);
-      const data = decodeResponse(
-        result.response,
-        result.text,
-        ('/api' + path).split(/[?#]/, 1)[0],
-      );
-      assertResponse(result.response, data, path);
+      const data = acceptRead(result, path);
       keepHandoff = isLogin && typeof data?.sharedReturnUrl === 'string';
+      handoffReady ||= keepHandoff;
       return data as T;
+    } catch (error) {
+      if (path === '/v1/me' && error instanceof ApiError) setBrowserIdentity(undefined);
+      throw error;
     } finally {
       if (isLogin && !keepHandoff) finishLogin();
     }
   }
-  return { api, setBrowserIdentity };
+  function resumeSharedSignIn() {
+    if (!handoffReady) return false;
+    finishLogin();
+    return true;
+  }
+  function completeBrowserLogout() {
+    setBrowserIdentity(undefined);
+    signedOut = true;
+    identityEpoch += 1;
+    finishLogin();
+  }
+  return { api, setBrowserIdentity, resumeSharedSignIn, completeBrowserLogout };
 }
 const browserClient = createApiClient();
 export const api = browserClient.api;
 export const setBrowserIdentity = browserClient.setBrowserIdentity;
+export const resumeSharedSignIn = browserClient.resumeSharedSignIn;
+export const completeBrowserLogout = browserClient.completeBrowserLogout;
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
   Actor,
   Catalog,
@@ -9,7 +9,7 @@ import type {
   SavedView,
 } from '@tickets/contracts';
 import { useEffect } from 'react';
-import { api, ApiError, setBrowserIdentity } from '@/shared/api/client';
+import { api, ApiError, setBrowserIdentity, completeBrowserLogout } from '@/shared/api/client';
 export const useMe = () => {
   const client = useQueryClient();
   useEffect(() => {
@@ -104,3 +104,13 @@ export function moduleEnabled(catalog: Catalog | undefined, id: string) {
   return catalog?.modules.some((m) => m.id === id && m.enabled) ?? false;
 }
 export { PersonCardById, PersonChip } from './person-chip';
+
+/** Revoke succeeded: remove private UI even if the subsequent document navigation is cancelled. */
+export async function clearBrowserSession(client: QueryClient) {
+  completeBrowserLogout();
+  await client.cancelQueries();
+  client.removeQueries({
+    predicate: (query) => !['me', 'account-options'].includes(String(query.queryKey[0])),
+  });
+  await client.resetQueries({ queryKey: ['me'] });
+}

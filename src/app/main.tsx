@@ -111,7 +111,13 @@ function useWorkspaceGate(me: ReturnType<typeof useMe>) {
   // React Query resets an error-only query to pending during refetch. Keep the current
   // sign-in/denial component mounted so focus reads cannot discard MFA or account review state.
   const transient = Boolean(
-    me.error && !(me.error instanceof ApiError && me.error.status > 0 && me.error.status < 500),
+    me.error &&
+    !(
+      me.error instanceof ApiError &&
+      me.error.status > 0 &&
+      me.error.status < 500 &&
+      !['GLIDE_HANDOFF_REQUIRED', 'ACCOUNT_RELOAD_REQUIRED'].includes(me.error.code)
+    ),
   );
   const gate = denied ? (me.error as ApiError) : me.isPending || transient ? previousGate : null;
   return { gate, transient };

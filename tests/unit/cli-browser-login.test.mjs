@@ -1475,3 +1475,16 @@ test('an EROFS config directory falls back to an unlocked in-place write, and a 
   expect(missing.code).toBe('EROFS');
   expect(await readdir(empty)).toEqual([]);
 });
+
+test('a pending device deadline does not claim that browser approval was missing', async () => {
+  const result = await run(
+    ['auth', 'login', '--url', fake.url.origin, '--device', '--login-timeout', '1'],
+    { env: {} },
+  );
+  expect(errorCode(result)).toBe('LOGIN_TIMEOUT');
+  expect(result.err).toContain(
+    'Could not complete CLI sign-in before the deadline. Approval may already be recorded. Run login again.',
+  );
+  expect(result.err).not.toContain('waiting for the code to be approved');
+  expect(await absent(join(result.dir, 'config.json'))).toBe(true);
+});

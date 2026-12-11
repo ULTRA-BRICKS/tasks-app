@@ -1,3 +1,4 @@
+import { rejection } from './rejection.mjs';
 import { test, expect, setSystemTime } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { sharedFixture, SUBJECT, SESSION } from './glide-session-fixture.mjs';
@@ -92,7 +93,9 @@ test('global logout revokes the authority and preserves exact origin checks', as
     expect(
       loggedOut.response.headers
         .getSetCookie()
-        .some((line) => /^(MMAUTHTOKEN|MMUSERID|MMCSRF|GLIDE_AUTH_HANDOFF)=/.test(line)),
+        .some((line) =>
+          /^(MMAUTHTOKEN|MMUSERID|MMCSRF|GLIDE_AUTH_HANDOFF|GLIDE_AUTH_READY)=/.test(line),
+        ),
     ).toBe(false);
     expect((await f.request('/api/v1/me')).response.status).toBe(401);
   } finally {
@@ -103,6 +106,7 @@ test('global logout revokes the authority and preserves exact origin checks', as
 test('password and MFA use native identity and preserve the native session lifetime', async () => {
   const f = await sharedFixture();
   try {
+    f.native.expectedLogin = { login_id: 'username', password: 'native-password' };
     f.native.loginError = 'mfa.validate_token.authenticate.app_error';
     const challenge = await f.request('/api/auth/login', {
       method: 'POST',
@@ -122,6 +126,11 @@ test('password and MFA use native identity and preserve the native session lifet
       data: { email: 'username', password: 'native-password', mfa_token: '123456' },
     });
     expect(accepted.response.status).toBe(200);
+    expect(f.native.loginInputs).toEqual([
+      { login_id: 'username', password: 'native-password' },
+      { login_id: 'username', password: 'native-password', token: '000000' },
+      { login_id: 'username', password: 'native-password', token: '123456' },
+    ]);
     expect(accepted.body.user.id).toBe(f.init.user_id);
     expect(accepted.body.sharedReturnUrl).toBe('https://chat.glide.vc/glide/auth/continue');
     const cookies = accepted.response.headers.getSetCookie();
@@ -201,16 +210,21 @@ test('shared configuration requires secure controlled origins and unique explici
       }),
     }),
   ).toThrow();
+  let nativeCalls = 0;
   const resolve = requestCredentials(env, () => {
+    nativeCalls++;
     throw new Error('No native call expected');
   });
-  await expect(
-    resolve(
-      new Request(env.APP_URL, {
-        headers: { cookie: 'MMAUTHTOKEN=' + SESSION + '; MMAUTHTOKEN=' + 'd'.repeat(26) },
-      }),
+  expect(
+    await rejection(
+      resolve(
+        new Request(env.APP_URL, {
+          headers: { cookie: 'MMAUTHTOKEN=' + SESSION + '; MMAUTHTOKEN=' + 'd'.repeat(26) },
+        }),
+      ),
     ),
-  ).rejects.toThrow();
+  ).toMatchObject({ status: 401, code: 'GLIDE_SESSION_INVALID' });
+  expect(nativeCalls).toBe(0);
 });
 
 test('MCP consent uses the shared browser session and rejects stale-account approval', async () => {
@@ -415,23 +429,27 @@ test('CLI native proof is randomized and authenticated to its exact grant and ac
       { userId: 'other-user' },
       { workspaceId: 'other-workspace' },
     ]) {
-      await expect(
+      expect(
+        await rejection(
+          validateGlideApproval(
+            { ...binding, ...override, ciphertext },
+            glideAuthSettings(f.env),
+            f.env.AUTH_SECRET,
+            f.glideFetch,
+          ),
+        ),
+      ).toMatchObject({ code: 'invalid_grant' });
+    }
+    expect(
+      await rejection(
         validateGlideApproval(
-          { ...binding, ...override, ciphertext },
+          { ...binding, ciphertext },
           glideAuthSettings(f.env),
-          f.env.AUTH_SECRET,
+          'changed-signing-secret',
           f.glideFetch,
         ),
-      ).rejects.toMatchObject({ code: 'invalid_grant' });
-    }
-    await expect(
-      validateGlideApproval(
-        { ...binding, ciphertext },
-        glideAuthSettings(f.env),
-        'changed-signing-secret',
-        f.glideFetch,
       ),
-    ).rejects.toMatchObject({ code: 'invalid_grant' });
+    ).toMatchObject({ code: 'invalid_grant' });
     expect(f.native.calls).toHaveLength(before);
     const valid = await validateGlideApproval(
       { ...binding, ciphertext },
@@ -748,12 +766,14 @@ test('operator provisioning is dry-run first, explicit-ID only, and preserves ex
     expect((await provisionGlideMember(f.db, { ...input, apply: true })).proposedBinding).toEqual({
       [input.subject]: input.userId,
     });
-    await expect(
-      provisionGlideMember(f.db, { ...input, userId: 'another-id', apply: true }),
-    ).rejects.toMatchObject({ code: 'EMAIL_IN_USE' });
-    await expect(
-      provisionGlideMember(f.db, { ...input, bindings: { [input.subject]: f.init.user_id } }),
-    ).rejects.toMatchObject({ code: 'BINDING_CONFLICT' });
+    expect(
+      await rejection(provisionGlideMember(f.db, { ...input, userId: 'another-id', apply: true })),
+    ).toMatchObject({ code: 'EMAIL_IN_USE' });
+    expect(
+      await rejection(
+        provisionGlideMember(f.db, { ...input, bindings: { [input.subject]: f.init.user_id } }),
+      ),
+    ).toMatchObject({ code: 'BINDING_CONFLICT' });
     expect(
       (await provisionGlideMember(f.db, { ...input, userId: f.init.user_id, apply: true })).role,
     ).toBe('owner');

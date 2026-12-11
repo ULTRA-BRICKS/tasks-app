@@ -16,6 +16,7 @@ const prefix = 'tickets-recovery-v1:';
 const writer = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now());
 const memory = new Map<string, RecoveryDraft | null>();
 const problems = new Map<string, string>();
+const memoryOnly = new Set<string>();
 const writerCounters = new Map<string, number>();
 const listeners = new Set<() => void>();
 const byKey = new Map<string, Map<string, RecoveryDraft>>();
@@ -191,6 +192,94 @@ function load(key: string): string | null {
   memory.set(key, selected);
   return selected?.value ?? null;
 }
+function updatesCurrent(current: RecoveryDraft | null | undefined, submitted?: RecoveryDraft) {
+  return (
+    submitted === undefined ||
+    Boolean(
+      current &&
+      copyIdentity(current) === copyIdentity(submitted) &&
+      (submitted.valueVersion !== undefined || sameClock(clockOf(current), clockOf(submitted))),
+    )
+  );
+}
+function valueFields(
+  value: string | null,
+  old: RecoveryDraft | null | undefined,
+  freshRevision: boolean,
+) {
+  if (value === null) return old?.value != null ? receiptFor(old) : {};
+  return {
+    valueVersion:
+      !freshRevision && old?.value === value && old.valueVersion
+        ? old.valueVersion
+        : crypto.randomUUID(),
+  };
+}
+function recordPath(value: string | null, old: RecoveryDraft | null | undefined) {
+  if (old && (value === null || value === old.value)) return old.path;
+  return typeof location === 'undefined' ? '/drafts' : location.pathname + location.search;
+}
+function nextRecord(
+  key: string,
+  value: string | null,
+  old: RecoveryDraft | null | undefined,
+  freshRevision: boolean,
+): RecoveryDraft {
+  const recordWriter = value === null ? writer + '-ack-' + crypto.randomUUID() : writer;
+  const observed = old ? clockOf(old) : {};
+  // Receipt keys are immutable, but share the page's causal actor so clocks stay bounded.
+  const base = {
+    ...observed,
+    [writer]: Math.max(observed[writer] ?? 0, writerCounters.get(key) ?? 0),
+  };
+  const nextClock = advanceClock(base, writer);
+  writerCounters.set(key, nextClock[writer]);
+  return {
+    key,
+    value,
+    writer: recordWriter,
+    clock: nextClock,
+    ...valueFields(value, old, freshRevision),
+    updatedAt: Math.max(Date.now(), (old?.updatedAt ?? 0) + 1),
+    path: recordPath(value, old),
+  };
+}
+function persistRecord(item: RecoveryDraft, updateCurrent: boolean) {
+  const serialized = JSON.stringify(item);
+  let session = false,
+    durable = false;
+  try {
+    if (updateCurrent) {
+      if (item.value === null) sessionStorage.removeItem(item.key);
+      else sessionStorage.setItem(item.key, serialized);
+      session = true;
+    }
+  } catch {}
+  try {
+    localStorage.setItem(physical(item.key, item.writer), serialized);
+    durable = true;
+  } catch {}
+  return { session, durable };
+}
+function storageOutcome(
+  item: RecoveryDraft,
+  updateCurrent: boolean,
+  session: boolean,
+  durable: boolean,
+) {
+  if (updateCurrent) {
+    if (item.value === null || session || durable) memoryOnly.delete(item.key);
+    else memoryOnly.add(item.key);
+  }
+  if (durable) problems.delete(item.key);
+  else
+    problems.set(
+      item.key,
+      session
+        ? 'Only a tab-session copy is available. Export before closing the tab.'
+        : 'Storage is unavailable. Keep this page open and export your drafts now.',
+    );
+}
 function write(
   key: string,
   value: string | null,
@@ -200,67 +289,12 @@ function write(
   load(key);
   const current = memory.get(key),
     old = submitted ?? current;
-  const updateCurrent =
-    submitted === undefined ||
-    Boolean(
-      current &&
-      copyIdentity(current) === copyIdentity(submitted) &&
-      (submitted.valueVersion !== undefined || sameClock(clockOf(current), clockOf(submitted))),
-    );
-  const recordWriter = value === null ? writer + '-ack-' + crypto.randomUUID() : writer;
-  const observed = old ? clockOf(old) : {};
-  // Receipt records have immutable keys, but share the page's causal actor.
-  // A new actor per receipt would make the clocks grow with every submission.
-  const base = {
-    ...observed,
-    [writer]: Math.max(observed[writer] ?? 0, writerCounters.get(key) ?? 0),
-  };
-  const nextClock = advanceClock(base, writer);
-  writerCounters.set(key, nextClock[writer]);
-  const item = {
-    key,
-    value,
-    writer: recordWriter,
-    clock: nextClock,
-    ...(value === null && old?.value != null ? receiptFor(old) : {}),
-    ...(value !== null
-      ? {
-          valueVersion:
-            !freshRevision && old?.value === value ? old.valueVersion : crypto.randomUUID(),
-        }
-      : {}),
-    updatedAt: Math.max(Date.now(), (old?.updatedAt ?? 0) + 1),
-    path:
-      old && (value === null || value === old.value)
-        ? old.path
-        : typeof location === 'undefined'
-          ? '/drafts'
-          : location.pathname + location.search,
-  };
+  const updateCurrent = updatesCurrent(current, submitted);
+  const item = nextRecord(key, value, old, freshRevision);
   if (updateCurrent) memory.set(key, item);
   indexRecord(item);
-  const serialized = JSON.stringify(item);
-  let session = false,
-    durable = false;
-  try {
-    if (updateCurrent) {
-      if (value === null) sessionStorage.removeItem(key);
-      else sessionStorage.setItem(key, serialized);
-      session = true;
-    }
-  } catch {}
-  try {
-    localStorage.setItem(physical(key, item.writer), serialized);
-    durable = true;
-  } catch {}
-  if (durable) problems.delete(key);
-  else
-    problems.set(
-      key,
-      session
-        ? 'Only a tab-session copy is available. Export before closing the tab.'
-        : 'Storage is unavailable. Keep this page open and export your drafts now.',
-    );
+  const { session, durable } = persistRecord(item, updateCurrent);
+  storageOutcome(item, updateCurrent, session, durable);
   notify();
   if (!session && !durable) throw new Error('Draft remains only in page memory');
 }
@@ -337,6 +371,7 @@ export const draftPersistence = {
         byKey.delete(key);
         writerCounters.delete(key);
         problems.delete(key);
+        memoryOnly.delete(key);
       }
     notify();
   },
@@ -408,4 +443,13 @@ if (typeof window !== 'undefined')
         if (item) indexRecord(item);
       }
     notify();
+  });
+
+// The warning belongs to the document, so losing authentication cannot dispose it with an editor.
+// It reveals no draft text or account identity while the signed-out view is shown.
+if (typeof window !== 'undefined')
+  window.addEventListener('beforeunload', (event) => {
+    if (!memoryOnly.size) return;
+    event.preventDefault();
+    event.returnValue = '';
   });

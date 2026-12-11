@@ -81,7 +81,14 @@ function IssueDraftPage() {
   });
   const frozen = mutation.isPending || Boolean(draft.attempt);
   async function create() {
-    if (lock.current || readOnly || !team || !current.current.title.trim()) return;
+    if (
+      lock.current ||
+      readOnly ||
+      document.querySelector('dialog[open]') ||
+      !team ||
+      !current.current.title.trim()
+    )
+      return;
     lock.current = true;
     const d = current.current;
     const attempt = d.attempt ?? {

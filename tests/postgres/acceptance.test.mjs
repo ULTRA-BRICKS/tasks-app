@@ -23,6 +23,7 @@ await import('../unit/github-slack-issues.test.mjs');
 await import('../unit/github-linear-pairs.test.mjs');
 await import('../unit/linear-worker-inactive.test.mjs');
 await import('../unit/mcp.test.mjs');
+await import('../unit/glide-session.test.mjs');
 test('PostgreSQL acceptance cannot silently use SQLite', async () => {
   const f = await fixture();
   try {
