@@ -693,7 +693,13 @@ function checkPlanningPageProtection() {
     name: 'Exact page-only plan',
     attempt: { key: 'same-request', input: { name: 'Exact page-only plan' } },
   });
+  sessionStorage.setItem(key, 'Known predecessor C');
   first.setPageOnlyDraft(key, value);
+  expect(first.getPageOnlyPredecessor(key, value)).toBe('Known predecessor C');
+  expect(first.getPageOnlyPredecessor(key, 'Different draft B')).toBeUndefined();
+  sessionStorage.setItem(key, 'Newer stored B');
+  first.setPageOnlyDraft(key, value);
+  expect(first.getPageOnlyPredecessor(key, value)).toBe('Known predecessor C');
   expect(first.hasMemoryOnly()).toBe(true);
   const leaving = new Event('beforeunload', { cancelable: true });
   window.dispatchEvent(leaving);
@@ -702,7 +708,9 @@ function checkPlanningPageProtection() {
   expect(first.getPageOnlyDraft(key)).toBe(value);
   expect(first.hasMemoryOnly()).toBe(true);
   first.setPageOnlyDraft(key, null);
+  expect(first.getPageOnlyPredecessor(key, value)).toBeUndefined();
   expect(first.hasMemoryOnly()).toBe(false);
+  sessionStorage.removeItem(key);
 }
 function checkInventoryKinds(session: MemoryStorage, durable: MemoryStorage) {
   const owner = { workspace_id: 'inventory', id: 'owner' };

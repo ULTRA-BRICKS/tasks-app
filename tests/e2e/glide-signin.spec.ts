@@ -1610,12 +1610,13 @@ const creationSurfaces = [
   { path: 'documents', api: 'documents', noun: 'document' },
   { path: 'initiatives', api: 'initiatives', noun: 'initiative' },
 ] as const;
-async function blockDraftRequestStorage(page: Page) {
-  await page.evaluate(() => {
+async function blockDraftRequestStorage(page: Page, clearExisting = true) {
+  await page.evaluate((clear) => {
     const state = window as unknown as { blockedRetryStorage: boolean };
-    for (const store of [sessionStorage, localStorage])
-      for (const key of Object.keys(store))
-        if (/^(plan-draft:|input-draft:|tickets-recovery-v1:)/.test(key)) store.removeItem(key);
+    if (clear)
+      for (const store of [sessionStorage, localStorage])
+        for (const key of Object.keys(store))
+          if (/^(plan-draft:|input-draft:|tickets-recovery-v1:)/.test(key)) store.removeItem(key);
     const setSession = Storage.prototype.setItem.bind(sessionStorage),
       setLocal = Storage.prototype.setItem.bind(localStorage);
     state.blockedRetryStorage = true;
@@ -1624,7 +1625,7 @@ async function blockDraftRequestStorage(page: Page) {
         throw new DOMException('Synthetic full draft storage', 'QuotaExceededError');
       return (this === localStorage ? setLocal : setSession)(key, value);
     };
-  });
+  }, clearExisting);
 }
 async function restoreDraftRequestStorage(page: Page) {
   await page.evaluate(() => {
@@ -1873,24 +1874,51 @@ test('an old planning PATCH cannot clear newer page-only work after a route remo
   }
 });
 
-for (const retained of [false, true]) {
-  test(`a confirmed planning PATCH releases its own recovery after ${retained ? 'Activity reconnect' : 'route navigation'}`, async ({
+for (const recovery of [
+  'route navigation',
+  'reopen before commit',
+  'same-account recovery',
+] as const) {
+  test(`a confirmed planning PATCH releases its own recovery after ${recovery}`, async ({
     page,
   }) => {
-    test.skip(phase === 'before', 'Confirmed unmounted planning recovery is new');
+    test.skip(phase === 'before', 'Confirmed planning recovery is new');
     await login(page);
     const catalog = (await (await page.request.get('/api/v1/catalog')).json()) as {
       teams: { id: string }[];
     };
-    const oldName = 'Before pending planning save ' + crypto.randomUUID();
+    const oldName = 'Before pending planning save ' + crypto.randomUUID(),
+      storedName = 'Older physical planning draft C',
+      savedName = 'Confirmed page-only planning save A',
+      nextName = 'Next deliberate planning save';
     const seeded = await page.request.post('/api/v1/projects', {
       headers: { 'x-tickets-csrf': '1' },
       data: { name: oldName, team_ids: [catalog.teams[0].id] },
     });
     expect(seeded.status()).toBe(201);
     const project = (await seeded.json()) as { id: string };
+    const actor = (await (await page.request.get('/api/v1/me')).json()) as {
+      id: string;
+      workspace_id: string;
+    };
     await page.goto('/projects/' + project.id);
-    await blockDraftRequestStorage(page);
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    const storageWarning = page.getByText(
+      'Browser storage is unavailable. Keep this page open until your edits are saved.',
+      { exact: true },
+    );
+    await title.fill(storedName);
+    const storedBefore = await page.evaluate(
+      (id) =>
+        Object.entries(sessionStorage).find(
+          ([key]) => key.startsWith('plan-draft:') && key.endsWith(':projects:' + id),
+        ),
+      project.id,
+    );
+    expect(storedBefore).toBeDefined();
+    expect((JSON.parse(storedBefore![1]) as { name: string }).name).toBe(storedName);
+    // Keep the physical C copy: failed writes of A must not hide this regression.
+    await blockDraftRequestStorage(page, false);
     let release: () => void = () => {},
       patchCalls = 0,
       unavailable = false;
@@ -1904,18 +1932,21 @@ for (const retained of [false, true]) {
     await page.route('**' + apiPath, async (route) => {
       if (route.request().method() !== 'PATCH') return route.continue();
       patchCalls++;
-      await held; // Hold before the native commit, so navigation initially sees the old list.
+      await held; // Hold before the native commit; the first navigation still sees v1.
       const response = await route.fetch();
       expect(response.status()).toBe(200);
       return route.fulfill({ response });
     });
     try {
-      const title = page.getByRole('textbox', { name: 'Title', exact: true });
-      await title.fill('Confirmed planning save after navigation');
+      await title.fill(savedName);
+      await expect(storageWarning).toBeVisible();
+      expect(await page.evaluate((key) => sessionStorage.getItem(key), storedBefore![0])).toBe(
+        storedBefore![1],
+      );
       await title.press('Enter');
       await expect.poll(() => patchCalls).toBe(1);
       const projectLink = page.locator('a[href="/projects/' + project.id + '"]');
-      if (retained) {
+      if (recovery === 'same-account recovery') {
         unavailable = true;
         await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
         await expect(
@@ -1927,6 +1958,11 @@ for (const retained of [false, true]) {
           .evaluate((button: HTMLButtonElement) => button.click());
         await expect(page).toHaveURL(/\/projects$/);
         await expect(projectLink).toContainText(oldName);
+        if (recovery === 'reopen before commit') {
+          await projectLink.click();
+          await expect(page).toHaveURL(new RegExp('/projects/' + project.id + '$'));
+          await expect(title).toHaveValue(savedName);
+        }
       }
       const settled = page.waitForResponse(
         (response) =>
@@ -1934,13 +1970,58 @@ for (const retained of [false, true]) {
       );
       release();
       await (await settled).finished();
-      if (retained) {
+      if (recovery === 'same-account recovery') {
+        // The epoch guard discards that old PATCH response. Only fresh reads under
+        // the same restored actor may confirm its contents; do not replay the PATCH.
         unavailable = false;
-        await page.getByRole('button', { name: 'Retry', exact: true }).click();
-        await expect(title).toHaveValue('Confirmed planning save after navigation');
-        await expect(page.getByText('Saving…', { exact: true })).toHaveCount(0);
-      } else await expect(projectLink).toContainText('Confirmed planning save after navigation');
+        const restoredActor = page.waitForResponse(
+          (response) =>
+            response.request().method() === 'GET' &&
+            new URL(response.url()).pathname === '/api/v1/me' &&
+            response.status() === 200,
+        );
+        const refreshedProjects = page.waitForResponse(
+          (response) =>
+            response.request().method() === 'GET' &&
+            new URL(response.url()).pathname === '/api/v1/projects' &&
+            response.status() === 200,
+        );
+        await page.getByRole('button', { name: 'Check this tab’s session', exact: true }).click();
+        const restored = (await (await restoredActor).json()) as typeof actor;
+        expect([restored.id, restored.workspace_id]).toEqual([actor.id, actor.workspace_id]);
+        const refreshed = (await (await refreshedProjects).json()) as {
+          id: string;
+          name: string;
+        }[];
+        expect(refreshed.find((row) => row.id === project.id)?.name).toBe(savedName);
+      } else if (recovery === 'route navigation') {
+        await expect(projectLink).toContainText(savedName);
+        await projectLink.click();
+      }
+      await expect(title).toBeVisible();
+      await expect(title).toHaveValue(savedName);
+      await expect(page.getByText('Saving…', { exact: true })).toHaveCount(0);
+      await expect(storageWarning).toHaveCount(0);
+      await expect
+        .poll(() => page.evaluate((key) => sessionStorage.getItem(key), storedBefore![0]))
+        .toBeNull();
       expect(patchCalls).toBe(1);
+      // A subsequent user edit must use the acknowledged version, not conflict
+      // with this editor's own earlier save. It is the only second PATCH.
+      const nextSave = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' && new URL(response.url()).pathname === apiPath,
+      );
+      await title.fill(nextName);
+      await expect(storageWarning).toBeVisible();
+      await title.press('Enter');
+      expect((await nextSave).status()).toBe(200);
+      await expect(page.getByText('Saving…', { exact: true })).toHaveCount(0);
+      await expect(storageWarning).toHaveCount(0);
+      await expect(
+        page.getByRole('heading', { name: 'Review the current server version', exact: true }),
+      ).toHaveCount(0);
+      expect(patchCalls).toBe(2);
       const returnTo = page.url(),
         marker = crypto.randomUUID();
       await page.evaluate((value) => {
@@ -1973,14 +2054,15 @@ for (const retained of [false, true]) {
       );
       expect((await revalidateOnVisibility(page, '/api/v1/me')).status()).toBe(409);
       await expect.poll(() => continuations).toBe(1);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as { savedPlanDocument?: string }).savedPlanDocument,
+          ),
+        )
+        .toBeUndefined();
       await expect(page).toHaveURL(returnTo);
-      if (retained) await expect(title).toHaveValue('Confirmed planning save after navigation');
-      else await expect(projectLink).toContainText('Confirmed planning save after navigation');
-      expect(
-        await page.evaluate(
-          () => (window as unknown as { savedPlanDocument?: string }).savedPlanDocument,
-        ),
-      ).toBeUndefined();
+      await expect(title).toHaveValue(nextName);
       expect(dialogs).toBe(0);
     } finally {
       release();
@@ -2160,7 +2242,7 @@ test('sign-out names document drafts and keeps known kinds when another store ca
   await page
     .getByRole('textbox', { name: 'Title', exact: true })
     .fill('Document-only private draft');
-  const signOut = page.getByRole('button', { name: /sign out|log out/i });
+  const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
   await signOut.click();
   const dialog = page.getByRole('dialog', {
     name: 'Sign out and remove saved drafts?',
@@ -2169,6 +2251,7 @@ test('sign-out names document drafts and keeps known kinds when another store ca
   await expect(dialog).toContainText('document drafts');
   await expect(dialog).not.toContainText('comments');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
   await page.evaluate(() => {
     const sessionKey = Storage.prototype.key.bind(sessionStorage),
       localKey = Storage.prototype.key.bind(localStorage);
@@ -2182,6 +2265,7 @@ test('sign-out names document drafts and keeps known kinds when another store ca
   await expect(dialog).toContainText('document drafts');
   await expect(dialog).toContainText('may contain more saved drafts');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
     'Document-only private draft',
   );

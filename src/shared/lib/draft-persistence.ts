@@ -24,7 +24,17 @@ const memoryOnly = new Set<string>();
 const discardedReceipts = new Set<string>();
 // Planning keeps its existing sessionStorage backend; this document-only fallback
 // survives authentication hiding and same-document navigation when that backend fails.
-const pageOnlyDrafts = new Map<string, string>();
+type PageOnlyDraft = { value: string; predecessor?: string | null };
+const pageOnlyDrafts = new Map<string, PageOnlyDraft>();
+function pageOnlyRecord(key: string, value: string): PageOnlyDraft {
+  const previous = pageOnlyDrafts.get(key);
+  if (previous?.value === value) return previous;
+  try {
+    return { value, predecessor: sessionStorage.getItem(key) };
+  } catch {
+    return { value }; // No claim about a stored predecessor when the read is unavailable.
+  }
+}
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {
   event.preventDefault();
@@ -729,10 +739,14 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, bodiesRemoved
 }
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0 || pageOnlyDrafts.size > 0,
-  getPageOnlyDraft: (key: string) => pageOnlyDrafts.get(key),
+  getPageOnlyDraft: (key: string) => pageOnlyDrafts.get(key)?.value,
+  getPageOnlyPredecessor: (key: string, value: string) => {
+    const copy = pageOnlyDrafts.get(key);
+    return copy?.value === value ? copy.predecessor : undefined;
+  },
   setPageOnlyDraft: (key: string, value: string | null) => {
     if (value === null) pageOnlyDrafts.delete(key);
-    else pageOnlyDrafts.set(key, value);
+    else pageOnlyDrafts.set(key, pageOnlyRecord(key, value));
     syncUnloadWarning();
     notify();
   },
