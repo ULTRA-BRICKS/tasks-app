@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Layers } from 'lucide-react';
-import type { Issue, IssueCreate } from '@tickets/contracts';
+import type { Issue, IssueCreate, Catalog } from '@tickets/contracts';
 import { useCatalog, useMe } from '@/entities/workspace';
 import { api, errorMessage, ApiError } from '@/shared/api/client';
 import { Button, DocumentText, ErrorState, Loading, useDescriptionEditorReady } from '@/shared/ui';
@@ -17,6 +17,32 @@ export function NewIssuePage() {
   const editorReady = useDescriptionEditorReady();
   return editorReady ? <IssueDraftPage key={location.key} /> : <Loading />;
 }
+function readSavedDraft(key: string, incoming: Partial<IssueCreate>) {
+  try {
+    const saved = JSON.parse(draftPersistence.getItem(key) ?? 'null') as Draft | null;
+    if (
+      saved &&
+      typeof saved.title === 'string' &&
+      saved.title.length <= 300 &&
+      typeof saved.description === 'string' &&
+      saved.description.length <= 100000 &&
+      Array.isArray(saved.label_ids)
+    )
+      return saved;
+  } catch {
+    /* Use an empty private draft when storage is unavailable. */
+  }
+  return newIssueDraft(incoming);
+}
+function creationContext(catalog: Catalog | undefined, draft: Draft) {
+  const team = draft.team_id || catalog?.teams[0]?.id || '';
+  const status =
+    draft.status_id ||
+    catalog?.statuses.find((s) => s.team_id === team && s.category === 'unstarted')?.id ||
+    catalog?.statuses.find((s) => s.team_id === team)?.id ||
+    '';
+  return { team, status };
+}
 function IssueDraftPage() {
   const { data: catalog } = useCatalog(),
     { data: me } = useMe(),
@@ -25,50 +51,45 @@ function IssueDraftPage() {
   const client = useQueryClient();
   const incoming = (location.state?.defaults ?? {}) as Partial<IssueCreate>;
   const key = issueDraftKey(me?.workspace_id ?? '', me?.id ?? '', incoming);
-  const [draft, setDraft] = useState<Draft>(() => {
-    try {
-      const saved = JSON.parse(draftPersistence.getItem(key) ?? 'null') as Draft | null;
-      if (
-        saved &&
-        typeof saved.title === 'string' &&
-        saved.title.length <= 300 &&
-        typeof saved.description === 'string' &&
-        saved.description.length <= 100000 &&
-        Array.isArray(saved.label_ids)
-      )
-        return saved;
-    } catch {
-      /* Use an empty private draft when storage is unavailable. */
-    }
-    return newIssueDraft(incoming);
-  });
+  const [draft, setDraft] = useState<Draft>(() => readSavedDraft(key, incoming));
   const [storageError, setStorageError] = useState(false),
     lock = useRef(false),
     current = useRef(draft);
-  const readOnly = me?.role === 'viewer',
-    team = draft.team_id || catalog?.teams[0]?.id || '';
-  const status =
-    draft.status_id ||
-    catalog?.statuses.find((s) => s.team_id === team && s.category === 'unstarted')?.id ||
-    catalog?.statuses.find((s) => s.team_id === team)?.id ||
-    '';
+  const readOnly = me?.role === 'viewer';
+  const { team, status } = creationContext(catalog, draft);
   function change(patch: Partial<Draft>) {
     const next = { ...current.current, ...patch };
     current.current = next;
     setDraft(next);
     try {
       draftPersistence.setItem(key, JSON.stringify(next));
+      setStorageError(false);
+      return true;
     } catch {
       setStorageError(true);
+      return false;
     }
   }
   const mutation = useMutation({
-    mutationFn: (attempt: NonNullable<Draft['attempt']>) =>
-      api<Issue>('/v1/issues', {
+    mutationFn: ({
+      attempt,
+      savedDraft,
+    }: {
+      attempt: NonNullable<Draft['attempt']>;
+      savedDraft: string;
+    }) => {
+      if (!draftPersistence.isStored(key, savedDraft)) {
+        setStorageError(true);
+        throw new Error(
+          'Creation is paused until this exact request can be saved in browser storage. Keep this page open and retry creation when storage is available.',
+        );
+      }
+      return api<Issue>('/v1/issues', {
         method: 'POST',
         json: attempt.input,
         headers: { 'idempotency-key': attempt.key },
-      }),
+      });
+    },
     onSuccess: (issue) => {
       try {
         draftPersistence.removeItem(key);
@@ -91,9 +112,12 @@ function IssueDraftPage() {
       key: crypto.randomUUID(),
       input: createIssueInput(d, team, status),
     };
-    change({ attempt });
+    if (!change({ attempt })) {
+      lock.current = false;
+      return;
+    }
     try {
-      await mutation.mutateAsync(attempt);
+      await mutation.mutateAsync({ attempt, savedDraft: JSON.stringify(current.current) });
     } catch (e) {
       if (
         e instanceof ApiError &&
@@ -155,10 +179,10 @@ function IssueDraftPage() {
             readOnly={readOnly || frozen}
           />
           {storageError && (
-            <ErrorState message="Browser storage is unavailable. Keep this page open to retain your draft." />
+            <ErrorState message="Browser storage is unavailable. Keep this page open to retain your draft. Creation is paused until the retry key can be saved; retry creation when storage is available." />
           )}
           {mutation.error && <ErrorState message={errorMessage(mutation.error)} />}
-          {draft.attempt && !mutation.isPending && (
+          {draft.attempt && !mutation.isPending && !storageError && (
             <p className="section-hint">
               The request may already have succeeded. Retry sends the same request safely; editing
               is paused to prevent duplicate tasks.

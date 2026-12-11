@@ -2,6 +2,7 @@ import { resolveDevelopment } from '../packages/config/development.mjs';
 const dev = resolveDevelopment(process.env);
 import { withLinear } from '../packages/linear/handler.mjs';
 import { spawn } from 'node:child_process';
+import { access } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createDatabase, migrate } from '../packages/db/index.mjs';
 import { seedDemo } from '../packages/server/demo.mjs';
@@ -48,7 +49,22 @@ const server = createServer(
   ),
 );
 await new Promise((resolve) => server.listen(dev.apiPort, dev.apiHost, resolve));
-const vite = spawn(process.execPath, ['run', 'dev:web'], {
+const built = process.env.E2E_BUILT_ASSETS === '1';
+if (built) await access(new URL('../dist/index.html', import.meta.url));
+const webCommand = built
+  ? [
+      'x',
+      '--no-install',
+      'vite',
+      'preview',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(dev.webPort),
+      '--strictPort',
+    ]
+  : ['run', 'dev:web'];
+const vite = spawn(process.execPath, webCommand, {
   stdio: 'inherit',
   env: {
     ...process.env,

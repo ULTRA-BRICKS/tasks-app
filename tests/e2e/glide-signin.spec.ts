@@ -1,7 +1,55 @@
 import { login } from './session-fixture';
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { execFileSync } from 'node:child_process';
+
+const continuationServers = new Set<Server>();
+test.afterEach(() => {
+  for (const server of continuationServers) {
+    server.closeAllConnections();
+    server.close();
+  }
+  continuationServers.clear();
+});
+async function localContinuation(returnTo: string, accepted: () => void) {
+  const target = new URL(returnTo);
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (
+      url.pathname !== '/glide/auth/continue' ||
+      url.searchParams.get('app') !== 'tasks' ||
+      url.searchParams.get('path') !== target.pathname + target.search + target.hash
+    ) {
+      response.writeHead(400);
+      response.end('Unexpected synthetic continuation');
+      return;
+    }
+    accepted();
+    response.writeHead(302, { location: returnTo, 'cache-control': 'no-store' });
+    response.end();
+  });
+  continuationServers.add(server);
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Missing synthetic continuation address');
+  return 'http://127.0.0.1:' + address.port + '/glide/auth/continue';
+}
+async function servedBuild(page: Page) {
+  if (process.env.E2E_BUILT_ASSETS !== '1') return { mode: 'development' };
+  const actual = await (await page.request.get('/')).text();
+  const expected = await readFile('dist/index.html', 'utf8');
+  expect(actual).toBe(expected);
+  expect(actual).not.toContain('/@vite/client');
+  const scripts = await page
+    .locator('script[src]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('src')));
+  expect(scripts.some((src) => src?.startsWith('/assets/'))).toBe(true);
+  expect(scripts.some((src) => src?.includes('/src/') || src?.includes('/@vite/'))).toBe(false);
+  return { mode: 'dist', indexSha256: createHash('sha256').update(actual).digest('hex'), scripts };
+}
 
 const phase = process.env.GLIDE_SIGNIN_EVIDENCE_PHASE === 'before' ? 'before' : 'after';
 const destination = '/tasks/shared-signin-fixture?view=board';
@@ -62,6 +110,7 @@ async function evidence(page: Page, info: TestInfo, name: string) {
     JSON.stringify(
       {
         phase,
+        servedBuild: await servedBuild(page),
         source: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
         browser: info.project.name,
         test: info.title,
@@ -379,6 +428,9 @@ test('staying on a resumable handoff exposes a continuation action and preserves
   const destinationUrl = page.url();
   let ready = false,
     decisions = 0;
+  const continuation = await localContinuation(destinationUrl, () => {
+    ready = true;
+  });
   await page.route('**/api/v1/me', (route) =>
     ready
       ? route.continue()
@@ -388,15 +440,12 @@ test('staying on a resumable handoff exposes a continuation action and preserves
             error: {
               code: 'GLIDE_HANDOFF_REQUIRED',
               message: 'Finishing shared Glide sign-in.',
-              details: { continuation_url: options.sharedReturnUrl },
+              details: { continuation_url: continuation },
             },
           },
         }),
   );
-  await page.route('https://chat.glide.vc/glide/auth/continue?**', async (route) => {
-    ready = true;
-    await route.fulfill({ status: 302, headers: { location: destinationUrl } });
-  });
+
   await page.evaluate(() =>
     window.addEventListener('beforeunload', (event) => {
       event.preventDefault();
@@ -508,7 +557,12 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
     decisions = 0,
     posts = 0,
     proofs = 0;
-  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  const continuation = await localContinuation(new URL(destination, page.url()).href, () => {
+    ready = true;
+  });
+  await page.route('**/api/auth/options', (route) =>
+    route.fulfill({ json: { ...options, sharedReturnUrl: continuation } }),
+  );
   await page.route('**/api/v1/me', (route) => {
     if (ready) return route.continue();
     if (accepted) {
@@ -519,7 +573,7 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
           error: {
             code: 'GLIDE_HANDOFF_REQUIRED',
             message: 'Finish shared sign-in.',
-            details: { continuation_url: options.sharedReturnUrl },
+            details: { continuation_url: continuation },
           },
         },
       });
@@ -532,14 +586,11 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
   await page.route('**/api/auth/login', (route) => {
     posts++;
     accepted = true;
-    return route.fulfill({ json: { sharedReturnUrl: options.sharedReturnUrl } });
+    return route.fulfill({ json: { sharedReturnUrl: continuation } });
   });
   await page.goto(destination);
   const returnTo = page.url();
-  await page.route('https://chat.glide.vc/glide/auth/continue?**', (route) => {
-    ready = true;
-    return route.fulfill({ status: 302, headers: { location: returnTo } });
-  });
+
   await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
   await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
   await page.evaluate(() =>
@@ -629,7 +680,7 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await failedAgain;
   await expect(
-    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
+    page.getByText('Could not refresh this task; editing is still paused.', { exact: false }),
   ).toBeVisible();
   await expect(title).toHaveAttribute('readonly', '');
   await expect(comment).toHaveCount(0);
@@ -638,9 +689,8 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
   await page.getByRole('button', { name: 'Close task', exact: true }).click();
   expect(await openFirstTask(page)).toBe(issuePath);
   await expect(title).toHaveAttribute('readonly', '');
-  await expect(
-    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
-  ).toBeVisible();
+  await expect(page.getByText('Checking task…', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
   status = 0;
   releaseRead();
   await expect(comment).toHaveValue(draft);
@@ -775,7 +825,12 @@ test('a memory-only comment can sign in in another tab and restore the original 
   ).toBeVisible();
   let ready = false,
     posts = 0;
-  await context.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  const continuation = await localContinuation(new URL('/login', originalUrl).href, () => {
+    ready = true;
+  });
+  await context.route('**/api/auth/options', (route) =>
+    route.fulfill({ json: { ...options, sharedReturnUrl: continuation } }),
+  );
   await context.route('**/api/v1/me', (route) =>
     ready
       ? route.continue()
@@ -786,15 +841,9 @@ test('a memory-only comment can sign in in another tab and restore the original 
   );
   await context.route('**/api/auth/login', (route) => {
     posts++;
-    return route.fulfill({ json: { sharedReturnUrl: options.sharedReturnUrl } });
+    return route.fulfill({ json: { sharedReturnUrl: continuation } });
   });
-  await context.route('https://chat.glide.vc/glide/auth/continue?**', (route) => {
-    ready = true; // Only the user-driven login continuation makes the shared session ready.
-    return route.fulfill({
-      status: 302,
-      headers: { location: new URL('/login', originalUrl).href },
-    });
-  });
+
   await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
   await expect(
     page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
@@ -922,6 +971,25 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   const issuePath = await openFirstTask(page);
   await page.getByRole('button', { name: 'Link task', exact: true }).click();
   await page.getByRole('textbox', { name: 'Target task key', exact: true }).fill('TKT-1');
+  await page.getByRole('combobox', { name: 'Relationship type', exact: true }).click();
+  await page.getByRole('option', { name: 'Related to', exact: true }).click();
+  let lookupSeen = false,
+    relationPosts = 0;
+  let releaseLookup: () => void = () => {};
+  const lookup = new Promise<void>((resolve) => {
+    releaseLookup = resolve;
+  });
+  await page.route('**/api/v1/issues/TKT-1', async (route) => {
+    lookupSeen = true;
+    await lookup;
+    await route.fulfill({ json: { id: 'synthetic-target' } });
+  });
+  await page.route('**/api/v1/issues/*/relations', (route) => {
+    if (route.request().method() === 'POST') relationPosts++;
+    return route.abort('failed');
+  });
+  await page.getByRole('button', { name: 'Link task', exact: true }).last().click();
+  await expect.poll(() => lookupSeen).toBe(true);
   await page.route('**' + issuePath, (route) =>
     route.fulfill({
       status: 404,
@@ -937,6 +1005,15 @@ test('a missing task disables an already-open link dialog and GitHub export', as
     page.getByRole('combobox', { name: 'Relationship type', exact: true }),
   ).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Link task', exact: true }).last()).toBeDisabled();
+  releaseLookup();
+  await expect(page.getByText('This task could not be confirmed.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Target task key', exact: true })).toHaveValue(
+    'TKT-1',
+  );
+  await expect(
+    page.getByRole('combobox', { name: 'Relationship type', exact: true }),
+  ).toContainText('Related to');
+  expect(relationPosts).toBe(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Export to GitHub', exact: true })).toBeDisabled();
 });
@@ -1045,9 +1122,15 @@ test('a legacy raw new-task draft keeps one creation key through upgrade, lost r
   });
   await page.addInitScript(() => {
     const set = Storage.prototype.setItem.bind(localStorage);
+    let remaining = 1; // The migration anchor fits; the attempt record does not.
     Storage.prototype.setItem = function (key, value) {
       if (this === sessionStorage)
         throw new DOMException('Synthetic legacy retag failure', 'QuotaExceededError');
+      if (key.startsWith('tickets-recovery-v1:') && !Reflect.get(window, '__allowLegacyWrites')) {
+        if (remaining === 0)
+          throw new DOMException('Synthetic attempt quota', 'QuotaExceededError');
+        remaining--;
+      }
       set(key, value);
     };
   });
@@ -1065,9 +1148,16 @@ test('a legacy raw new-task draft keeps one creation key through upgrade, lost r
   });
   // Positive shortcut: the title leaves modified Enter for the page create action.
   await title.press('ControlOrMeta+Enter');
+  await expect(
+    page.getByText('Creation is paused until the retry key can be saved;', { exact: false }),
+  ).toBeVisible();
+  expect(keys).toHaveLength(0);
+  await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
+  await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
+  await expect.poll(() => keys.length).toBe(1);
   await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
-  expect(keys).toHaveLength(1);
   await page.reload();
+  await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
   await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/(?!new)[^/]+$/);
   expect(keys).toHaveLength(2);

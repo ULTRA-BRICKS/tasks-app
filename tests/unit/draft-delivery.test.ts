@@ -1,8 +1,13 @@
 import { test, expect } from 'bun:test';
+import type { RecoveryDraft } from '../../src/shared/lib/draft-persistence';
+type Persistence = typeof import('../../src/shared/lib/draft-persistence').draftPersistence;
 class MemoryStorage implements Storage {
   private values = new Map<string, string>();
   failWrites = false;
+  failReads = false;
+  writesRemaining: number | null = null;
   get length() {
+    if (this.failReads) throw new Error('Synthetic inaccessible store');
     return this.values.size;
   }
   clear() {
@@ -12,10 +17,12 @@ class MemoryStorage implements Storage {
     return [...this.values.keys()][index] ?? null;
   }
   getItem(key: string) {
+    if (this.failReads) throw new Error('Synthetic inaccessible store');
     return this.values.get(key) ?? null;
   }
   setItem(key: string, value: string) {
-    if (this.failWrites) throw new Error('Synthetic storage failure');
+    if (this.failWrites || this.writesRemaining === 0) throw new Error('Synthetic storage failure');
+    if (this.writesRemaining !== null) this.writesRemaining--;
     this.values.set(key, value);
   }
   removeItem(key: string) {
@@ -23,6 +30,170 @@ class MemoryStorage implements Storage {
     this.values.delete(key);
   }
 }
+function seedBranchRecords(durable: MemoryStorage, completedKey: string, concurrentKey: string) {
+  for (const branchKey of [completedKey, concurrentKey]) {
+    const ancestor = {
+      key: branchKey,
+      value: 'superseded',
+      updatedAt: 1,
+      path: '/tasks/synthetic',
+      writer: 'old',
+      clock: { old: 1 },
+      valueVersion: 'old-revision',
+    };
+    const tip = {
+      ...ancestor,
+      value: 'delivered',
+      updatedAt: 2,
+      writer: 'new',
+      clock: { old: 1, new: 1 },
+      valueVersion: 'delivered-revision',
+    };
+    const receipt = {
+      ...tip,
+      value: null,
+      writer: 'receipt',
+      clock: { old: 1, new: 2 },
+      valueVersion: undefined,
+      acknowledgedValue: tip.value,
+      acknowledgedVersion: tip.valueVersion,
+    };
+    const branch = {
+      ...ancestor,
+      value: 'concurrent work',
+      updatedAt: 3,
+      writer: 'other',
+      clock: { old: 1, other: 1 },
+      valueVersion: 'concurrent-revision',
+    };
+    for (const item of [ancestor, tip, receipt, ...(branchKey === concurrentKey ? [branch] : [])])
+      durable.setItem(
+        'tickets-recovery-v1:' + encodeURIComponent(branchKey) + ':' + item.writer,
+        JSON.stringify(item),
+      );
+  }
+}
+
+function seedMirroredBranches(
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  original: RecoveryDraft & { value: string },
+) {
+  const mirroredBranches: [string, string | null][] = [];
+  const cases = [
+    [false, false, false],
+    [false, true, false],
+    [true, false, false],
+    [true, true, false],
+    [true, false, true],
+    [true, true, true],
+  ] as const;
+  for (const [rawMirror, bothDelivered, implicitClock] of cases) {
+    const key = `input-draft:workspace:actor:mirror-${rawMirror}-${bothDelivered}-${implicitClock}`;
+    const baseClock: Record<string, number> = implicitClock ? { 'legacy-root': 1 } : { root: 1 };
+    const ancestor = {
+      ...original,
+      key,
+      writer: 'root',
+      clock: implicitClock ? undefined : baseClock,
+    };
+    const first = {
+      ...ancestor,
+      writer: 'left',
+      clock: { ...baseClock, left: 1 },
+      value: 'left tip',
+      valueVersion: 'left',
+    };
+    const second = {
+      ...ancestor,
+      writer: 'right',
+      clock: { ...baseClock, right: 1 },
+      value: 'right tip',
+      valueVersion: 'right',
+      updatedAt: 3,
+    };
+    const receipt = (item: typeof first | typeof second) => ({
+      ...item,
+      value: null,
+      writer: item.writer + '-ack',
+      acknowledgedValue: item.value,
+      acknowledgedVersion: item.valueVersion,
+      valueVersion: undefined,
+    });
+    session.setItem(key, rawMirror ? ancestor.value : JSON.stringify(ancestor));
+    for (const item of [
+      ancestor,
+      first,
+      second,
+      receipt(first),
+      ...(bothDelivered ? [receipt(second)] : []),
+    ])
+      durable.setItem(
+        'tickets-recovery-v1:' + encodeURIComponent(key) + ':' + item.writer,
+        JSON.stringify(item),
+      );
+    mirroredBranches.push([key, bothDelivered ? null : second.value]);
+  }
+  return mirroredBranches;
+}
+
+function checkIndependentCleanup(
+  draftPersistence: Persistence,
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  otherKey: string,
+) {
+  for (const localBlocked of [true, false]) {
+    const owner = { workspace_id: 'cleanup', id: String(localBlocked) };
+    const cleanupKey = `ticket-new:cleanup:${owner.id}:draft`;
+    draftPersistence.setItem(cleanupKey, 'saved cleanup draft');
+    const physicalKeys = Array.from({ length: durable.length }, (_, i) => durable.key(i)!).filter(
+      (name) => name.includes(encodeURIComponent(cleanupKey)),
+    );
+    (localBlocked ? durable : session).failReads = true;
+    expect(() => draftPersistence.removeLocalCopies(owner)).toThrow('could not be removed');
+    if (localBlocked) expect(session.getItem(cleanupKey)).toBeNull();
+    else expect(physicalKeys.every((name) => durable.getItem(name) === null)).toBe(true);
+    (localBlocked ? durable : session).failReads = false;
+    draftPersistence.removeLocalCopies(owner);
+    expect(draftPersistence.getItem(otherKey)).toBe('Other account draft');
+  }
+}
+
+function checkRemoteCopyLoss(
+  draftPersistence: Persistence,
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  events: EventTarget,
+) {
+  for (const hasSessionCopy of [true, false]) {
+    const remoteKey = `input-draft:remote:owner:${hasSessionCopy}`;
+    session.failWrites = !hasSessionCopy;
+    draftPersistence.setItem(remoteKey, 'Current remote draft');
+    session.failWrites = false;
+    const slots = Array.from({ length: durable.length }, (_, i) => durable.key(i)!).filter((name) =>
+      name.includes(encodeURIComponent(remoteKey)),
+    );
+    for (const slot of slots) {
+      durable.removeItem(slot);
+      const event = new Event('storage');
+      Object.defineProperties(event, {
+        storageArea: { value: durable },
+        key: { value: slot },
+        newValue: { value: null },
+      });
+      events.dispatchEvent(event);
+    }
+    expect(draftPersistence.hasMemoryOnly()).toBe(!hasSessionCopy);
+    const warning = new Event('beforeunload', { cancelable: true });
+    events.dispatchEvent(warning);
+    expect(warning.defaultPrevented).toBe(!hasSessionCopy);
+    expect(draftPersistence.getItem(remoteKey)).toBe('Current remote draft');
+    draftPersistence.removeItem(remoteKey);
+    expect(draftPersistence.hasMemoryOnly()).toBe(false);
+  }
+}
+
 test('exact comment revisions retain delivery identity and memory-only copies warn outside the editor lifetime', async () => {
   const session = new MemoryStorage(),
     durable = new MemoryStorage(),
@@ -63,53 +234,40 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     );
     const completedKey = 'input-draft:workspace:actor:comment:completed-branch';
     const concurrentKey = 'input-draft:workspace:actor:comment:concurrent-branch';
-    for (const branchKey of [completedKey, concurrentKey]) {
-      const ancestor = {
-        key: branchKey,
-        value: 'superseded',
-        updatedAt: 1,
-        path: '/tasks/synthetic',
-        writer: 'old',
-        clock: { old: 1 },
-        valueVersion: 'old-revision',
-      };
-      const tip = {
-        ...ancestor,
-        value: 'delivered',
-        updatedAt: 2,
-        writer: 'new',
-        clock: { old: 1, new: 1 },
-        valueVersion: 'delivered-revision',
-      };
-      const receipt = {
-        ...tip,
-        value: null,
-        writer: 'receipt',
-        clock: { old: 1, new: 2 },
-        valueVersion: undefined,
-        acknowledgedValue: tip.value,
-        acknowledgedVersion: tip.valueVersion,
-      };
-      const branch = {
-        ...ancestor,
-        value: 'concurrent work',
-        updatedAt: 3,
-        writer: 'other',
-        clock: { old: 1, other: 1 },
-        valueVersion: 'concurrent-revision',
-      };
-      for (const item of [ancestor, tip, receipt, ...(branchKey === concurrentKey ? [branch] : [])])
-        durable.setItem(
-          'tickets-recovery-v1:' + encodeURIComponent(branchKey) + ':' + item.writer,
-          JSON.stringify(item),
-        );
-    }
+    seedBranchRecords(durable, completedKey, concurrentKey);
+    const mirroredBranches = seedMirroredBranches(session, durable, original);
+    const advancingKey = 'ticket-new:workspace:actor:advancing-writer';
+    const advancing = {
+      ...original,
+      key: advancingKey,
+      value: 'raw writer value',
+      writer: 'live-writer',
+      clock: { live: 1 },
+    };
+    const advancingSlot =
+      'tickets-recovery-v1:' + encodeURIComponent(advancingKey) + ':live-writer';
+    session.setItem(advancingKey, advancing.value);
+    durable.setItem(advancingSlot, JSON.stringify(advancing));
     session.failWrites = true;
     expect(draftPersistence.getItem(mirrorKey)).toBe(durableEdit.value);
     expect(draftPersistence.capture(mirrorKey)?.valueVersion).toBe(durableEdit.valueVersion);
     session.failWrites = false;
     expect(draftPersistence.getItem(completedKey)).toBeNull();
     expect(draftPersistence.getItem(concurrentKey)).toBe('concurrent work');
+    for (const [key, expected] of mirroredBranches)
+      expect(draftPersistence.getItem(key)).toBe(expected);
+    session.failWrites = true;
+    expect(draftPersistence.getItem(advancingKey)).toBe(advancing.value);
+    const newer = {
+      ...advancing,
+      value: 'newer other-tab draft',
+      clock: { live: 2 },
+      valueVersion: 'newer',
+    };
+    durable.setItem(advancingSlot, JSON.stringify(newer));
+    draftPersistence.setItem(advancingKey, 'legacy-tab edit');
+    expect(JSON.parse(durable.getItem(advancingSlot)!)).toEqual(newer);
+    session.failWrites = false;
     const legacyKey = 'ticket-new:workspace:actor:legacy';
     const raw = JSON.stringify({ title: 'legacy raw draft', label_ids: [] });
     session.setItem(legacyKey, raw);
@@ -135,6 +293,23 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
         (item) => item.key === legacyKey && item.value?.includes('same-delivery-key'),
       ),
     ).toBe(true);
+    session.failWrites = false;
+    const quotaKey = 'ticket-new:quota:owner:legacy';
+    const quotaRaw = JSON.stringify({ title: 'Quota recovery' });
+    const attempt = JSON.stringify({
+      title: 'Quota recovery',
+      attempt: { key: 'retained-attempt', input: { title: 'Quota recovery' } },
+    });
+    session.setItem(quotaKey, quotaRaw);
+    session.failWrites = true;
+    expect(draftPersistence.getItem(quotaKey)).toBe(quotaRaw);
+    durable.writesRemaining = 1;
+    expect(() => draftPersistence.setItem(quotaKey, attempt)).toThrow();
+    expect(draftPersistence.isStored(quotaKey, attempt)).toBe(false);
+    expect(draftPersistence.capture(quotaKey)?.value).toBe(attempt);
+    durable.writesRemaining = null;
+    draftPersistence.setItem(quotaKey, attempt);
+    expect(draftPersistence.isStored(quotaKey, attempt)).toBe(true);
     session.failWrites = false;
     const key = 'input-draft:workspace:actor:comment:synthetic-task';
     draftPersistence.setItem(key, 'first exact comment');
@@ -179,6 +354,8 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     events.dispatchEvent(afterCommit);
     expect(afterCommit.defaultPrevented).toBe(false);
     expect(draftPersistence.hasMemoryOnly()).toBe(false);
+    checkIndependentCleanup(draftPersistence, session, durable, otherKey);
+    checkRemoteCopyLoss(draftPersistence, session, durable, events);
   } finally {
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);

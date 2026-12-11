@@ -4,7 +4,7 @@ import { copyActions } from '@/shared/lib/copy-formats';
 import { ImportedSourceLink } from '@/shared/ui';
 import { IssueProperties } from '@/features/issue-properties';
 import { useState, useRef } from 'react';
-import { useTaskUnavailable } from '@/shared/lib/task-availability';
+import { useTaskUnavailable, assertTaskAvailable } from '@/shared/lib/task-availability';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -49,30 +49,44 @@ function taskReadMessage(error: unknown) {
     : 'Could not refresh this task. Showing the last confirmed version; your draft is kept. ' +
         errorMessage(error);
 }
+function pausedTaskMessage(error: unknown) {
+  return error != null && !(error instanceof ApiError && error.status === 404)
+    ? 'Could not refresh this task; editing is still paused. Your local draft is kept. ' +
+        errorMessage(error)
+    : 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.';
+}
 function TaskReadFeedback({
   error,
   unavailable,
+  checking,
   retry,
 }: {
   error: unknown;
   unavailable: boolean;
+  checking: boolean;
   retry: () => void;
 }) {
   if (error == null && !unavailable) return null;
   return (
     <ErrorState
       message={
-        unavailable
-          ? 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.'
-          : taskReadMessage(error)
+        checking
+          ? unavailable
+            ? 'Checking task… Your local draft is kept; editing remains paused.'
+            : 'Checking task… Your local draft is kept.'
+          : unavailable
+            ? pausedTaskMessage(error)
+            : taskReadMessage(error)
       }
-      retry={retry}
+      retry={checking ? undefined : retry}
     />
   );
 }
 export function IssueDetails({ id, onClose }: { id: string; onClose: () => void }) {
   const query = useIssue(id);
-  const unavailable = useTaskUnavailable(query.data?.id ?? id);
+  const lookupUnavailable = useTaskUnavailable(id);
+  const canonicalUnavailable = useTaskUnavailable(query.data?.id ?? id);
+  const unavailable = lookupUnavailable || canonicalUnavailable;
   // The properties and activity sit below the description: reveal the task with its editor.
   const editorReady = useDescriptionEditorReady();
   return (
@@ -92,11 +106,13 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
           <TaskReadFeedback
             error={query.error}
             unavailable={unavailable}
+            checking={query.isFetching}
             retry={() => void query.refetch()}
           />
           <Editor
             key={query.data.id}
             issue={query.data}
+            lookupId={id}
             onClose={onClose}
             unavailable={unavailable}
           />
@@ -107,7 +123,7 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
 }
 function useTaskAction(
   issue: IssueDetail,
-  unavailable: boolean,
+  lookupId: string,
   target: string,
   relationType: string,
   onRelationCreated: () => void,
@@ -115,14 +131,16 @@ function useTaskAction(
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (input: { kind: string; data?: unknown }) => {
-      if (unavailable)
-        throw new ApiError(404, 'TASK_UNAVAILABLE', 'Confirm this task before changing it.');
+      assertTaskAvailable(client, issue.id);
+      assertTaskAvailable(client, lookupId);
       if (input.kind === 'subscription')
         return api(`/v1/issues/${issue.id}/subscription`, {
           method: issue.subscribed ? 'DELETE' : 'POST',
         });
       if (input.kind === 'relation') {
         const other = await api<Issue>('/v1/issues/' + encodeURIComponent(target));
+        assertTaskAvailable(client, issue.id);
+        assertTaskAvailable(client, lookupId);
         return api(`/v1/issues/${issue.id}/relations`, {
           method: 'POST',
           json: { target_id: other.id, type: relationType },
@@ -201,10 +219,12 @@ function TaskHeader({
 }
 function Editor({
   issue,
+  lookupId,
   onClose,
   unavailable,
 }: {
   issue: IssueDetail;
+  lookupId: string;
   onClose: () => void;
   unavailable: boolean;
 }) {
@@ -246,7 +266,7 @@ function Editor({
     if (!dirty || window.confirm('Discard the local title and description edits?'))
       document.discard();
   }
-  const action = useTaskAction(issue, unavailable, target, relationType, () => {
+  const action = useTaskAction(issue, lookupId, target, relationType, () => {
     setRelationOpen(false);
     setTarget('');
   });
@@ -401,6 +421,7 @@ function Editor({
         open={relationOpen}
         onOpenChange={setRelationOpen}
         readOnly={readOnly}
+        unavailable={unavailable}
         target={target}
         onTargetChange={setTarget}
         relationType={relationType}
@@ -427,6 +448,7 @@ function TaskRelationDialog({
   open,
   onOpenChange,
   readOnly,
+  unavailable,
   target,
   onTargetChange,
   relationType,
@@ -436,6 +458,7 @@ function TaskRelationDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   readOnly: boolean;
+  unavailable: boolean;
   target: string;
   onTargetChange: (value: string) => void;
   relationType: string;
@@ -446,8 +469,9 @@ function TaskRelationDialog({
     <Modal open={open} onOpenChange={onOpenChange} title="Link a task">
       {readOnly && (
         <output>
-          Linking is paused because this task cannot be edited. Your target is kept. Close this
-          dialog and retry the task refresh.
+          {unavailable
+            ? 'Linking is paused because this task cannot be confirmed. Your target and relationship direction are kept. Close this dialog and retry the task refresh.'
+            : 'You no longer have permission to link tasks. Your target and relationship direction are kept. Ask a workspace administrator to review your access.'}
         </output>
       )}
       <form

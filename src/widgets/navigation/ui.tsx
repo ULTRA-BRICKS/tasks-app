@@ -236,13 +236,21 @@ function AccountActions({ close }: { close: () => void }) {
   const { data: me } = useMe(),
     client = useQueryClient();
   const [signingOut, setSigningOut] = useState(false);
+  const [savedDrafts, setSavedDrafts] = useState<string[]>([]);
   const [signOutError, setSignOutError] = useState<unknown>();
   const options = useQuery({
     queryKey: ['account-options'],
     queryFn: () => api<{ sharedSignIn: boolean }>('/auth/options'),
   });
+  function requestLogout() {
+    if (!me || signingOut) return;
+    const kinds = draftPersistence.savedDraftKinds(me);
+    if (kinds.length) setSavedDrafts(kinds);
+    else void logout();
+  }
   async function logout() {
-    if (signingOut || !options.data || options.error) return;
+    if (signingOut || !me || !options.data || options.error) return;
+    setSavedDrafts([]);
     setSigningOut(true);
     setSignOutError(undefined);
     try {
@@ -280,7 +288,7 @@ function AccountActions({ close }: { close: () => void }) {
           aria-label={
             options.data?.sharedSignIn ? 'Sign out of Tasks and Chat in this browser' : 'Sign out'
           }
-          onClick={() => void logout()}
+          onClick={requestLogout}
         >
           <LogOut size={14} />
           {signingOut ? 'Signing out…' : 'Sign out'}
@@ -289,6 +297,27 @@ function AccountActions({ close }: { close: () => void }) {
       {options.data?.sharedSignIn && (
         <p className="muted">Signs out of Tasks and Chat in this browser.</p>
       )}
+      <Modal
+        open={savedDrafts.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setSavedDrafts([]);
+        }}
+        title="Sign out and remove saved drafts?"
+      >
+        <p>
+          Saved browser copies of {savedDrafts.join(', ')} will be removed for{' '}
+          {me?.name ?? 'this account'}. Work held only in this open page stays here.
+        </p>
+        {options.data?.sharedSignIn && (
+          <p>This also signs out of Tasks and Chat in this browser.</p>
+        )}
+        <div className="form-actions">
+          <Button variant="secondary" onClick={() => setSavedDrafts([])}>
+            Cancel
+          </Button>
+          <Button onClick={() => void logout()}>Sign out and remove saved drafts</Button>
+        </div>
+      </Modal>
     </>
   );
 }

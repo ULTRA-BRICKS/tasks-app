@@ -132,9 +132,8 @@ function causalTips(items: RecoveryDraft[]) {
     (item) => !drafts.some((other) => followsClock(clockOf(other), clockOf(item))),
   );
 }
-function outstanding(key: string) {
-  const items = copies(key),
-    acknowledgements = new Map<string, RecoveryDraft[]>();
+function outstandingCopies(items: RecoveryDraft[]) {
+  const acknowledgements = new Map<string, RecoveryDraft[]>();
   for (const item of items) {
     const identity = receiptIdentity(item);
     if (item.value === null && identity !== null) {
@@ -156,38 +155,34 @@ function outstanding(key: string) {
     );
   });
 }
+function outstanding(key: string) {
+  return outstandingCopies(copies(key));
+}
 function reconcileMirror(selected: RecoveryDraft, items: RecoveryDraft[]) {
-  // A stale tab mirror can belong to an earlier page writer. Follow only a unique
-  // causal descendant: concurrent branches remain separately recoverable.
-  const descendants = items.filter(
-    (item) => item.value !== null && followsClock(clockOf(item), clockOf(selected)),
+  // Resolve surviving branch tips before receipts. Never reopen a mirrored ancestor.
+  const survivors = outstandingCopies([...items, selected]);
+  const related = survivors.filter(
+    (item) =>
+      followsClock(clockOf(item), clockOf(selected)) ||
+      (sameClock(clockOf(item), clockOf(selected)) &&
+        copyIdentity(item) === copyIdentity(selected)),
   );
-  const next = descendants.find((item) =>
-    descendants.every(
-      (other) =>
-        followsClock(clockOf(item), clockOf(other)) ||
-        (sameClock(clockOf(item), clockOf(other)) && copyIdentity(item) === copyIdentity(other)),
-    ),
-  );
-  const current = next ?? selected;
   return (
-    items.find(
-      (item) =>
-        item.value === null &&
-        acknowledgesCopy(item, current) &&
-        (current.valueVersion !== undefined || followsClock(clockOf(item), clockOf(current))),
-    ) ?? current
+    related.sort((a, b) => b.updatedAt - a.updatedAt || a.writer.localeCompare(b.writer))[0] ?? null
   );
 }
 function legacyMirror(key: string, raw: string) {
-  const anchor = copies(key).find((item) => item.value === raw) ?? {
-    key,
-    value: raw,
-    writer: writer + '-legacy',
-    clock: advanceClock({}, writer),
-    updatedAt: 0,
-    path: typeof location === 'undefined' ? '/drafts' : location.pathname + location.search,
-  };
+  const observed = copies(key).find((item) => item.value === raw);
+  const anchor: RecoveryDraft = observed
+    ? { ...observed, writer: writer + '-legacy', clock: clockOf(observed) }
+    : {
+        key,
+        value: raw,
+        writer: writer + '-legacy',
+        clock: advanceClock({}, writer),
+        updatedAt: 0,
+        path: typeof location === 'undefined' ? '/drafts' : location.pathname + location.search,
+      };
   // Keep the old raw mirror's causal identity when a storage-full upgrade cannot retag it.
   // It is persisted with the next durable edit before any creation request can be sent.
   legacyAnchors.set(key, anchor);
@@ -299,7 +294,8 @@ function persistRecord(item: RecoveryDraft, updateCurrent: boolean) {
   } catch {}
   try {
     const anchor = legacyAnchors.get(item.key);
-    if (anchor) localStorage.setItem(physical(anchor.key, anchor.writer), JSON.stringify(anchor));
+    if (anchor && localStorage.getItem(physical(anchor.key, anchor.writer)) === null)
+      localStorage.setItem(physical(anchor.key, anchor.writer), JSON.stringify(anchor));
     localStorage.setItem(physical(item.key, item.writer), serialized);
     durable = true;
   } catch {}
@@ -343,6 +339,117 @@ function write(
   notify();
   if (!session && !durable) throw new Error('Draft remains only in page memory');
 }
+function visitStorage(getStore: () => Storage, visit: (store: Storage, key: string) => void) {
+  let store: Storage, names: (string | null)[];
+  try {
+    store = getStore();
+    names = Array.from({ length: store.length }, (_, i) => store.key(i));
+  } catch {
+    return false;
+  }
+  let complete = true;
+  for (const name of names) {
+    if (name === null) continue;
+    try {
+      visit(store, name);
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
+}
+function parsedRecord(raw: string | null) {
+  try {
+    const item: unknown = JSON.parse(raw ?? 'null');
+    return valid(item) ? item : null;
+  } catch {
+    return null;
+  }
+}
+function coversRevision(saved: RecoveryDraft | null, item: RecoveryDraft) {
+  if (!saved || saved.key !== item.key) return false;
+  if (saved.value === null)
+    return (
+      acknowledgesCopy(saved, item) &&
+      (item.valueVersion !== undefined || followsClock(clockOf(saved), clockOf(item)))
+    );
+  return (
+    copyIdentity(saved) === copyIdentity(item) &&
+    (item.valueVersion !== undefined || sameClock(clockOf(saved), clockOf(item)))
+  );
+}
+function migrationAnchorStored(key: string) {
+  const anchor = legacyAnchors.get(key);
+  if (!anchor) return true;
+  try {
+    return coversRevision(parsedRecord(localStorage.getItem(physical(key, anchor.writer))), anchor);
+  } catch {
+    return false;
+  }
+}
+function storedCoverage(item: RecoveryDraft) {
+  let session = false,
+    durable = false;
+  try {
+    session = coversRevision(parsedRecord(sessionStorage.getItem(item.key)), item);
+  } catch {}
+  visitStorage(
+    () => localStorage,
+    (store, name) => {
+      if (!name.startsWith(prefix)) return;
+      const saved = parsedRecord(store.getItem(name));
+      if (saved && name === physical(saved.key, saved.writer) && coversRevision(saved, item))
+        durable = true;
+    },
+  );
+  return { session, durable: durable && (session || migrationAnchorStored(item.key)) };
+}
+function removeStoredCopies(owner: DraftOwner) {
+  const durable = visitStorage(
+    () => localStorage,
+    (store, name) => {
+      if (!name.startsWith(prefix)) return;
+      const item = parsedRecord(store.getItem(name));
+      if (item && name === physical(item.key, item.writer) && draftBelongsTo(item.key, owner))
+        store.removeItem(name);
+    },
+  );
+  const session = visitStorage(
+    () => sessionStorage,
+    (store, key) => {
+      if (draftBelongsTo(key, owner)) store.removeItem(key);
+    },
+  );
+  return session && durable;
+}
+function savedDraftKinds(owner: DraftOwner) {
+  const kinds = new Set<string>();
+  const labels: Record<string, string> = {
+    'ticket-draft': 'task edits',
+    'ticket-new': 'new tasks',
+    'plan-draft': 'planning drafts',
+    'input-draft': 'comments',
+  };
+  const add = (key: string) => {
+    if (draftBelongsTo(key, owner)) kinds.add(labels[key.split(':')[0]]);
+  };
+  visitStorage(
+    () => sessionStorage,
+    (store, key) => {
+      const raw = store.getItem(key);
+      if (raw !== null && parsedRecord(raw)?.value !== null) add(key);
+    },
+  );
+  visitStorage(
+    () => localStorage,
+    (store, name) => {
+      if (!name.startsWith(prefix)) return;
+      const item = parsedRecord(store.getItem(name));
+      if (item?.value != null && name === physical(item.key, item.writer)) add(item.key);
+    },
+  );
+  return [...kinds].sort();
+}
 function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
   if (preserveMemoryOnly && memoryOnly.has(key)) {
     byKey.delete(key);
@@ -360,6 +467,13 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
 }
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0,
+  savedDraftKinds,
+  isStored: (key: string, value: string) => {
+    const item = memory.get(key);
+    if (!item || item.value !== value) return false;
+    const coverage = storedCoverage(item);
+    return coverage.session || coverage.durable;
+  },
   getItem: load,
   capture: (key: string): RecoveryDraft | null => {
     load(key);
@@ -407,29 +521,12 @@ export const draftPersistence = {
   },
   removeLocalCopies: (owner: DraftOwner, preserveMemoryOnly = false) => {
     // Explicit recovery deletion or confirmed logout of this exact mapped actor; never autosave.
-    const names = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
-    for (const name of names) {
-      if (!name?.startsWith(prefix)) continue;
-      let item: unknown;
-      try {
-        item = JSON.parse(localStorage.getItem(name) ?? 'null');
-      } catch {
-        continue;
-      }
-      if (
-        valid(item) &&
-        name === physical(item.key, item.writer) &&
-        draftBelongsTo(item.key, owner)
-      )
-        localStorage.removeItem(name);
-    }
-    const tabKeys = Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i));
-    for (const key of tabKeys)
-      if (key && draftBelongsTo(key, owner)) sessionStorage.removeItem(key);
+    const complete = removeStoredCopies(owner);
     for (const key of new Set([...memory.keys(), ...byKey.keys()]))
       if (draftBelongsTo(key, owner)) forgetLocalCopy(key, preserveMemoryOnly);
     syncUnloadWarning();
     notify();
+    if (!complete) throw new Error('Some saved browser drafts could not be removed.');
   },
   migrate: (owner: DraftOwner) => {
     try {
@@ -464,41 +561,51 @@ export const draftPersistence = {
     write(item.key, item.value, undefined, true);
   },
 };
+function removeIndexedSlot(slot: string) {
+  const affected = new Set<string>();
+  for (const [key, entries] of byKey)
+    for (const page of entries.keys()) {
+      if (physical(key, page) !== slot) continue;
+      entries.delete(page);
+      affected.add(key);
+    }
+  return affected;
+}
+function reindexActive(keys: Iterable<string>) {
+  for (const key of keys) {
+    const item = memory.get(key);
+    if (item) indexRecord(item);
+  }
+}
+function refreshStoredCoverage() {
+  for (const item of memory.values()) {
+    if (!item || item.value === null) continue;
+    const { session, durable } = storedCoverage(item);
+    storageOutcome(item, true, session, durable);
+  }
+}
+function receiveStorageChange(event: StorageEvent) {
+  if (event.key !== null && !event.key.startsWith(prefix)) return;
+  if (event.key === null) {
+    indexed = false;
+    byKey.clear();
+    reindexActive(memory.keys());
+  } else if (event.newValue !== null) {
+    const item = parsedRecord(event.newValue);
+    if (item && event.key === physical(item.key, item.writer)) indexRecord(item);
+  } else reindexActive(removeIndexedSlot(event.key));
+  // RAM is never evidence of a saved copy; inspect both physical stores independently.
+  refreshStoredCoverage();
+  notify();
+}
 if (typeof window !== 'undefined')
-  window.addEventListener('storage', (e) => {
-    if (e.storageArea !== localStorage) return;
-    let cleared = false;
-    const removed = new Set<string>();
-    if (e.key === null) {
-      cleared = true;
-      indexed = false;
-      byKey.clear();
-    } else if (e.key.startsWith(prefix)) {
-      if (e.newValue !== null) {
-        try {
-          const item: unknown = JSON.parse(e.newValue);
-          if (valid(item) && e.key === physical(item.key, item.writer)) indexRecord(item);
-        } catch {
-          /* Ignore invalid event data without touching saved originals. */
-        }
-      } else {
-        for (const [key, copies] of byKey)
-          for (const writer of copies.keys())
-            if (physical(key, writer) === e.key) {
-              copies.delete(writer);
-              removed.add(key);
-            }
-      }
-    } else return;
-    // Active edits are tab-local and are never replaced by a remote storage event.
-    if (cleared) {
-      for (const item of memory.values()) if (item) indexRecord(item);
-    } else
-      for (const key of removed) {
-        const item = memory.get(key);
-        if (item) indexRecord(item);
-      }
-    notify();
+  window.addEventListener('storage', (event) => {
+    try {
+      if (event.storageArea !== localStorage) return;
+    } catch {
+      return;
+    }
+    receiveStorageChange(event);
   });
 
 // The document-owned warning is attached only while an unsaved copy has no storage.

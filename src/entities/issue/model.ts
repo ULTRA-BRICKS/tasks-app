@@ -45,8 +45,7 @@ export function useIssue(id: string | undefined) {
         return issue;
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) {
-          const previous = client.getQueryData<IssueDetail>(['issue', id]);
-          markTaskUnavailable(client, previous?.id ?? id!);
+          markTaskUnavailable(client, id!);
         }
         throw error;
       }

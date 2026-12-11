@@ -339,6 +339,7 @@ jobs:
         working-directory: candidate
         env:
           GLIDE_SIGNIN_EVIDENCE_PHASE: after
+          E2E_BUILT_ASSETS: 1
       - name: Retain focused shared sign-in browser evidence
         if: always()
         uses: https://github.com/actions/upload-artifact@v3

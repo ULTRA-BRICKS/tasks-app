@@ -364,6 +364,16 @@ test('logout clears planning drafts as well as issue drafts', async ({ page }) =
   ).toBe(true);
   page.on('dialog', (d) => d.accept());
   await page.getByRole('button', { name: /sign out|log out/i }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Sign out and remove saved drafts?' });
+  await expect(confirmation).toContainText('planning drafts');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
+    'Private project draft',
+  );
+  await page.getByRole('button', { name: /sign out|log out/i }).click();
+  await confirmation
+    .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
+    .click();
   await expect(page).toHaveURL(/\/login$/);
   expect(
     await page.evaluate(() =>
