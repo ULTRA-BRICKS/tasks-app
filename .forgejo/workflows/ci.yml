@@ -57,6 +57,16 @@ jobs:
             playwright-report/
           if-no-files-found: warn
           retention-days: 7
+      - name: Retain board gesture browser evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: board-scroll-evidence
+          path: |
+            test-results/**/board-*.png
+            test-results/**/board-gesture-provenance.json
+          if-no-files-found: error
+          retention-days: 14
       # The following visual run owns and cleans its output root; retain this E2E proof first.
       - name: Retain source-link browser evidence
         if: ${{ always() }}
@@ -245,5 +255,36 @@ jobs:
           path: |
             baseline/test-results/**/activity-reference-*.png
             baseline/test-results/**/activity-reference-provenance.json
+          if-no-files-found: error
+          retention-days: 14
+
+  board-scroll:
+    # Keep the changed gesture cases visible independently of unrelated full-suite failures.
+    if: startsWith(github.head_ref, 'fix/tasks-board-scroll-')
+    runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 10
+    env:
+      CI: true
+      DO_NOT_TRACK: 1
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: apt-get update && apt-get install -y --no-install-recommends unzip
+      - uses: https://github.com/oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile && bun run prepare:generated
+      - run: bun x --no-install playwright install --with-deps chromium webkit
+      - run: bun run test:e2e tests/e2e/board-scrolling.spec.ts
+      - name: Retain focused board gesture evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: board-scroll-focused
+          path: |
+            test-results/
+            playwright-report/
           if-no-files-found: error
           retention-days: 14
