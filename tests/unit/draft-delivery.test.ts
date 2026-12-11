@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test';
+import { createRequire } from 'node:module';
 import type { RecoveryDraft } from '../../src/shared/lib/draft-persistence';
 type Persistence = typeof import('../../src/shared/lib/draft-persistence').draftPersistence;
 class MemoryStorage implements Storage {
@@ -232,7 +233,9 @@ function checkIndependentCleanup(
     expect(() => draftPersistence.removeLocalCopies(owner)).toThrow('could not be removed');
     if (localBlocked) expect(session.getItem(cleanupKey)).toBeNull();
     else expect(physicalKeys.every((name) => durable.getItem(name) === null)).toBe(true);
+    expect(draftPersistence.savedDraftInventory(owner).complete).toBe(false);
     (localBlocked ? durable : session).failReads = false;
+    expect(draftPersistence.getItem(cleanupKey)).toBe('saved cleanup draft');
     draftPersistence.removeLocalCopies(owner);
     expect(draftPersistence.getItem(otherKey)).toBe('Other account draft');
   }
@@ -269,6 +272,170 @@ function checkRemoteCopyLoss(
     expect(draftPersistence.getItem(remoteKey)).toBe('Current remote draft');
     draftPersistence.removeItem(remoteKey);
     expect(draftPersistence.hasMemoryOnly()).toBe(false);
+  }
+}
+
+const requireDocument = createRequire(import.meta.url);
+const persistenceModule = requireDocument.resolve('../../src/shared/lib/draft-persistence.ts');
+function freshPersistence(): Persistence {
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
+  // Bun ignores query strings in file imports; reset this document-owned module explicitly.
+  delete requireDocument.cache[persistenceModule];
+  return (requireDocument(persistenceModule) as { draftPersistence: Persistence }).draftPersistence;
+}
+function putRecovery(store: MemoryStorage, item: RecoveryDraft) {
+  store.setItem(
+    'tickets-recovery-v1:' + encodeURIComponent(item.key) + ':' + item.writer,
+    JSON.stringify(item),
+  );
+}
+function seedOldReceipt(
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  name: string,
+  concurrent: boolean,
+) {
+  const owner = { workspace_id: name, id: 'owner' },
+    key = `ticket-new:${name}:owner:delivery`;
+  const ancestor: RecoveryDraft = {
+    key,
+    value: 'ancestor A',
+    writer: 'root',
+    clock: { root: 1 },
+    valueVersion: 'A',
+    updatedAt: 1,
+    path: '/tasks/new',
+  };
+  const mirror: RecoveryDraft = {
+    ...ancestor,
+    value: 'delivered B',
+    writer: 'B',
+    clock: { root: 2 },
+    valueVersion: 'B',
+    updatedAt: 2,
+  };
+  const receipt: RecoveryDraft = {
+    ...mirror,
+    writer: 'old-receipt',
+    value: null,
+    valueVersion: undefined,
+    acknowledgedVersion: 'B',
+    clock: { root: 2, receiver: 1 },
+  };
+  const branch: RecoveryDraft = {
+    ...ancestor,
+    value: 'concurrent C',
+    writer: 'C',
+    clock: { root: 1, other: 1 },
+    valueVersion: 'C',
+    updatedAt: 3,
+  };
+  putRecovery(durable, ancestor);
+  putRecovery(durable, receipt);
+  if (concurrent) putRecovery(durable, branch);
+  const original = JSON.stringify(mirror);
+  session.setItem(key, original);
+  return { owner, key, original, mirror };
+}
+function checkOldReceiptCase(
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  concurrent: boolean,
+  quota: boolean,
+) {
+  const { owner, key, original, mirror } = seedOldReceipt(
+    session,
+    durable,
+    `old-receipt-${concurrent}-${quota}`,
+    concurrent,
+  );
+  durable.failWrites = quota;
+  const first = freshPersistence();
+  // The first operation is a cold recovery listing, not hydration of this editor.
+  expect(first.list(owner).map((item) => item.value)).toEqual(concurrent ? ['concurrent C'] : []);
+  if (quota) {
+    expect(first.hasMemoryOnly()).toBe(true);
+    expect(session.getItem(key)).toBe(original);
+  }
+  expect(first.getItem(key)).toBe(concurrent ? 'concurrent C' : null);
+  if (quota) {
+    const submitted = first.capture(key) ?? mirror;
+    const changed = concurrent ? 'edited C' : 'new independent draft';
+    expect(() => first.setItem(key, changed)).toThrow();
+    expect(first.isStored(key, changed)).toBe(false);
+    expect(session.getItem(key)).toBe(original);
+    expect(() => first.acknowledge(submitted)).toThrow();
+    expect(first.hasMemoryOnly()).toBe(true);
+    expect(session.getItem(key)).toBe(original);
+    durable.failWrites = false;
+    first.setItem(key, changed);
+    expect(first.isStored(key, changed)).toBe(true);
+    first.acknowledge(first.capture(key)!);
+  } else if (concurrent) first.acknowledge(first.capture(key)!);
+  // Old receipts stay immutable. The new receipt carries the exact B ancestry without its body.
+  const stored = Array.from(
+    { length: durable.length },
+    (_, i) => JSON.parse(durable.getItem(durable.key(i)!)!) as RecoveryDraft,
+  ).filter((item) => item.key === key);
+  expect(stored.find((item) => item.writer === 'old-receipt')?.acknowledgedClock).toBeUndefined();
+  expect(
+    stored.some(
+      (item) =>
+        item.value === null &&
+        item.acknowledgedVersion === 'B' &&
+        item.acknowledgedClock?.root === 2 &&
+        item.acknowledgedValue === undefined,
+    ),
+  ).toBe(true);
+  session.removeItem(key); // A fresh tab has no mirror to repair a missing durable proof.
+  const reopened = freshPersistence();
+  expect(reopened.list(owner)).toEqual([]);
+  expect(reopened.getItem(key)).toBeNull();
+}
+function checkOldReceiptMigration(session: MemoryStorage, durable: MemoryStorage) {
+  for (const concurrent of [false, true])
+    for (const quota of [false, true]) checkOldReceiptCase(session, durable, concurrent, quota);
+}
+function checkSubmittedReceiptClock(session: MemoryStorage, durable: MemoryStorage) {
+  const key = 'ticket-new:submitted-clock:owner:delivery',
+    owner = { workspace_id: 'submitted-clock', id: 'owner' };
+  const first = freshPersistence();
+  first.setItem(key, 'durable A');
+  const ancestor = first.capture(key)!;
+  durable.failWrites = true;
+  first.setItem(key, 'session-only B with exact delivery key');
+  const submitted = first.capture(key)!;
+  durable.failWrites = false;
+  const concurrent: RecoveryDraft = {
+    ...ancestor,
+    writer: 'other-branch',
+    clock: { ...ancestor.clock, other: 1 },
+    value: 'independent C',
+    valueVersion: 'independent-C',
+  };
+  putRecovery(durable, concurrent);
+  first.acknowledge(submitted);
+  const receipt = JSON.parse(session.getItem(key)!) as RecoveryDraft;
+  expect(receipt.value).toBeNull();
+  expect(receipt.acknowledgedClock).toEqual(submitted.clock);
+  expect(receipt.acknowledgedValue).toBeUndefined();
+  session.removeItem(key);
+  const second = freshPersistence();
+  expect(second.list(owner).map((item) => item.value)).toEqual(['independent C']);
+  expect(second.getItem(key)).toBe('independent C');
+  second.acknowledge(second.capture(key)!);
+  session.removeItem(key);
+  const final = freshPersistence();
+  expect(final.list(owner)).toEqual([]);
+  expect(final.getItem(key)).toBeNull();
+}
+function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStorage) {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')!;
+  try {
+    checkOldReceiptMigration(session, durable);
+    checkSubmittedReceiptClock(session, durable);
+  } finally {
+    Object.defineProperty(globalThis, 'window', previousWindow);
   }
 }
 
@@ -445,6 +612,7 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     expect(draftPersistence.hasMemoryOnly()).toBe(false);
     checkIndependentCleanup(draftPersistence, session, durable, otherKey);
     checkRemoteCopyLoss(draftPersistence, session, durable, events);
+    checkFreshDocumentReceipts(session, durable);
   } finally {
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);

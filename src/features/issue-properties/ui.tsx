@@ -31,40 +31,39 @@ export interface IssuePropertyValue {
   milestone_id?: string | null;
   kind?: 'issue' | 'epic';
 }
+const propertyRow = (icon: ReactNode, child: ReactNode, interactiveIcon = false) => (
+  <div className="compact-property">
+    <span className="property-icon" aria-hidden={interactiveIcon ? undefined : true}>
+      {icon}
+    </span>
+    {child}
+  </div>
+);
+function unavailableSubmittedLabel(submitted: boolean, available: boolean, noun: string) {
+  return submitted && !available ? <span>Submitted {noun} unavailable</span> : undefined;
+}
 export function IssueProperties({
   value: v,
   onChange,
   disabled = false,
+  submitted = false,
   onTeamChange,
 }: {
   value: IssuePropertyValue;
   onChange: (patch: Omit<IssuePatch, 'version'>) => void;
   disabled?: boolean;
+  submitted?: boolean;
   onTeamChange?: (id: string) => void;
 }) {
   const { data: c } = useCatalog(),
     { data: me } = useMe(),
     navigate = useNavigate(),
     location = useLocation(),
-    projects = useProjects(moduleEnabled(c, 'planning')),
-    cycles = useCycles(moduleEnabled(c, 'cycles')),
-    milestones = useMilestones(moduleEnabled(c, 'planning'));
+    cycles = useCycles(moduleEnabled(c, 'cycles'));
   const status = c?.statuses.find((s) => s.id === v.status_id),
     person = selectedPerson(c, v.assignee_id);
   // Viewers never see Create; the server still rejects their writes.
   const canCreate = !!me && me.role !== 'viewer';
-  const milestoneCreate = useInlineCreate<Milestone, Milestone[]>(
-    {
-      noun: 'milestone',
-      queryKey: ['milestones'],
-      listPath: '/v1/milestones',
-      rows: (data) => data?.filter((m) => m.project_id === v.project_id) ?? [],
-      add: (data, row) => (data ? [...data, row] : data),
-      path: '/v1/milestones',
-      body: (name) => ({ project_id: v.project_id, name }),
-    },
-    canCreate && Boolean(v.project_id),
-  );
   // Projects and cycles need more than a name: open their normal draft page instead.
   const pageFirst = (noun: 'project' | 'cycle'): ComboboxCreate | undefined =>
     canCreate
@@ -81,32 +80,30 @@ export function IssueProperties({
           },
         }
       : undefined;
-  const row = (icon: ReactNode, child: ReactNode, interactiveIcon = false) => (
-    <div className="compact-property">
-      <span className="property-icon" aria-hidden={interactiveIcon ? undefined : true}>
-        {icon}
-      </span>
-      {child}
-    </div>
-  );
   return (
     <>
       <h3>Properties</h3>
       {onTeamChange &&
-        row(
+        propertyRow(
           <Layers size={15} />,
           <Combobox
             aria-label="Team"
+            triggerContent={unavailableSubmittedLabel(
+              submitted,
+              Boolean(c?.teams.some((team) => team.id === v.team_id)),
+              'team',
+            )}
             value={v.team_id}
             options={c?.teams.map((t) => ({ value: t.id, label: t.name })) ?? []}
             onChange={onTeamChange}
             disabled={disabled}
           />,
         )}
-      {row(
+      {propertyRow(
         <StatusIcon category={status?.category ?? 'unstarted'} color={status?.color} />,
         <Combobox
           aria-label="Status"
+          triggerContent={unavailableSubmittedLabel(submitted, Boolean(status), 'status')}
           value={v.status_id}
           options={
             c?.statuses
@@ -117,7 +114,7 @@ export function IssueProperties({
           disabled={disabled}
         />,
       )}
-      {row(
+      {propertyRow(
         <PriorityIcon value={v.priority} />,
         <Combobox
           aria-label="Priority"
@@ -127,7 +124,7 @@ export function IssueProperties({
           disabled={disabled}
         />,
       )}
-      {row(
+      {propertyRow(
         person ? <PersonChip id={person.id} /> : <UserRound size={15} />,
         <Combobox
           aria-label="Assignee"
@@ -138,7 +135,7 @@ export function IssueProperties({
         />,
         Boolean(person),
       )}
-      {row(
+      {propertyRow(
         <Triangle size={15} />,
         <Combobox
           aria-label="Estimate"
@@ -154,7 +151,7 @@ export function IssueProperties({
         />,
       )}
       {moduleEnabled(c, 'cycles') &&
-        row(
+        propertyRow(
           <CircleDashed size={15} />,
           <>
             <Combobox
@@ -181,44 +178,13 @@ export function IssueProperties({
         onChange={(ids) => onChange({ label_ids: ids })}
       />
       {moduleEnabled(c, 'planning') && (
-        <>
-          <div className="property-section-title">Project</div>
-          {row(
-            <Folder size={15} />,
-            <Combobox
-              aria-label="Project"
-              value={v.project_id ?? 'none'}
-              options={[
-                { value: 'none', label: 'No project' },
-                ...(projects.data
-                  ?.filter((p) => p.team_ids.includes(v.team_id))
-                  .map((p) => ({ value: p.id, label: p.name })) ?? []),
-              ]}
-              onChange={(id) =>
-                onChange({ project_id: id === 'none' ? null : id, milestone_id: null })
-              }
-              disabled={disabled}
-              create={pageFirst('project')}
-            />,
-          )}
-          {v.project_id &&
-            row(
-              <Layers size={15} />,
-              <Combobox
-                aria-label="Milestone"
-                value={v.milestone_id ?? 'none'}
-                options={[
-                  { value: 'none', label: 'No milestone' },
-                  ...(milestones.data
-                    ?.filter((m) => m.project_id === v.project_id)
-                    .map((m) => ({ value: m.id, label: m.name })) ?? []),
-                ]}
-                onChange={(id) => onChange({ milestone_id: id === 'none' ? null : id })}
-                disabled={disabled}
-                create={milestoneCreate}
-              />,
-            )}
-        </>
+        <PlanningProperties
+          value={v}
+          onChange={onChange}
+          disabled={disabled}
+          canCreate={canCreate}
+          createProject={pageFirst('project')}
+        />
       )}
       <div className="property-section-title">Dates</div>
       <DateProperty
@@ -233,6 +199,72 @@ export function IssueProperties({
         onChange={(value) => onChange({ due_date: value })}
         disabled={disabled}
       />
+    </>
+  );
+}
+function PlanningProperties({
+  value: v,
+  onChange,
+  disabled,
+  canCreate,
+  createProject,
+}: {
+  value: IssuePropertyValue;
+  onChange: (patch: Omit<IssuePatch, 'version'>) => void;
+  disabled: boolean;
+  canCreate: boolean;
+  createProject?: ComboboxCreate;
+}) {
+  const projects = useProjects(true),
+    milestones = useMilestones(true);
+  const milestoneCreate = useInlineCreate<Milestone, Milestone[]>(
+    {
+      noun: 'milestone',
+      queryKey: ['milestones'],
+      listPath: '/v1/milestones',
+      rows: (data) => data?.filter((m) => m.project_id === v.project_id) ?? [],
+      add: (data, row) => (data ? [...data, row] : data),
+      path: '/v1/milestones',
+      body: (name) => ({ project_id: v.project_id, name }),
+    },
+    canCreate && Boolean(v.project_id),
+  );
+  return (
+    <>
+      <div className="property-section-title">Project</div>
+      {propertyRow(
+        <Folder size={15} />,
+        <Combobox
+          aria-label="Project"
+          value={v.project_id ?? 'none'}
+          options={[
+            { value: 'none', label: 'No project' },
+            ...(projects.data
+              ?.filter((p) => p.team_ids.includes(v.team_id))
+              .map((p) => ({ value: p.id, label: p.name })) ?? []),
+          ]}
+          onChange={(id) => onChange({ project_id: id === 'none' ? null : id, milestone_id: null })}
+          disabled={disabled}
+          create={createProject}
+        />,
+      )}
+      {v.project_id &&
+        propertyRow(
+          <Layers size={15} />,
+          <Combobox
+            aria-label="Milestone"
+            value={v.milestone_id ?? 'none'}
+            options={[
+              { value: 'none', label: 'No milestone' },
+              ...(milestones.data
+                ?.filter((m) => m.project_id === v.project_id)
+                .map((m) => ({ value: m.id, label: m.name })) ?? []),
+            ]}
+            onChange={(id) => onChange({ milestone_id: id === 'none' ? null : id })}
+            disabled={disabled}
+            create={milestoneCreate}
+          />,
+        )}
     </>
   );
 }

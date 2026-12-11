@@ -1,6 +1,6 @@
 import { rejection } from './rejection.mjs';
 import { test, expect } from 'bun:test';
-import { createApiClient } from '../../src/shared/api/client';
+import { ApiError, isCreateValidationError, createApiClient } from '../../src/shared/api/client';
 for (const losesIdentity of [false, true])
   test(`old queued work cannot adopt a new actor${losesIdentity ? ' after 401/403' : ''}`, async () => {
     let finish: ((response: Response) => void) | undefined;
@@ -421,4 +421,22 @@ test('a memory-only document can recheck its original account without adopting a
   expect(client.setBrowserIdentity('first:workspace', true)).toBe(true);
   await client.api('/v1/issues/one', { method: 'PATCH', json: {} });
   expect(headers).toEqual(['', '', 'first:workspace']);
+});
+
+test('only recognized native creation validation releases a frozen attempt', () => {
+  for (const status of [400, 422])
+    for (const code of ['INVALID_RESPONSE', 'HTTP_ERROR', 'FORBIDDEN'])
+      expect(isCreateValidationError(new ApiError(status, code, 'Unconfirmed result'))).toBe(false);
+  expect(isCreateValidationError(new ApiError(400, 'INVALID_JSON', 'Malformed JSON body'))).toBe(
+    true,
+  );
+  expect(
+    isCreateValidationError(new ApiError(422, 'VALIDATION_ERROR', 'Native schema rejection')),
+  ).toBe(true);
+  expect(
+    isCreateValidationError(new ApiError(422, 'INVALID_TEAM', 'Native reference rejection')),
+  ).toBe(true);
+  expect(isCreateValidationError(new ApiError(403, 'VALIDATION_ERROR', 'Wrong status'))).toBe(
+    false,
+  );
 });

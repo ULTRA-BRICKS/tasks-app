@@ -11,6 +11,7 @@ export type RecoveryDraft = {
   acknowledgedValue?: string;
   valueVersion?: string;
   acknowledgedVersion?: string;
+  acknowledgedClock?: DraftClock;
 };
 const prefix = 'tickets-recovery-v1:';
 const writer = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date.now());
@@ -21,7 +22,7 @@ const memoryOnly = new Set<string>();
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {
   event.preventDefault();
-  event.returnValue = '';
+  event.returnValue = 'Keep this tab open to preserve unsaved work.';
 }
 function syncUnloadWarning() {
   if (typeof window === 'undefined') return;
@@ -64,6 +65,21 @@ export function draftBelongsTo(key: string, owner: DraftOwner) {
         parts[1] === owner.workspace_id &&
         parts[2] === owner.id;
 }
+function validClock(clock: unknown) {
+  return (
+    clock === undefined ||
+    (typeof clock === 'object' &&
+      clock !== null &&
+      !Array.isArray(clock) &&
+      Object.entries(clock).every(
+        ([key, value]) =>
+          /^[a-zA-Z0-9_-]+$/.test(key) &&
+          !['__proto__', 'constructor', 'prototype'].includes(key) &&
+          Number.isSafeInteger(value) &&
+          Number(value) > 0,
+      ))
+  );
+}
 function valid(value: unknown): value is RecoveryDraft {
   if (!value || typeof value !== 'object') return false;
   const item = value as RecoveryDraft;
@@ -76,17 +92,8 @@ function valid(value: unknown): value is RecoveryDraft {
     ) &&
     Number.isFinite(item.updatedAt) &&
     Math.abs(item.updatedAt) <= 8640000000000000 &&
-    (item.clock === undefined ||
-      (typeof item.clock === 'object' &&
-        item.clock !== null &&
-        !Array.isArray(item.clock) &&
-        Object.entries(item.clock).every(
-          ([key, value]) =>
-            /^[a-zA-Z0-9_-]+$/.test(key) &&
-            !['__proto__', 'constructor', 'prototype'].includes(key) &&
-            Number.isSafeInteger(value) &&
-            value > 0,
-        ))) &&
+    validClock(item.clock) &&
+    validClock(item.acknowledgedClock) &&
     (item.value === null || typeof item.value === 'string')
   );
 }
@@ -128,10 +135,18 @@ function copies(key: string) {
 }
 function causalTips(items: RecoveryDraft[]) {
   const drafts = items.filter((item) => item.value !== null);
+  const submittedClocks = items
+    .filter(
+      (item) => item.value === null && receiptIdentity(item) !== null && item.acknowledgedClock,
+    )
+    .map((item) => item.acknowledgedClock!);
   return drafts.filter(
-    (item) => !drafts.some((other) => followsClock(clockOf(other), clockOf(item))),
+    (item) =>
+      !drafts.some((other) => followsClock(clockOf(other), clockOf(item))) &&
+      !submittedClocks.some((clock) => followsClock(clock, clockOf(item))),
   );
 }
+
 function outstandingCopies(items: RecoveryDraft[]) {
   const acknowledgements = new Map<string, RecoveryDraft[]>();
   for (const item of items) {
@@ -192,6 +207,24 @@ function legacyMirror(key: string, raw: string) {
   indexRecord(anchor);
   return reconcileMirror(anchor, copies(key));
 }
+function rememberMirrorReceipt(mirror: RecoveryDraft, available: RecoveryDraft[]) {
+  if (mirror.value === null) return;
+  const matching = available.filter(
+    (receipt) =>
+      receipt.value === null &&
+      acknowledgesCopy(receipt, mirror) &&
+      (mirror.valueVersion !== undefined || followsClock(clockOf(receipt), clockOf(mirror))),
+  );
+  if (!matching.length || matching.some((receipt) => receipt.acknowledgedClock)) return;
+  // An old receipt lacks submitted ancestry. Append our own immutable receipt before
+  // replacing the only mirror that can prove it; never rewrite another writer's record.
+  const proof = nextRecord(mirror.key, null, mirror, false);
+  legacyAnchors.set(mirror.key, proof);
+  indexRecord(proof);
+  // Even an empty recovery or a list-only read may hold the last ancestry copy.
+  storageOutcome(proof, true, false, storeMigrationAnchor(mirror.key));
+  notify();
+}
 function readMirror(key: string, raw: string) {
   let parsed: unknown;
   try {
@@ -201,6 +234,7 @@ function readMirror(key: string, raw: string) {
   }
   if (!valid(parsed) || parsed.key !== key) return legacyMirror(key, raw);
   const available = copies(key);
+  rememberMirrorReceipt(parsed, available);
   indexRecord(parsed); // Keep the mirror's causal evidence for recovery-list queries too.
   return reconcileMirror(parsed, available);
 }
@@ -228,13 +262,17 @@ function load(key: string): string | null {
     // still be reconciled against this page's durable writer, not another tab.
     selected = { ...selected, writer, clock: clockOf(selected) };
     try {
-      sessionStorage.setItem(key, JSON.stringify(selected));
+      if (canReplaceMirror(key)) sessionStorage.setItem(key, JSON.stringify(selected));
     } catch {
       /* Edits report failures. */
     }
     indexRecord(selected);
   }
   memory.set(key, selected);
+  if (selected?.value != null) {
+    const { session, durable } = storedCoverage(selected, false);
+    storageOutcome(selected, true, session, durable);
+  }
   return selected?.value ?? null;
 }
 function updatesCurrent(current: RecoveryDraft | null | undefined, submitted?: RecoveryDraft) {
@@ -252,7 +290,8 @@ function valueFields(
   old: RecoveryDraft | null | undefined,
   freshRevision: boolean,
 ) {
-  if (value === null) return old?.value != null ? receiptFor(old) : {};
+  if (value === null)
+    return old?.value != null ? { ...receiptFor(old), acknowledgedClock: { ...clockOf(old) } } : {};
   return {
     valueVersion:
       !freshRevision && old?.value === value && old.valueVersion
@@ -289,23 +328,39 @@ function nextRecord(
     path: recordPath(value, old),
   };
 }
+function storeMigrationAnchor(key: string) {
+  const anchor = legacyAnchors.get(key);
+  if (!anchor) return true;
+  try {
+    if (localStorage.getItem(physical(key, anchor.writer)) === null)
+      localStorage.setItem(physical(key, anchor.writer), JSON.stringify(anchor));
+    return migrationAnchorStored(key);
+  } catch {
+    return false;
+  }
+}
+function canReplaceMirror(key: string) {
+  const anchor = legacyAnchors.get(key);
+  return anchor?.value !== null || storeMigrationAnchor(key);
+}
 function persistRecord(item: RecoveryDraft, updateCurrent: boolean) {
   const serialized = JSON.stringify(item);
+  if (!canReplaceMirror(item.key)) return { session: false, durable: false };
   let session = false,
     durable = false;
   try {
     if (updateCurrent) {
-      if (item.value === null) sessionStorage.removeItem(item.key);
-      else sessionStorage.setItem(item.key, serialized);
+      // Retain receipt metadata if durable storage cannot accept it; no submitted body
+      // is needed for a revision-aware receipt, and reload still sees its ancestry.
+      sessionStorage.setItem(item.key, serialized);
       session = true;
     }
   } catch {}
   try {
-    const anchor = legacyAnchors.get(item.key);
-    if (anchor && localStorage.getItem(physical(anchor.key, anchor.writer)) === null)
-      localStorage.setItem(physical(anchor.key, anchor.writer), JSON.stringify(anchor));
-    localStorage.setItem(physical(item.key, item.writer), serialized);
-    durable = true;
+    if (storeMigrationAnchor(item.key)) {
+      localStorage.setItem(physical(item.key, item.writer), serialized);
+      durable = true;
+    }
   } catch {}
   return { session, durable };
 }
@@ -315,6 +370,15 @@ function storageOutcome(
   session: boolean,
   durable: boolean,
 ) {
+  if (legacyAnchors.get(item.key)?.value === null && !migrationAnchorStored(item.key)) {
+    memoryOnly.add(item.key);
+    problems.set(
+      item.key,
+      'Recovery history could not be saved. Keep this tab open and retry when browser storage is available.',
+    );
+    syncUnloadWarning();
+    return;
+  }
   if (updateCurrent) {
     if (item.value === null || session || durable) memoryOnly.delete(item.key);
     else memoryOnly.add(item.key);
@@ -391,16 +455,25 @@ function migrationAnchorStored(key: string) {
   const anchor = legacyAnchors.get(key);
   if (!anchor) return true;
   try {
-    return coversRevision(
-      parsedRecord(localStorage.getItem(physical(key, anchor.writer))),
-      anchor,
-      false,
-    );
+    const saved = parsedRecord(localStorage.getItem(physical(key, anchor.writer)));
+    if (anchor.value === null)
+      return (
+        saved?.value === null &&
+        receiptIdentity(saved) === receiptIdentity(anchor) &&
+        Boolean(
+          saved.acknowledgedClock &&
+          anchor.acknowledgedClock &&
+          sameClock(saved.acknowledgedClock, anchor.acknowledgedClock),
+        )
+      );
+    return coversRevision(saved, anchor, false);
   } catch {
     return false;
   }
 }
 function storedCoverage(item: RecoveryDraft, allowReceipt = true) {
+  if (legacyAnchors.get(item.key)?.value === null && !migrationAnchorStored(item.key))
+    return { session: false, durable: false };
   let session = false,
     durable = false;
   try {
@@ -439,7 +512,7 @@ function removeStoredCopies(owner: DraftOwner) {
   );
   return session && durable;
 }
-function storedDraftInventory(owner: DraftOwner) {
+function scanStoredDrafts(owner: DraftOwner) {
   const copies = new Map<string, RecoveryDraft[]>(),
     rawMirrors = new Map<string, string>();
   const add = (item: RecoveryDraft) => {
@@ -448,7 +521,7 @@ function storedDraftInventory(owner: DraftOwner) {
     rows.push(item);
     copies.set(item.key, rows);
   };
-  visitStorage(
+  const sessionComplete = visitStorage(
     () => sessionStorage,
     (store, key) => {
       if (!draftBelongsTo(key, owner)) return;
@@ -458,7 +531,7 @@ function storedDraftInventory(owner: DraftOwner) {
       else if (raw !== null) rawMirrors.set(key, raw);
     },
   );
-  visitStorage(
+  const durableComplete = visitStorage(
     () => localStorage,
     (store, name) => {
       if (!name.startsWith(prefix)) return;
@@ -466,9 +539,9 @@ function storedDraftInventory(owner: DraftOwner) {
       if (item && name === physical(item.key, item.writer)) add(item);
     },
   );
-  return { copies, rawMirrors };
+  return { copies, rawMirrors, complete: sessionComplete && durableComplete };
 }
-function savedDraftKinds(owner: DraftOwner) {
+function savedDraftInventory(owner: DraftOwner) {
   const kinds = new Set<string>();
   const labels: Record<string, string> = {
     'ticket-draft': 'task edits',
@@ -476,14 +549,14 @@ function savedDraftKinds(owner: DraftOwner) {
     'plan-draft': 'planning drafts',
     'input-draft': 'comments',
   };
-  const { copies, rawMirrors } = storedDraftInventory(owner);
+  const { copies, rawMirrors, complete } = scanStoredDrafts(owner);
   for (const key of new Set([...copies.keys(), ...rawMirrors.keys()])) {
     const rows = copies.get(key) ?? [],
       raw = rawMirrors.get(key);
     const untrackedMirror = raw !== undefined && !rows.some((row) => row.value === raw);
     if (untrackedMirror || outstandingCopies(rows).length) kinds.add(labels[key.split(':')[0]]);
   }
-  return [...kinds].sort();
+  return { kinds: [...kinds].sort(), complete };
 }
 function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
   if (preserveMemoryOnly && memoryOnly.has(key)) {
@@ -502,7 +575,8 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
 }
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0,
-  savedDraftKinds,
+  savedDraftKinds: (owner: DraftOwner) => savedDraftInventory(owner).kinds,
+  savedDraftInventory,
   warning: (key: string) => problems.get(key),
   isStored: (key: string, value: string) => {
     const item = memory.get(key);
@@ -536,6 +610,14 @@ export const draftPersistence = {
     const scope = JSON.stringify([owner.workspace_id, owner.id]);
     const cached = viewCache.get(scope);
     if (cached) return cached;
+    visitStorage(
+      () => sessionStorage,
+      (store, key) => {
+        if (!draftBelongsTo(key, owner)) return;
+        const raw = store.getItem(key);
+        if (raw !== null) readMirror(key, raw);
+      },
+    );
     const result: RecoveryDraft[] = [];
     for (const key of byKey.keys()) {
       if (!draftBelongsTo(key, owner)) continue;
@@ -558,6 +640,7 @@ export const draftPersistence = {
   removeLocalCopies: (owner: DraftOwner, preserveMemoryOnly = false) => {
     // Explicit recovery deletion or confirmed logout of this exact mapped actor; never autosave.
     const complete = removeStoredCopies(owner);
+    if (!complete) indexed = false; // A later same-document login must reread surviving disk copies.
     for (const key of new Set([...memory.keys(), ...byKey.keys()]))
       if (draftBelongsTo(key, owner)) forgetLocalCopy(key, preserveMemoryOnly);
     syncUnloadWarning();

@@ -451,7 +451,7 @@ test('staying on a resumable handoff exposes a continuation action and preserves
   await page.evaluate(() =>
     window.addEventListener('beforeunload', (event) => {
       event.preventDefault();
-      event.returnValue = '';
+      event.returnValue = 'Leave?';
     }),
   );
   page.on('dialog', async (dialog) => {
@@ -459,6 +459,7 @@ test('staying on a resumable handoff exposes a continuation action and preserves
     else await dialog.accept();
   });
   await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+  await expect.poll(() => decisions).toBe(1);
   await expect(
     page.getByRole('heading', { name: 'Finish shared Glide sign-in', exact: true }),
   ).toBeVisible();
@@ -598,7 +599,7 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
   await page.evaluate(() =>
     window.addEventListener('beforeunload', (event) => {
       event.preventDefault();
-      event.returnValue = '';
+      event.returnValue = 'Leave?';
     }),
   );
   page.on('dialog', async (dialog) => {
@@ -606,6 +607,7 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
     else await dialog.accept();
   });
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect.poll(() => decisions).toBe(1);
   await expect(
     page.getByRole('button', { name: 'Finish shared Glide sign-in', exact: true }),
   ).toBeVisible();
@@ -877,7 +879,7 @@ test('confirmed logout removes private UI even when document navigation is cance
   await page.evaluate(() =>
     window.addEventListener('beforeunload', (event) => {
       event.preventDefault();
-      event.returnValue = '';
+      event.returnValue = 'Leave?';
     }),
   );
   let decisions = 0;
@@ -992,6 +994,11 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   });
   await page.getByRole('button', { name: 'Link task', exact: true }).last().click();
   await expect.poll(() => lookupSeen).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Link a task', exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Wait for the result before closing this dialog.', { exact: false }),
+  ).toBeVisible();
   await page.route('**' + issuePath, (route) =>
     route.fulfill({
       status: 404,
@@ -1144,7 +1151,9 @@ test('a code-origin property change is refused after its title flush encounters 
   await expect(priority).toBeDisabled();
   release();
   await expect(
-    page.getByText('This task could not be confirmed. Your draft is kept;', { exact: false }),
+    page.getByText(`Title and description saved. Priority was not changed to ${nextPriority}.`, {
+      exact: false,
+    }),
   ).toBeVisible();
   expect(patches).toBe(1);
 });
@@ -1186,7 +1195,7 @@ test('a clean title ends editing on readonly blur and accepts a later confirmed 
   expect(patches).toBe(0);
 });
 
-for (const deniedStatus of [401, 403]) {
+for (const deniedStatus of [401, 403, 400, 422]) {
   test(`a legacy draft keeps one creation key through lost response and denied ${deniedStatus} retry`, async ({
     page,
   }) => {
@@ -1226,6 +1235,12 @@ for (const deniedStatus of [401, 403]) {
     await page.route('**/api/v1/issues', async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length === 2 && [400, 422].includes(deniedStatus))
+        return route.fulfill({
+          status: deniedStatus,
+          contentType: 'text/html',
+          body: '<html>Unconfirmed upstream result</html>',
+        });
       if (keys.length === 2)
         return route.fulfill({
           status: deniedStatus,
@@ -1252,7 +1267,14 @@ for (const deniedStatus of [401, 403]) {
     await expect.poll(() => keys.length).toBe(1);
     await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
-    await expect(page.getByText('Synthetic denied retry before idempotency lookup')).toBeVisible();
+    await expect(
+      page.getByText(
+        [400, 422].includes(deniedStatus)
+          ? `returned HTTP ${deniedStatus} without valid JSON.`
+          : 'Synthetic denied retry before idempotency lookup',
+        { exact: false },
+      ),
+    ).toBeVisible();
     await expect(title).toHaveAttribute('readonly', '');
     await page.reload();
     await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
@@ -1289,10 +1311,14 @@ test('session-only creation warns about tab lifetime and retains its exact retry
     page.getByText('Only a tab-session copy is available.', { exact: false }),
   ).toBeVisible();
   const keys: string[] = [],
-    ids: string[] = [];
+    ids: string[] = [],
+    bodies: string[] = [];
+  let submitted: { team_id: string; status_id?: string } | undefined;
   await page.route('**/api/v1/issues', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     keys.push(route.request().headers()['idempotency-key']);
+    bodies.push(route.request().postData()!);
+    submitted = route.request().postDataJSON() as { team_id: string; status_id?: string };
     const response = await route.fetch();
     expect(response.status()).toBe(201);
     ids.push(((await response.json()) as { id: string }).id);
@@ -1303,12 +1329,32 @@ test('session-only creation warns about tab lifetime and retains its exact retry
     page.getByText('closing it can lose the only retry key.', { exact: false }),
   ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
+  await page.route('**/api/v1/catalog', async (route) => {
+    const result = await route.fetch();
+    const catalog = (await result.json()) as {
+      teams: { id: string }[];
+      statuses: { id: string }[];
+    };
+    catalog.teams = catalog.teams.filter((team) => team.id !== submitted?.team_id);
+    catalog.statuses = catalog.statuses.filter((status) => status.id !== submitted?.status_id);
+    return route.fulfill({ json: catalog });
+  });
   await page.reload();
+  await expect(
+    page.getByText('Only a tab-session copy is available.', { exact: false }),
+  ).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Team', exact: true })).toContainText(
+    'Submitted team unavailable',
+  );
+  await expect(page.getByRole('combobox', { name: 'Status', exact: true })).toContainText(
+    'Submitted status unavailable',
+  );
   await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/(?!new)[^/]+$/);
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
   expect(ids[1]).toBe(ids[0]);
+  expect(bodies[1]).toBe(bodies[0]);
 });
 
 test('confirmed sign-out reports partial draft cleanup without retaining private UI', async ({
@@ -1316,11 +1362,28 @@ test('confirmed sign-out reports partial draft cleanup without retaining private
 }) => {
   test.skip(phase === 'before', 'Partial sign-out cleanup feedback is new');
   await login(page);
-  await page.goto('/projects/new');
+  await page.goto('/tasks/new');
   await page
     .getByRole('textbox', { name: 'Title', exact: true })
-    .fill('Private partial-cleanup planning draft');
-  await page.route('**/api/auth/logout', (route) => route.fulfill({ json: { ok: true } }));
+    .fill('Private partial-cleanup task draft');
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).some((key) => key.startsWith('tickets-recovery-v1:')),
+    ),
+  ).toBe(true);
+  let signedOut = false;
+  await page.route('**/api/v1/me', (route) =>
+    signedOut
+      ? route.fulfill({
+          status: 401,
+          json: { error: { code: 'UNAUTHORIZED', message: 'Fixture session revoked' } },
+        })
+      : route.continue(),
+  );
+  await page.route('**/api/auth/logout', (route) => {
+    signedOut = true;
+    return route.fulfill({ json: { ok: true } });
+  });
   await page.evaluate(() => {
     const removeSession = Storage.prototype.removeItem.bind(sessionStorage),
       removeLocal = Storage.prototype.removeItem.bind(localStorage);
@@ -1343,7 +1406,7 @@ test('confirmed sign-out reports partial draft cleanup without retaining private
   await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
   expect(
     await page.evaluate(() =>
-      Object.keys(sessionStorage).some((key) => key.startsWith('plan-draft:')),
+      Object.keys(sessionStorage).some((key) => key.startsWith('ticket-new:')),
     ),
   ).toBe(false);
   expect(
@@ -1351,4 +1414,82 @@ test('confirmed sign-out reports partial draft cleanup without retaining private
       Object.keys(localStorage).some((key) => key.startsWith('tickets-recovery-v1:')),
     ),
   ).toBe(true);
+});
+
+for (const kind of ['documents', 'initiatives'] as const) {
+  test(`hidden ${kind} creation settles and same-account recovery enables the same-key retry`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Retained Activity completion is new');
+    await login(page);
+    await page.goto('/' + kind + '/new');
+    const noun = kind === 'documents' ? 'document' : 'initiative';
+    await page
+      .getByRole('textbox', { name: 'Title', exact: true })
+      .fill('Retained ' + noun + ' recovery');
+    let release: () => void = () => {},
+      unavailable = false;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const keys: string[] = [],
+      ids: string[] = [];
+    await page.route('**/api/v1/' + kind, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      ids.push(((await response.json()) as { id: string }).id);
+      if (keys.length === 1) await held;
+      return route.fulfill({ response });
+    });
+    await page.route('**/api/v1/me', (route) =>
+      unavailable ? route.fulfill(outage) : route.continue(),
+    );
+    await page.getByRole('button', { name: 'Create ' + noun, exact: true }).click();
+    await expect.poll(() => ids.length).toBe(1);
+    unavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+    await expect(
+      page.getByRole('heading', { name: 'Could not confirm your Glide session' }),
+    ).toBeVisible();
+    const settled = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/v1/' + kind,
+    );
+    release();
+    await settled;
+    unavailable = false;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    const retry = page.getByRole('button', { name: 'Retry creating ' + noun, exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(page).toHaveURL(new RegExp('/' + kind + '/[a-f0-9-]{36}$'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(ids[1]).toBe(ids[0]);
+  });
+}
+
+test('recognized native creation validation permits editing the rejected draft', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Native validation classification is new');
+  await login(page);
+  await page.goto('/tasks/new');
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Native rejected draft');
+  await page.route('**/api/v1/issues', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 422,
+          json: { error: { code: 'VALIDATION_ERROR', message: 'Native validation fixture' } },
+        })
+      : route.continue(),
+  );
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(page.getByText('Native validation fixture')).toBeVisible();
+  await expect(title).toBeEditable();
+  await expect(page.getByRole('button', { name: 'Create task', exact: true })).toBeEnabled();
 });

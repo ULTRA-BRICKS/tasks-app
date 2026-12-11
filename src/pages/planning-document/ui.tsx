@@ -22,7 +22,7 @@ import {
   ErrorState,
   useDescriptionEditorReady,
 } from '@/shared/ui';
-import { api, errorMessage, ApiError } from '@/shared/api/client';
+import { api, errorMessage, ApiError, isCreateValidationError } from '@/shared/api/client';
 interface Plan {
   id: string;
   name: string;
@@ -345,14 +345,7 @@ function PlanEditor({
             if (server && typeof server.name === 'string' && Number.isSafeInteger(server.version))
               setConflict(server);
           }
-          if (
-            !existing &&
-            failure instanceof ApiError &&
-            failure.status >= 400 &&
-            failure.status < 500 &&
-            ![408, 409].includes(failure.status)
-          )
-            change({ attempt: undefined });
+          if (!existing && isCreateValidationError(failure)) change({ attempt: undefined });
           requested.current = false;
           break;
         }

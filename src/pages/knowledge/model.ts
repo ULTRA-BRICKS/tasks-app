@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { api, ApiError, errorMessage } from '@/shared/api/client';
+import { isCreateValidationError, api, ApiError, errorMessage } from '@/shared/api/client';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
 export type Kind = 'documents' | 'initiatives';
 export type Knowledge = {
@@ -84,6 +84,9 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     navigate = useNavigate();
   useEffect(() => {
     mounted.current = true;
+    // Activity reconnects this retained editor after hidden requests may have settled.
+    setBusy(locked.current);
+    if (!locked.current) setArchiving(false);
     return () => {
       mounted.current = false;
     };
@@ -194,14 +197,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
           setError(errorMessage(failure));
           if (failure instanceof ApiError && failure.status === 409 && failure.details?.current)
             setConflict(failure.details.current as Knowledge);
-          if (
-            !row &&
-            failure instanceof ApiError &&
-            failure.status >= 400 &&
-            failure.status < 500 &&
-            ![408, 409, 429].includes(failure.status)
-          )
-            change({ attempt: undefined });
+          if (!row && isCreateValidationError(failure)) change({ attempt: undefined });
           break;
         }
       } while (requested.current);

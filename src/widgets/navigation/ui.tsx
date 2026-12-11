@@ -236,7 +236,9 @@ function AccountActions({ close }: { close: () => void }) {
   const { data: me } = useMe(),
     client = useQueryClient();
   const [signingOut, setSigningOut] = useState(false);
-  const [savedDrafts, setSavedDrafts] = useState<string[]>([]);
+  const [savedDrafts, setSavedDrafts] = useState<{ kinds: string[]; complete: boolean } | null>(
+    null,
+  );
   const [signOutError, setSignOutError] = useState<unknown>();
   const options = useQuery({
     queryKey: ['account-options'],
@@ -244,13 +246,13 @@ function AccountActions({ close }: { close: () => void }) {
   });
   function requestLogout() {
     if (!me || signingOut) return;
-    const kinds = draftPersistence.savedDraftKinds(me);
-    if (kinds.length) setSavedDrafts(kinds);
+    const inventory = draftPersistence.savedDraftInventory(me);
+    if (!inventory.complete || inventory.kinds.length) setSavedDrafts(inventory);
     else void logout();
   }
   async function logout() {
     if (signingOut || !me || !options.data || options.error) return;
-    setSavedDrafts([]);
+    setSavedDrafts(null);
     setSigningOut(true);
     setSignOutError(undefined);
     try {
@@ -298,22 +300,24 @@ function AccountActions({ close }: { close: () => void }) {
         <p className="muted">Signs out of Tasks and Chat in this browser.</p>
       )}
       <Modal
-        open={savedDrafts.length > 0}
+        open={savedDrafts !== null}
         onOpenChange={(open) => {
-          if (!open) setSavedDrafts([]);
+          if (!open) setSavedDrafts(null);
         }}
         title="Sign out and remove saved drafts?"
       >
         <p>
-          Saved copies of {savedDrafts.join(', ')} in this tab and shared local storage will be
-          removed for {me?.name ?? 'this account'}. Other open tabs may retain their own session
-          copies. Work held only in this open page stays here.
+          {savedDrafts?.complete
+            ? `Saved copies of ${savedDrafts.kinds.join(', ')} in this tab and shared local storage will be removed for ${me?.name ?? 'this account'}.`
+            : 'Some browser storage could not be checked. Signing out also tries to remove any saved drafts for this account from this tab and shared local storage.'}{' '}
+          Other open tabs may retain their own session copies. Work held only in this open page
+          stays here.
         </p>
         {options.data?.sharedSignIn && (
           <p>This also signs out of Tasks and Chat in this browser.</p>
         )}
         <div className="form-actions">
-          <Button variant="secondary" onClick={() => setSavedDrafts([])}>
+          <Button variant="secondary" onClick={() => setSavedDrafts(null)}>
             Cancel
           </Button>
           <Button onClick={() => void logout()}>Sign out and remove saved drafts</Button>

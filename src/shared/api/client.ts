@@ -16,6 +16,32 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
+const createValidationCodes = new Set([
+  'VALIDATION_ERROR',
+  'INVALID_IDEMPOTENCY_KEY',
+  'INVALID_TEAM',
+  'INVALID_STATUS',
+  'INVALID_PROJECT',
+  'INVALID_CYCLE',
+  'INVALID_MILESTONE',
+  'INVALID_PARENT',
+  'SELF_PARENT',
+  'HIERARCHY_CYCLE',
+  'INVALID_DATES',
+  'INVALID_PERSON',
+  'NAME_REQUIRED',
+  'TEAMS_REQUIRED',
+  'IMAGE_PLACEMENT_REQUIRED',
+]);
+/** Only a recognized native validation envelope definitively rejects this request. */
+export function isCreateValidationError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'INVALID_JSON') ||
+      (error.status === 422 && createValidationCodes.has(error.code)))
+  );
+}
+
 const publicPaths = new Set([
   '/v1/me',
   '/auth/options',

@@ -7,7 +7,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Layers } from 'lucide-react';
 import type { Issue, IssueCreate, Catalog } from '@tickets/contracts';
 import { useCatalog, useMe } from '@/entities/workspace';
-import { api, errorMessage, ApiError } from '@/shared/api/client';
+import { api, errorMessage, isCreateValidationError } from '@/shared/api/client';
 import { Button, DocumentText, ErrorState, Loading, useDescriptionEditorReady } from '@/shared/ui';
 import { newIssueDraft, createIssueInput, issueDraftKey, type Draft } from './model';
 
@@ -35,6 +35,8 @@ function readSavedDraft(key: string, incoming: Partial<IssueCreate>) {
   return newIssueDraft(incoming);
 }
 function creationContext(catalog: Catalog | undefined, draft: Draft) {
+  if (draft.attempt)
+    return { team: draft.attempt.input.team_id, status: draft.attempt.input.status_id ?? '' };
   const team = draft.team_id || catalog?.teams[0]?.id || '';
   const status =
     draft.status_id ||
@@ -42,6 +44,12 @@ function creationContext(catalog: Catalog | undefined, draft: Draft) {
     catalog?.statuses.find((s) => s.team_id === team)?.id ||
     '';
   return { team, status };
+}
+function creationTeamName(catalog: Catalog | undefined, team: string, submitted: boolean) {
+  return (
+    catalog?.teams.find((item) => item.id === team)?.name ??
+    (submitted ? 'Submitted team unavailable' : 'Workspace')
+  );
 }
 function CreationFeedback({
   storageError,
@@ -94,6 +102,7 @@ function IssueDraftPage() {
     current = useRef(draft);
   const readOnly = me?.role === 'viewer';
   const { team, status } = creationContext(catalog, draft);
+  const displayed = draft.attempt ? newIssueDraft(draft.attempt.input) : draft;
   function change(patch: Partial<Draft>) {
     const next = { ...current.current, ...patch };
     current.current = next;
@@ -156,7 +165,7 @@ function IssueDraftPage() {
     try {
       await mutation.mutateAsync({ attempt, savedDraft: JSON.stringify(current.current) });
     } catch (e) {
-      if (e instanceof ApiError && [400, 422].includes(e.status)) change({ attempt: undefined });
+      if (isCreateValidationError(e)) change({ attempt: undefined });
     } finally {
       lock.current = false;
     }
@@ -184,7 +193,7 @@ function IssueDraftPage() {
             <ChevronLeft size={16} />
           </Button>
           <Layers size={14} />
-          <span>{catalog?.teams.find((t) => t.id === team)?.name ?? 'Workspace'}</span>
+          <span>{creationTeamName(catalog, team, Boolean(draft.attempt))}</span>
           <span className="muted">/</span>
           <span>New {draft.kind}</span>
         </div>
@@ -221,7 +230,8 @@ function IssueDraftPage() {
         </div>
         <aside className="detail-properties" aria-label="Task properties">
           <IssueProperties
-            value={{ ...draft, team_id: team, status_id: status }}
+            value={{ ...displayed, team_id: team, status_id: status }}
+            submitted={Boolean(draft.attempt)}
             disabled={frozen || readOnly}
             onChange={(patch) => change(patch)}
             onTeamChange={(id) =>

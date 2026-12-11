@@ -22,7 +22,7 @@ import {
   Layers,
 } from 'lucide-react';
 import type { IssueDetail, IssuePatch, Issue, Catalog } from '@tickets/contracts';
-import { useIssue, StatusIcon } from '@/entities/issue';
+import { useIssue, StatusIcon, priorities } from '@/entities/issue';
 import { useCatalog, useMe, moduleEnabled, PersonChip } from '@/entities/workspace';
 import { useIssueUpdate, useIssueWriteBusy, useInlineDocument } from '@/features/issue-edit';
 import { CreateIssue } from '@/features/issue-create';
@@ -217,6 +217,13 @@ function TaskHeader({
     </header>
   );
 }
+function blockedPropertyMessage(patch: Omit<IssuePatch, 'version'>, documentSaved: boolean) {
+  const priority = priorities.find((item) => item.value === String(patch.priority))?.label;
+  const change = priority
+    ? `Priority was not changed to ${priority}. Refresh the task, then choose ${priority} again.`
+    : 'The selected property was not changed. Refresh the task, then choose the value again.';
+  return (documentSaved ? 'Title and description saved. ' : '') + change;
+}
 function Editor({
   issue,
   lookupId,
@@ -252,11 +259,20 @@ function Editor({
     propertyLock.current = true;
     setPropertyPending(true);
     setLocalError(null);
+    const documentHadChanges = document.dirty;
+    let documentSaved = false;
     try {
       const current = await document.flush();
-      if (current) await mutation.mutateAsync({ issue: current, patch, lookupId });
+      if (current) {
+        documentSaved = documentHadChanges;
+        await mutation.mutateAsync({ issue: current, patch, lookupId });
+      }
     } catch (e) {
-      setLocalError(errorMessage(e));
+      setLocalError(
+        e instanceof ApiError && e.code === 'TASK_UNAVAILABLE'
+          ? blockedPropertyMessage(patch, documentSaved)
+          : errorMessage(e),
+      );
     } finally {
       propertyLock.current = false;
       setPropertyPending(false);
@@ -467,7 +483,15 @@ function TaskRelationDialog({
   action: TaskAction;
 }) {
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Link a task">
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Link a task"
+      dismissible={!action.isPending}
+    >
+      {action.isPending && (
+        <output>Linking {target}. Wait for the result before closing this dialog.</output>
+      )}
       {readOnly && (
         <output>
           {unavailable
