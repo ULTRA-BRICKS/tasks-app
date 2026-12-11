@@ -187,20 +187,6 @@ const operations = [
   ],
   ['/auth/options', 'get', null, 'Read available account recovery options', 'public'],
   [
-    '/auth/slack/start',
-    'get',
-    null,
-    'Start Sign in with Slack: 302 to Slack with a short-lived HttpOnly state cookie',
-    'public',
-  ],
-  [
-    '/auth/slack/callback',
-    'get',
-    null,
-    'Finish Sign in with Slack for an existing member: 302 to the app with a session cookie, or with ?slack_signin=<code>',
-    'public',
-  ],
-  [
     '/auth/forgot-password',
     'post',
     'ForgotPassword',
@@ -514,32 +500,6 @@ function setOperationResponses(operation, path) {
       description:
         'Slack refused users.list or could not be reached: SLACK_MISSING_SCOPE, SLACK_AUTH_FAILED, SLACK_REQUEST_FAILED or SLACK_UNREACHABLE (docs/SLACK-PROFILES.md)',
     };
-  if (path === '/auth/slack/start' || path === '/auth/slack/callback') {
-    // Browser navigations: every outcome is a redirect, never a JSON body.
-    operation.responses[302] = {
-      description:
-        path === '/auth/slack/start'
-          ? 'Redirect to Slack with the tickets_slack_oauth state cookie'
-          : 'Redirect to the app: with a tickets_session cookie on success, otherwise to /?slack_signin=<code> (docs/SLACK-SIGNIN.md)',
-    };
-    delete operation.responses[200];
-  }
-}
-function addCallbackParameters(operation, path) {
-  if (path === '/auth/slack/callback')
-    for (const name of ['code', 'state', 'error'])
-      operation.parameters.push({
-        name,
-        in: 'query',
-        required: name === 'state',
-        schema: { type: 'string' },
-        description:
-          name === 'state'
-            ? 'The state returned by Slack; must match the signed tickets_slack_oauth cookie'
-            : name === 'code'
-              ? 'One-time authorization code from Slack'
-              : 'Set instead of code when the user denied access',
-      });
 }
 function addPathParameters(operation, path) {
   const names = new Set([...path.matchAll(/\{([^{}]+)\}/g)].map((match) => match[1]));
@@ -629,10 +589,53 @@ function operationFor(path, method, schema, summary, scope) {
   if (['public', 'webhook'].includes(scope)) operation.security = [];
   if (scope === 'worker') operation.security = [{ workerSecret: [] }];
   operation.parameters = [];
-  addCallbackParameters(operation, path);
   addPathParameters(operation, path);
   addCollectionParameters(operation, path, method);
   setOperationBody(operation, path, method, schema);
+  if (path === '/auth/logout') {
+    operation.requestBody = {
+      required: false,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/GlideLogout' } } },
+    };
+    operation.description =
+      'Shared mode is browser-only and rejects Authorization headers. Current members require X-Tickets-Actor. Access-denied recovery requires the expiring error.details.glide_logout_proof returned with GLIDE_NOT_A_MEMBER, submitted as logout_proof; stale proofs return ACCOUNT_CHANGED. Native revocation does not expire parent cookies in delayed responses.';
+  }
+  if (['/auth/login', '/v1/me'].includes(path)) {
+    operation.parameters.push({
+      name: 'X-Tickets-Client',
+      in: 'header',
+      required: false,
+      schema: { type: 'string', const: 'glide-browser-v1' },
+      description:
+        'Required for shared browser login and current-user reads. A missing revision returns 426 CLIENT_UPDATE_REQUIRED before session issuance; independent bearer reads are unchanged.',
+    });
+    operation.responses['426'] = {
+      description:
+        'Installed client must use the existing Reload to update flow before shared sign-in.',
+    };
+  }
+  if (path === '/v1/me')
+    operation.description =
+      'A shared browser session with incomplete cross-app cleanup returns409 GLIDE_HANDOFF_REQUIRED and error.details.continuation_url, plus a fresh short-lived handoff cookie. Complete that configured continuation and retry; no native session token is returned.';
+  if (path === '/auth/login') {
+    operation.requestBody.content['application/json'].schema = {
+      anyOf: [{ $ref: '#/components/schemas/Login' }, { $ref: '#/components/schemas/GlideLogin' }],
+    };
+    operation.description =
+      'Standalone mode uses Login. Shared Glide mode uses GlideLogin (email or username and optional native MFA token). Shared success returns sharedReturnUrl for mandatory browser continuation.';
+  }
+  if (
+    !['get', 'head', 'options'].includes(method) &&
+    !['public', 'webhook', 'worker'].includes(scope)
+  )
+    operation.parameters.push({
+      name: 'X-Tickets-Actor',
+      in: 'header',
+      required: false,
+      schema: { type: 'string' },
+      description:
+        'Required for shared browser mutations: current Tasks user ID + colon + workspace ID. API tokens remain independent.',
+    });
   return operation;
 }
 export function generateOpenAPI() {
@@ -647,14 +650,25 @@ export function generateOpenAPI() {
       title: PRODUCT_NAME + ' API',
       version: PRODUCT_VERSION,
       description:
-        'Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL.',
+        'Modular workspace-scoped issue tracker. JSON snake_case fields, UUID identifiers, date-only YYYY-MM-DD values, ISO UTC timestamps. PATCH issue/project/comment requires expected version. Cookie mutations require X-Tickets-CSRF: 1 and a matching Origin when provided; shared browser mutations also require X-Tickets-Actor: userId:workspaceId. Local invitation and password-reset endpoints return SHARED_SIGNIN_ENABLED in shared mode. Personal tokens use Authorization: Bearer. All endpoints are private except health, readiness, OpenAPI, login, invitation acceptance, CLI sign-in start and code exchange (both proof-gated) and signature-verified webhook receivers. Errors use {error:{code,message,details?,request_id}}. This API is not wire-compatible with Linear GraphQL.',
     },
     servers: [{ url: '/api' }],
-    security: [{ sessionCookie: [] }, { bearer: [] }],
+    security: [{ sessionCookie: [] }, { glideSessionCookie: [] }, { bearer: [] }],
     paths,
     components: {
       securitySchemes: {
-        sessionCookie: { type: 'apiKey', in: 'cookie', name: 'tickets_session' },
+        sessionCookie: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'tickets_session',
+          description: 'Standalone mode only',
+        },
+        glideSessionCookie: {
+          type: 'apiKey',
+          in: 'cookie',
+          name: 'MMAUTHTOKEN',
+          description: 'Shared Glide mode: native Chat session validated for every request',
+        },
         bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'Personal API token' },
         workerSecret: { type: 'http', scheme: 'bearer', bearerFormat: 'CRON_SECRET' },
       },

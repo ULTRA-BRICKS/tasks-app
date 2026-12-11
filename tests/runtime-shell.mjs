@@ -6,6 +6,11 @@ import { chromium, webkit } from '@playwright/test';
 const root = resolve('dist');
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
+  if (path === '/api/auth/options') {
+    response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    response.end(JSON.stringify({ sharedSignIn: false, passwordReset: false }));
+    return;
+  }
   if (path.startsWith('/api/') || path === '/graphql') {
     response.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     response.end(

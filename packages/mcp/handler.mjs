@@ -68,9 +68,9 @@ const result = (data) => ({
   content: [{ type: 'text', text: JSON.stringify(data) }],
   structuredContent: data,
 });
-export function withMcp(app, { db, env = process.env }) {
+export function withMcp(app, { db, env = process.env, glideFetch = fetch }) {
   const origin = applicationOrigin(env);
-  const oauth = createOAuth({ db, env, origin });
+  const oauth = createOAuth({ db, env, origin, glideFetch });
   const metadata = origin + '/.well-known/oauth-protected-resource';
   const challenge = `Bearer resource_metadata="${metadata}", scope="read"`;
   const response = (value, status = 200, extra = {}) =>

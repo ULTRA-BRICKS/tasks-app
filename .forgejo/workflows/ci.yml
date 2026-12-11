@@ -115,6 +115,16 @@ jobs:
             test-results/**/activity-reference-provenance.json
           if-no-files-found: error
           retention-days: 14
+      - name: Retain shared sign-in browser evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: glide-shared-signin-after
+          path: |
+            test-results/**/glide-signin-*.png
+            test-results/**/glide-signin-provenance.json
+          if-no-files-found: error
+          retention-days: 14
       - id: visual
         run: bun run test:visual
       # The visual run cleaned the E2E output above, so its own diffs need their own upload.
@@ -286,5 +296,59 @@ jobs:
           path: |
             test-results/
             playwright-report/
+          if-no-files-found: error
+          retention-days: 14
+  shared-signin-baseline:
+    runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 15
+    env:
+      CI: true
+      DO_NOT_TRACK: 1
+      GLIDE_SIGNIN_EVIDENCE_PHASE: before
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          ref: 5d099ade08094c4c00b532441f0b2f15366cd33e
+          path: baseline
+          persist-credentials: false
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - run: cp candidate/tests/e2e/glide-signin.spec.ts baseline/tests/e2e/glide-signin.spec.ts
+      - run: apt-get update && apt-get install -y --no-install-recommends unzip
+      - uses: https://github.com/oven-sh/setup-bun@v2
+        with:
+          bun-version-file: baseline/.bun-version
+      - run: bun install --frozen-lockfile && bun run prepare:generated
+        working-directory: baseline
+      - run: bun x --no-install playwright install --with-deps chromium webkit
+        working-directory: baseline
+      - run: bun run test:e2e tests/e2e/glide-signin.spec.ts
+        working-directory: baseline
+      - run: bun run build
+        working-directory: baseline
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: candidate
+      - name: Verify installed public shell upgrades before shared sign-in
+        run: bun tests/runtime-glide-upgrade.mjs ../baseline/dist
+        working-directory: candidate
+      - name: Retain built-shell upgrade evidence
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: glide-installed-shell-upgrade
+          path: candidate/upgrade-evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain exact deployed sign-in baseline
+        if: always()
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: glide-shared-signin-before
+          path: |
+            baseline/test-results/**/glide-signin-*.png
+            baseline/test-results/**/glide-signin-provenance.json
           if-no-files-found: error
           retention-days: 14

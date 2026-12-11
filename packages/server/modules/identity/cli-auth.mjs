@@ -18,6 +18,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { AppError, assert, requirePermission } from '../../core/errors.mjs';
 import { constantEqual, now } from '../../core/crypto.mjs';
 import { issueToken, sessionScopes } from './service.mjs';
+import { sealGlideApproval } from './glide-session.mjs';
 import { deliverCredential } from './cli-credential-delivery.mjs';
 
 const CODE_SECONDS = 300;
@@ -126,16 +127,19 @@ export function startDevice({ signingKey, origin, expires_in = DEVICE_SECONDS })
 export async function startDeviceRequest(tx, options) {
   const device = startDevice(options);
   const code = normalizeUserCode(device.user_code);
+  const deadline = new Date(
+    openDeviceCode(options.signingKey, device.device_code, { allowExpired: true }).exp,
+  ).toISOString();
   await tx.exec('DELETE FROM cli_device_requests WHERE expires_at<=?', [now()]);
   await tx.exec('DELETE FROM cli_credential_deliveries WHERE expires_at<=?', [now()]);
   await tx.exec('INSERT INTO cli_device_requests(hash,expires_at) VALUES(?,?)', [
     codeHash(options.signingKey, 'device', code),
-    expires(device.expires_in),
+    deadline,
   ]);
   return device;
 }
 
-function openDeviceCode(signingKey, value) {
+function openDeviceCode(signingKey, value, { allowExpired = false } = {}) {
   const [prefix, payload, mac, ...rest] = String(value ?? '').split('.');
   assert(
     prefix === 'dc' &&
@@ -162,7 +166,12 @@ function openDeviceCode(signingKey, value) {
     'invalid_grant',
     'The device code is invalid',
   );
-  assert(data.exp > Date.now(), 400, 'expired_token', 'The device code expired; run login again');
+  assert(
+    allowExpired || data.exp > Date.now(),
+    400,
+    'expired_token',
+    'The device code expired; run login again',
+  );
   return data;
 }
 
@@ -170,7 +179,12 @@ function openDeviceCode(signingKey, value) {
 // Only the callback URL needs more than a pattern: it must round-trip byte for byte.
 const validateRequest = (input) => parseLoopbackRedirect(input.redirect_uri);
 /** Builds the loopback redirect the browser follows; a denial carries only the state. */
-export async function approveLoopback(tx, actor, input, { origin, signingKey }) {
+export async function approveLoopback(
+  tx,
+  actor,
+  input,
+  { origin, signingKey, nativeSessionToken },
+) {
   requirePermission(actor, 'read');
   const redirect = validateRequest(input);
   redirect.searchParams.set('state', input.state);
@@ -180,11 +194,20 @@ export async function approveLoopback(tx, actor, input, { origin, signingKey }) 
     return redirect.href;
   }
   const code = randomBytes(32).toString('base64url');
+  const hash = codeHash(signingKey, 'loopback', code);
+  const glideProof = nativeSessionToken
+    ? sealGlideApproval(nativeSessionToken, signingKey, {
+        hash,
+        userId: actor.id,
+        workspaceId: actor.workspace_id,
+        tokenHash: actor.token_hash,
+      })
+    : undefined;
   await tx.exec('DELETE FROM mcp_oauth_codes WHERE expires_at<?', [now()]);
   await tx.exec(
     'INSERT INTO mcp_oauth_codes(hash,user_id,workspace_id,payload,expires_at) VALUES(?,?,?,?,?)',
     [
-      codeHash(signingKey, 'loopback', code),
+      hash,
       actor.id,
       actor.workspace_id,
       JSON.stringify({
@@ -193,6 +216,7 @@ export async function approveLoopback(tx, actor, input, { origin, signingKey }) 
         code_challenge: input.code_challenge,
         name: input.name ?? 'tasks-app CLI',
         session: actor.token_hash,
+        ...(glideProof ? { glide_session: glideProof } : {}),
       }),
       expires(CODE_SECONDS),
     ],
@@ -200,12 +224,20 @@ export async function approveLoopback(tx, actor, input, { origin, signingKey }) 
   redirect.searchParams.set('code', code);
   return redirect.href;
 }
-export async function approveDevice(tx, actor, input, { signingKey }) {
+export async function approveDevice(tx, actor, input, { signingKey, nativeSessionToken }) {
   requirePermission(actor, 'read');
   const code = normalizeUserCode(input.user_code);
   assert(code, 400, 'invalid_request', 'Enter the code exactly as the terminal shows it');
   await tx.exec('DELETE FROM mcp_oauth_codes WHERE expires_at<?', [now()]);
   const hash = codeHash(signingKey, 'device', code);
+  const glideProof = nativeSessionToken
+    ? sealGlideApproval(nativeSessionToken, signingKey, {
+        hash,
+        userId: actor.id,
+        workspaceId: actor.workspace_id,
+        tokenHash: actor.token_hash,
+      })
+    : undefined;
   await tx.lock('cli-auth:' + hash);
   assert(
     !(await tx.one('SELECT hash FROM mcp_oauth_codes WHERE hash IN (?,?)', [
@@ -236,6 +268,7 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
         kind: 'cli-device',
         name: 'tasks-app CLI (device code)',
         session: actor.token_hash,
+        ...(glideProof ? { glide_session: glideProof } : {}),
       }),
       pending.expires_at,
     ],
@@ -243,8 +276,28 @@ export async function approveDevice(tx, actor, input, { signingKey }) {
   return { ok: true };
 }
 
-async function mint(tx, row, grant, origin) {
-  // The same per-user lock login, Slack sign-in and password reset take: a reset that deletes this
+async function mint(tx, row, grant, origin, sharedSession, sharedMode) {
+  assert(
+    !sharedMode || grant.glide_session,
+    400,
+    'invalid_grant',
+    'Approve this sign-in again with the current Glide account.',
+  );
+  assert(
+    !grant.glide_session || sharedMode,
+    400,
+    'invalid_grant',
+    'The sign-in authority changed. Start sign-in again.',
+  );
+  // A device poll may race approval after its preparation read. Preserve polling; rollback
+  // restores the unconsumed row and the next poll validates the newly visible native proof.
+  assert(
+    !grant.glide_session || sharedSession,
+    400,
+    grant.kind === 'cli-device' ? 'authorization_pending' : 'invalid_grant',
+    'Waiting to validate the browser approval',
+  );
+  // The same per-user lock login and password reset take: a reset that deletes this
   // user's sessions and tokens cannot interleave with a mint that would outlive it.
   await tx.lock('identity:user:' + row.user_id);
   const member = await tx.one('SELECT role FROM memberships WHERE workspace_id=? AND user_id=?', [
@@ -255,11 +308,16 @@ async function mint(tx, row, grant, origin) {
   // An approval is only as good as the browser session that gave it: logout, expiry and password
   // reset delete that session, and a code approved earlier must not outlive them.
   assert(
-    await tx.one('SELECT hash FROM sessions WHERE hash=? AND user_id=? AND expires_at>?', [
-      grant.session,
-      row.user_id,
-      now(),
-    ]),
+    grant.glide_session
+      ? sharedSession?.approvalHash === row.hash &&
+          sharedSession.tokenHash === grant.session &&
+          sharedSession.userId === row.user_id &&
+          sharedSession.workspaceId === row.workspace_id
+      : await tx.one('SELECT hash FROM sessions WHERE hash=? AND user_id=? AND expires_at>?', [
+          grant.session,
+          row.user_id,
+          now(),
+        ]),
     400,
     'invalid_grant',
     'The browser session that approved this sign-in has ended',
@@ -299,7 +357,7 @@ async function consume(tx, hash, kind) {
   const taken = await tx.exec('DELETE FROM mcp_oauth_codes WHERE hash=?', [hash]);
   return taken.changes === 1 ? { row, grant } : null;
 }
-async function exchangeLoopback(tx, input, { signingKey, origin }) {
+async function exchangeLoopback(tx, input, { signingKey, origin, sharedSession, sharedMode }) {
   assert(
     typeof input.code === 'string',
     400,
@@ -326,9 +384,9 @@ async function exchangeLoopback(tx, input, { signingKey, origin }) {
     'invalid_grant',
     'PKCE verification failed',
   );
-  return mint(tx, found.row, found.grant, origin);
+  return mint(tx, found.row, found.grant, origin, sharedSession, sharedMode);
 }
-async function exchangeDevice(tx, input, { signingKey, origin }) {
+async function exchangeDevice(tx, input, { signingKey, origin, sharedSession, sharedMode }) {
   const device = openDeviceCode(signingKey, input.device_code),
     code = userCode(signingKey, device.nonce),
     hash = codeHash(signingKey, 'device', code),
@@ -343,7 +401,7 @@ async function exchangeDevice(tx, input, { signingKey, origin }) {
   const found = await consume(tx, hash, 'cli-device');
   if (!found)
     throw new AppError(400, 'authorization_pending', 'Waiting for approval in the browser');
-  const minted = await mint(tx, found.row, found.grant, origin);
+  const minted = await mint(tx, found.row, found.grant, origin, sharedSession, sharedMode);
   // Spent until the code itself expires, so neither a poll nor a second approval can mint again.
   await tx.exec(
     'INSERT INTO mcp_oauth_codes(hash,user_id,workspace_id,payload,expires_at) VALUES(?,?,?,?,?)',
@@ -365,9 +423,52 @@ export function exchange(tx, input, options) {
     'unsupported_grant_type',
     'Unsupported grant type',
   );
-  return deliverCredential(tx, input, options, () =>
-    input.grant_type === 'authorization_code'
+  return deliverCredential(tx, input, options, () => {
+    if (options.validationError) throw options.validationError;
+    return input.grant_type === 'authorization_code'
       ? exchangeLoopback(tx, input, options)
-      : exchangeDevice(tx, input, options),
-  );
+      : exchangeDevice(tx, input, options);
+  });
+}
+
+/** Read the approval only after the caller proves its PKCE/device possession. Network validation
+ * happens outside this read transaction; mint still consumes the exact grant and checks its hash. */
+export async function pendingGlideApproval(tx, input, { signingKey }) {
+  let hash, kind;
+  if (input.grant_type === 'authorization_code') {
+    if (typeof input.code !== 'string') return undefined;
+    hash = codeHash(signingKey, 'loopback', input.code);
+    kind = 'cli-loopback';
+  } else if (input.grant_type === 'device_code') {
+    const device = openDeviceCode(signingKey, input.device_code, { allowExpired: true });
+    if (device.exp <= Date.now()) return undefined;
+    hash = codeHash(signingKey, 'device', userCode(signingKey, device.nonce));
+    kind = 'cli-device';
+  } else return undefined;
+  const row = await tx.one('SELECT * FROM mcp_oauth_codes WHERE hash=? AND expires_at>?', [
+    hash,
+    now(),
+  ]);
+  if (!row) return undefined;
+  const grant = JSON.parse(row.payload);
+  if (grant.kind !== kind) return undefined;
+  if (
+    kind === 'cli-loopback' &&
+    (grant.redirect_uri !== input.redirect_uri ||
+      typeof input.code_verifier !== 'string' ||
+      !constantEqual(
+        createHash('sha256').update(input.code_verifier).digest('base64url'),
+        grant.code_challenge,
+      ))
+  )
+    return undefined;
+  return grant.glide_session
+    ? {
+        ciphertext: grant.glide_session,
+        hash,
+        userId: row.user_id,
+        workspaceId: row.workspace_id,
+        tokenHash: grant.session,
+      }
+    : undefined;
 }

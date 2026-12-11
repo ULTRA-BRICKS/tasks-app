@@ -800,6 +800,22 @@ test('a completion this server can never accept (403/404) stops retrying and kee
   }
 });
 
+test('an authority that remains unavailable reports unconfirmed sign-in instead of missing approval', async () => {
+  deviceBehavior = 'down';
+  const result = await run([
+    'auth',
+    'login',
+    '--url',
+    fake.url.origin,
+    '--device',
+    '--login-timeout',
+    '1',
+  ]);
+  expect(errorCode(result)).toBe('LOGIN_TIMEOUT');
+  expect(result.err).toContain('Could not confirm CLI sign-in');
+  expect(result.err).not.toContain('waiting for the code to be approved');
+});
+
 test('a device code that expires at the deadline reports LOGIN_TIMEOUT, not a validation error', async () => {
   deviceBehavior = 'expired';
   const result = await run(['auth', 'login', '--url', fake.url.origin, '--device']);

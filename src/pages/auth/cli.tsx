@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import { AuthShell } from './shell';
-import { forgetCliApproval, parseCliApproval, type CliApproval } from './cli-request';
+import { parseCliApproval, type CliApproval } from './cli-request';
 import { useMe } from '@/entities/workspace';
 import { Button, ErrorState, Input } from '@/shared/ui';
 import { api, errorMessage } from '@/shared/api/client';
@@ -13,10 +13,6 @@ export function CliApprovalPage() {
   const location = useLocation(),
     request = parseCliApproval(location.pathname, location.search),
     me = useMe();
-  // Shown, so any approval page remembered for a Slack round trip is spent.
-  useEffect(() => {
-    forgetCliApproval(sessionStorage);
-  }, []);
   return (
     <AuthShell
       title="Sign in tasks-app CLI"
@@ -94,7 +90,7 @@ function DeviceApproval() {
       api<{ ok: true }>('/auth/cli/device/approve', { method: 'POST', json: { user_code: code } }),
   });
   if (approve.isSuccess)
-    return <output>Approved. Return to your terminal; it will finish signing in.</output>;
+    return <output>Approval recorded. Return to your terminal to check sign-in.</output>;
   // Typing a code is not consent: someone else may have sent this page with their own code.
   if (confirming)
     return (

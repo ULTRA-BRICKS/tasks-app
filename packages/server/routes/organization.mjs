@@ -96,8 +96,15 @@ async function createLabel({ request, run }) {
     201,
   );
 }
-async function listInvitationsRoute({ run }) {
-  return json(await run(true, (tx, actor) => listInvitations(tx, actor)));
+async function listInvitationsRoute({ run, glideAuth }) {
+  const invitations = await run(true, (tx, actor) => listInvitations(tx, actor));
+  return json(
+    glideAuth
+      ? invitations.map((item) =>
+          item.status === 'pending' ? { ...item, status: 'unavailable' } : item,
+        )
+      : invitations,
+  );
 }
 async function queueInvitationEmail(tx, actor, invitation, env, origin) {
   const link = new URL('/invite', origin);
@@ -146,7 +153,13 @@ function invitationTransaction(tx, actor, { request, input, env, origin }) {
     () => inviteMember(tx, actor, input, env, origin),
   );
 }
-async function createInvitation({ request, run, env, origin, dispatchMail }) {
+async function createInvitation({ request, run, env, origin, dispatchMail, glideAuth }) {
+  assert(
+    !glideAuth,
+    409,
+    'SHARED_SIGNIN_ENABLED',
+    'Add teammates through Glide administration and bind their existing account to Tasks. Local password invitations are not used.',
+  );
   const input = await body(request, schemas.Invite);
   const response = json(
     await run(false, (tx, a) => invitationTransaction(tx, a, { request, input, env, origin })),

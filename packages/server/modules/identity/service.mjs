@@ -192,7 +192,32 @@ export async function startSession(tx, user, { slug, workspaceId } = {}) {
     },
   };
 }
-export async function authenticate(tx, { bearer, cookie }) {
+export async function authenticate(tx, { bearer, cookie, glideSession }) {
+  if (!bearer && glideSession) {
+    const row = await tx.one(
+      `SELECT u.id AS user_id,u.name,u.email,m.role,m.workspace_id FROM users u
+       JOIN memberships m ON m.user_id=u.id JOIN workspaces w ON w.id=m.workspace_id
+       WHERE u.id=? AND m.workspace_id=?`,
+      [glideSession.userId, glideSession.workspaceId],
+    );
+    assert(
+      row,
+      403,
+      'GLIDE_NOT_A_MEMBER',
+      'Your Glide account does not have access to this workspace. Ask a workspace owner.',
+      { glide_logout_proof: glideSession.logoutProof, glide_account: glideSession.account },
+    );
+    return {
+      id: row.user_id,
+      name: row.name,
+      email: row.email,
+      workspace_id: row.workspace_id,
+      role: row.role,
+      scopes: sessionScopes(row.role),
+      auth_type: 'session',
+      token_hash: glideSession.tokenHash,
+    };
+  }
   const token = bearer || cookie;
   if (!token) return null;
   const isPat = Boolean(bearer);

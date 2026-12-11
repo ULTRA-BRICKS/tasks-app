@@ -20,16 +20,16 @@ import { InboxPage } from '@/pages/inbox';
 import { SettingsPage } from '@/pages/settings';
 import {
   LoginPage,
+  GlideAccessDeniedPage,
   InvitePage,
   ForgotPasswordPage,
   ResetPasswordPage,
   CliApprovalPage,
-  takeCliApproval,
-  forgetCliApproval,
 } from '@/pages/auth';
-import { ErrorState, Loading } from '@/shared/ui';
+import { Button, ErrorState, Loading } from '@/shared/ui';
 import { ApiError, errorMessage } from '@/shared/api/client';
 import './styles.css';
+import './session-recovery.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -65,43 +65,131 @@ class Boundary extends React.Component<
     );
   }
 }
+function SessionRecovery({ error, retry }: { error: unknown; retry: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const reload = error instanceof ApiError && error.code === 'ACCOUNT_RELOAD_REQUIRED';
+  const handoff = error instanceof ApiError && error.code === 'GLIDE_HANDOFF_REQUIRED';
+  useEffect(() => {
+    const current = dialog.current;
+    if (!current) return;
+    current.showModal();
+    return () => current.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="session-recovery-shield"
+      onCancel={(event) => event.preventDefault()}
+      aria-labelledby="session-recovery-title"
+    >
+      <div>
+        <h2 id="session-recovery-title">
+          {reload
+            ? 'Review the changed Glide account'
+            : handoff
+              ? 'Finish shared Glide sign-in'
+              : 'Could not confirm your Glide session'}
+        </h2>
+        <p>Your open work is kept. Continue when you are ready.</p>
+        <p role="alert">{errorMessage(error)}</p>
+        <Button onClick={reload ? () => window.location.reload() : retry}>
+          {reload ? 'Reload to continue' : handoff ? 'Continue shared sign-in' : 'Retry'}
+        </Button>
+      </div>
+    </dialog>
+  );
+}
+
+function useWorkspaceGate(me: ReturnType<typeof useMe>) {
+  const [previousGate, setPreviousGate] = useState<ApiError | null>(null);
+  const denied =
+    me.error instanceof ApiError &&
+    (me.error.status === 401 ||
+      (me.error.status === 403 && me.error.code === 'GLIDE_NOT_A_MEMBER'));
+  if (denied && previousGate !== me.error) setPreviousGate(me.error as ApiError);
+  else if (me.data && !me.error && previousGate) setPreviousGate(null);
+  // React Query resets an error-only query to pending during refetch. Keep the current
+  // sign-in/denial component mounted so focus reads cannot discard MFA or account review state.
+  const transient = Boolean(
+    me.error && !(me.error instanceof ApiError && me.error.status > 0 && me.error.status < 500),
+  );
+  const gate = denied ? (me.error as ApiError) : me.isPending || transient ? previousGate : null;
+  return { gate, transient };
+}
+function WorkspaceAuthGate({
+  gate,
+  transient,
+  error,
+  retry,
+}: {
+  gate: ApiError;
+  transient: boolean;
+  error: unknown;
+  retry: () => void;
+}) {
+  return (
+    <>
+      <div inert={transient}>
+        {gate.status === 401 ? (
+          <LoginPage />
+        ) : (
+          <GlideAccessDeniedPage
+            logoutProof={gate.details?.glide_logout_proof}
+            account={gate.details?.glide_account}
+          />
+        )}
+      </div>
+      {transient && <SessionRecovery error={error} retry={retry} />}
+    </>
+  );
+}
 function Workspace() {
-  const { data: catalog } = useCatalog();
-  const me = useMe(),
-    prefs = usePreferences(),
-    navigate = useNavigate(),
-    { pathname, search } = useLocation(),
-    [createOpen, setCreateOpen] = useState(false),
-    [searchOpen, setSearchOpen] = useState(false);
-  const mainRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    // Sign-in with Slack returns to "/": continue the terminal's approval page if one was pending.
-    if (pathname !== '/') return;
-    // A Slack error redirect carries slack_signin: show it, do not resume a stale approval.
-    if (new URLSearchParams(search).has('slack_signin')) {
-      forgetCliApproval(sessionStorage);
-      return;
-    }
-    const back = takeCliApproval(sessionStorage);
-    if (back) void navigate(back, { replace: true });
-  }, [pathname, search, navigate]);
-  useEffect(() => {
-    document.documentElement.dataset.theme = prefs.theme;
-    document.documentElement.dataset.density = prefs.density ?? 'auto';
-  }, [prefs.theme, prefs.density]);
-  if (me.isPending)
+  const me = useMe();
+  const { gate, transient } = useWorkspaceGate(me);
+  if (me.isPending && !gate)
     return (
       <div className="app-loading">
         <Loading label="Opening workspace" />
       </div>
     );
-  if (me.error instanceof ApiError && me.error.status === 401) return <LoginPage />;
-  if (me.error)
+  if (gate)
+    return (
+      <WorkspaceAuthGate
+        gate={gate}
+        transient={transient}
+        error={me.error}
+        retry={() => void me.refetch()}
+      />
+    );
+  if (me.error && !me.data)
     return (
       <div className="app-loading">
         <ErrorState message={errorMessage(me.error)} retry={() => void me.refetch()} />
       </div>
     );
+  if (!me.data) return null;
+  const blocked = Boolean(me.error);
+  return (
+    <>
+      <div inert={blocked} aria-hidden={blocked || undefined}>
+        <AuthenticatedWorkspace key={me.data.id + ':' + me.data.workspace_id} blocked={blocked} />
+      </div>
+      {blocked && <SessionRecovery error={me.error} retry={() => void me.refetch()} />}
+    </>
+  );
+}
+function AuthenticatedWorkspace({ blocked }: { blocked: boolean }) {
+  const { data: catalog } = useCatalog();
+  const prefs = usePreferences(),
+    navigate = useNavigate(),
+    { pathname } = useLocation(),
+    [createOpen, setCreateOpen] = useState(false),
+    [searchOpen, setSearchOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    document.documentElement.dataset.theme = prefs.theme;
+    document.documentElement.dataset.density = prefs.density ?? 'auto';
+  }, [prefs.theme, prefs.density]);
   if (['/cli/authorize', '/cli/device'].includes(pathname)) return <CliApprovalPage />;
   return (
     <ImportedFilesProvider files={catalog?.imported_files ?? []}>
@@ -156,7 +244,7 @@ function Workspace() {
           </Routes>
         </main>
         {createOpen && <CreateIssue open={createOpen} onOpenChange={setCreateOpen} />}
-        <WorkspaceKeyboard onSearch={() => setSearchOpen(true)} />
+        {!blocked && <WorkspaceKeyboard onSearch={() => setSearchOpen(true)} />}
         <CommandMenu
           open={searchOpen}
           onOpenChange={setSearchOpen}

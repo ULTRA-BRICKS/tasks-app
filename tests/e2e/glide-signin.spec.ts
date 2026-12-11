@@ -1,0 +1,442 @@
+import { login } from './session-fixture';
+import { test, expect, type Page, type TestInfo } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+
+const phase = process.env.GLIDE_SIGNIN_EVIDENCE_PHASE === 'before' ? 'before' : 'after';
+const destination = '/tasks/shared-signin-fixture?view=board';
+const options = {
+  sharedSignIn: true,
+  passwordReset: false,
+  slackSignIn: true, // Prove retirement even when an old options payload still advertises Slack.
+  sharedReturnUrl: 'https://chat.glide.vc/glide/auth/continue',
+  conlocaSignInUrl: 'https://chat.glide.vc/glide/auth/conloca',
+  recoveryUrl: 'https://chat.glide.vc/reset_password',
+};
+const anonymous = (page: Page) =>
+  page.route('**/api/v1/me', (route) =>
+    route.fulfill({
+      status: 401,
+      json: { error: { code: 'UNAUTHORIZED', message: 'Sign in required' } },
+    }),
+  );
+async function delayIdentityRead(page: Page) {
+  let release: (() => void) | undefined, observed: (() => void) | undefined;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const seen = new Promise<void>((resolve) => {
+    observed = resolve;
+  });
+  let first = true;
+  await page.route('**/api/v1/me', async (route) => {
+    if (first) {
+      first = false;
+      observed?.();
+      await pending;
+    }
+    await route.fulfill({
+      status: 401,
+      json: { error: { code: 'UNAUTHORIZED', message: 'Sign in required' } },
+    });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+  await seen;
+  return () => release?.();
+}
+
+async function evidence(page: Page, info: TestInfo, name: string) {
+  const path = info.outputPath(`glide-signin-${phase}-${name}.png`);
+  await page.screenshot({ path, fullPage: true });
+  await info.attach(`Shared sign-in ${phase}: ${name}`, { path, contentType: 'image/png' });
+  await writeFile(
+    info.outputPath('glide-signin-provenance.json'),
+    JSON.stringify(
+      {
+        phase,
+        source: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+        browser: info.project.name,
+        test: info.title,
+        viewport: page.viewportSize(),
+        fixture: 'Synthetic auth responses; no provider credentials or live users',
+      },
+      null,
+      2,
+    ),
+  );
+}
+for (const width of [320, 390, 1440]) {
+  test(`shared sign-in ${phase} is readable at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    await anonymous(page);
+    await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+    await page.goto(destination);
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    if (phase === 'after') {
+      const entry = page.getByRole('link', { name: 'Continue with Conloca', exact: true });
+      await expect(entry).toBeVisible();
+      const href = await entry.getAttribute('href');
+      if (!href) throw new Error('Conloca link has no destination');
+      const url = new URL(href);
+      expect(url.origin + url.pathname).toBe(options.conlocaSignInUrl);
+      expect(url.searchParams.get('app')).toBe('tasks');
+      expect(url.searchParams.get('path')).toBe(destination);
+      await expect(page.getByLabel('Email or username', { exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Continue with Slack' })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole('link', { name: 'Continue with Slack' })).toBeVisible();
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    await evidence(page, info, String(width));
+  });
+}
+
+test('native MFA retries and credential changes preserve the continuation destination', async ({
+  page,
+}, info) => {
+  test.skip(phase === 'before', 'MFA is part of shared sign-in');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await anonymous(page);
+  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  await page.route('**/api/auth/login', (route) => {
+    const input = route.request().postDataJSON();
+    if (input.mfa_token === '123456')
+      return route.fulfill({ json: { sharedReturnUrl: options.sharedReturnUrl } });
+    return route.fulfill({
+      status: 401,
+      json: {
+        error: {
+          code: input.mfa_token ? 'GLIDE_MFA_REJECTED' : 'GLIDE_MFA_REQUIRED',
+          message: input.mfa_token
+            ? 'That code was not accepted. Enter a new code from your authenticator.'
+            : 'Enter the authentication code from your authenticator.',
+        },
+      },
+    });
+  });
+  await page.route('https://chat.glide.vc/glide/auth/continue?**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<h1>Continuation fixture</h1>' }),
+  );
+  await page.goto(destination);
+  await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
+  const releaseFirstFocus = await delayIdentityRead(page);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Authentication code', { exact: true })).toBeFocused();
+  releaseFirstFocus();
+  await expect(page.getByLabel('Email or username', { exact: true })).toHaveValue('fixture-member');
+  await evidence(page, info, 'mfa');
+  await page.getByLabel('Authentication code', { exact: true }).fill('000000');
+  const releaseRetryFocus = await delayIdentityRead(page);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  releaseRetryFocus();
+  await expect(
+    page.getByText('That code was not accepted. Enter a new code from your authenticator.'),
+  ).toBeVisible();
+  await expect(page.getByLabel('Authentication code', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Authentication code', { exact: true })).toBeFocused();
+  await page.getByLabel('Email or username', { exact: true }).fill('another-fixture-member');
+  await expect(page.getByLabel('Authentication code', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByLabel('Authentication code', { exact: true }).fill('123456');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Continuation fixture' })).toBeVisible();
+  const continuation = new URL(page.url());
+  expect(continuation.origin + continuation.pathname).toBe(options.sharedReturnUrl);
+  expect(continuation.searchParams.get('app')).toBe('tasks');
+  expect(continuation.searchParams.get('path')).toBe(destination);
+});
+
+test('an unmapped Glide account can retry failed sign-out and return to sign-in', async ({
+  page,
+}, info) => {
+  test.skip(phase === 'before', 'Shared access recovery is new');
+  await page.setViewportSize({ width: 390, height: 844 });
+  let signedOut = false,
+    attempts = 0;
+  await page.route('**/api/v1/me', (route) =>
+    route.fulfill({
+      status: signedOut ? 401 : 403,
+      json: {
+        error: {
+          code: signedOut ? 'UNAUTHORIZED' : 'GLIDE_NOT_A_MEMBER',
+          message: 'Ask a workspace owner for Tasks access.',
+          details: {
+            glide_logout_proof: 'synthetic-denied-proof',
+            glide_account: { id: 'denied-a', label: 'fixture-member' },
+          },
+        },
+      },
+    }),
+  );
+  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  await page.route('**/api/auth/logout', (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().headers()['x-tickets-csrf']).toBe('1');
+    expect(route.request().postDataJSON()).toEqual({ logout_proof: 'synthetic-denied-proof' });
+    if (++attempts === 1)
+      return route.fulfill({
+        status: 503,
+        json: {
+          error: {
+            code: 'GLIDE_AUTH_UNAVAILABLE',
+            message: 'Could not confirm sign-out. Try again.',
+          },
+        },
+      });
+    signedOut = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(destination);
+  await expect(
+    page.getByRole('heading', { name: 'This Glide account does not have Tasks access' }),
+  ).toBeVisible();
+  await evidence(page, info, 'access-denied');
+  await page.getByRole('button', { name: 'Sign out fixture-member' }).click();
+  await expect(page.getByText('Could not confirm sign-out. Try again.')).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out fixture-member' }).click();
+  await expect(page.getByRole('link', { name: 'Continue with Conloca' })).toBeVisible();
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(destination);
+});
+
+test('a pending password attempt locks credentials and other sign-in routes', async ({ page }) => {
+  test.skip(phase === 'before', 'Shared pending sign-in ownership is new');
+  await anonymous(page);
+  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  let release: (() => void) | undefined;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/auth/login', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      email: 'fixture-member',
+      password: 'synthetic-only',
+    });
+    await pending;
+    await route.fulfill({
+      status: 401,
+      json: { error: { code: 'UNAUTHORIZED', message: 'Sign-in failed. Try again.' } },
+    });
+  });
+  await page.goto(destination);
+  await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Email or username', { exact: true })).toBeDisabled();
+  await expect(page.getByLabel('Password', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Signing in…', exact: true })).toBeDisabled();
+  await expect(page.locator('a').filter({ hasText: 'Continue with Conloca' })).not.toHaveAttribute(
+    'href',
+  );
+  await expect(page.locator('a').filter({ hasText: 'Forgot Glide password?' })).not.toHaveAttribute(
+    'href',
+  );
+  release?.();
+  await expect(page.getByText('Sign-in failed. Try again.')).toBeVisible();
+  await expect(page.getByLabel('Email or username', { exact: true })).toBeEnabled();
+  await expect(
+    page.getByRole('link', { name: 'Continue with Conloca', exact: true }),
+  ).toBeVisible();
+});
+
+test('password submission waits for the sign-in mode', async ({ page }) => {
+  test.skip(phase === 'before', 'Shared options gate is new');
+  await anonymous(page);
+  let release: (() => void) | undefined;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/auth/options', async (route) => {
+    await ready;
+    await route.fulfill({ json: options });
+  });
+  await page.goto(destination);
+  await expect(page.getByText('Loading sign-in options')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0);
+  release?.();
+  await expect(page.getByLabel('Email or username', { exact: true })).toBeVisible();
+});
+
+test('temporary authority and task failures preserve the comment, portal safety and keyboard recovery', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Shared live-session outage recovery is new');
+  await page.clock.install();
+  await login(page);
+  const requested = page.waitForRequest(
+    (request) =>
+      request.method() === 'GET' &&
+      /\/api\/v1\/issues\/[^/]+$/.test(new URL(request.url()).pathname),
+  );
+  await page.getByTestId('issue-row').first().click();
+  const issuePath = new URL((await requested).url()).pathname;
+  const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
+  const retainedComment = page.locator('textarea[aria-label="Comment"]');
+  const draft = 'An unsent comment kept through a temporary sign-in outage.';
+  await expect(comment).toBeVisible();
+  await comment.fill(draft);
+  const taskUrl = page.url();
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByRole('dialog', { name: 'Command menu', exact: true })).toBeVisible();
+  let unavailable = true,
+    issueFailures = 0;
+  const failure = {
+    status: 503,
+    json: {
+      error: {
+        code: 'GLIDE_AUTH_UNAVAILABLE',
+        message: 'Shared sign-in is unavailable. Try again.',
+      },
+    },
+  };
+  await page.route('**/api/v1/me', (route) =>
+    unavailable ? route.fulfill(failure) : route.continue(),
+  );
+  await page.route('**' + issuePath, (route) => {
+    if (!unavailable) return route.continue();
+    issueFailures++;
+    return route.fulfill(failure);
+  });
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(
+    page.getByRole('heading', { name: 'Could not confirm your Glide session' }),
+  ).toBeVisible();
+  await expect.poll(() => issueFailures).toBeGreaterThan(0);
+  await expect(retainedComment).toHaveValue(draft);
+  expect(await retainedComment.evaluate((element) => Boolean(element.closest('[inert]')))).toBe(
+    true,
+  );
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+k');
+  expect(page.url()).toBe(taskUrl);
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
+  await expect(retry).toBeFocused();
+  unavailable = false;
+  await page.keyboard.press('Enter');
+  await expect(
+    page.getByRole('heading', { name: 'Could not confirm your Glide session' }),
+  ).toHaveCount(0);
+  await expect(retainedComment).toHaveValue(draft);
+  // A normal same-account document navigation must preserve the scoped comment too.
+  await page.reload();
+  await expect(comment).toBeVisible();
+  await expect(comment).toHaveValue(draft);
+  await expect(comment).toBeEditable();
+});
+
+test('staying on a resumable handoff exposes a continuation action and preserves the scoped comment', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Resumable shared handoff is new');
+  await login(page);
+  await page.getByTestId('issue-row').first().click();
+  const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
+  await comment.fill('Comment kept through an interrupted shared-session continuation.');
+  const destinationUrl = page.url();
+  let ready = false,
+    decisions = 0;
+  await page.route('**/api/v1/me', (route) =>
+    ready
+      ? route.continue()
+      : route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'GLIDE_HANDOFF_REQUIRED',
+              message: 'Finishing shared Glide sign-in.',
+              details: { continuation_url: options.sharedReturnUrl },
+            },
+          },
+        }),
+  );
+  await page.route('https://chat.glide.vc/glide/auth/continue?**', async (route) => {
+    ready = true;
+    await route.fulfill({ status: 302, headers: { location: destinationUrl } });
+  });
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    }),
+  );
+  page.on('dialog', async (dialog) => {
+    if (++decisions === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+  await expect(
+    page.getByRole('heading', { name: 'Finish shared Glide sign-in', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Continue shared sign-in', exact: true }).click();
+  await expect(comment).toBeVisible();
+  await expect(comment).toHaveValue(
+    'Comment kept through an interrupted shared-session continuation.',
+  );
+  expect(decisions).toBeGreaterThanOrEqual(2);
+});
+
+test('a different denied account requires a fresh named sign-out decision', async ({ page }) => {
+  test.skip(phase === 'before', 'Shared denied-account review is new');
+  let account = { id: 'account-a', label: 'fixture-a' },
+    unavailable = false;
+  await page.route('**/api/v1/me', (route) =>
+    unavailable
+      ? route.fulfill({
+          status: 503,
+          json: { error: { code: 'GLIDE_AUTH_UNAVAILABLE', message: 'Try again.' } },
+        })
+      : route.fulfill({
+          status: 403,
+          json: {
+            error: {
+              code: 'GLIDE_NOT_A_MEMBER',
+              message: 'Ask a workspace owner.',
+              details: { glide_logout_proof: 'proof-' + account.id, glide_account: account },
+            },
+          },
+        }),
+  );
+  await page.goto(destination);
+  await expect(page.getByRole('button', { name: 'Sign out fixture-a', exact: true })).toBeEnabled();
+  unavailable = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+  await expect(
+    page.getByRole('heading', { name: 'Could not confirm your Glide session' }),
+  ).toBeVisible();
+  account = { id: 'account-b', label: 'fixture-b' };
+  unavailable = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
+  await expect(
+    page.getByRole('button', { name: 'Sign out fixture-b', exact: true }),
+  ).toBeDisabled();
+  await page.getByRole('button', { name: 'Review current Glide account', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Sign out fixture-b', exact: true })).toBeEnabled();
+});
+
+test('core shared sign-in stays available while Conloca is not configured', async ({
+  page,
+}, info) => {
+  test.skip(phase === 'before', 'Shared core capability gate is new');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await anonymous(page);
+  await page.route('**/api/auth/options', (route) =>
+    route.fulfill({
+      json: {
+        sharedSignIn: true,
+        passwordReset: false,
+        sharedReturnUrl: options.sharedReturnUrl,
+        recoveryUrl: options.recoveryUrl,
+      },
+    }),
+  );
+  await page.goto(destination);
+  await expect(page.getByLabel('Email or username', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
+  await expect(page.getByRole('link', { name: 'Continue with Conloca', exact: true })).toHaveCount(
+    0,
+  );
+  await evidence(page, info, 'core-provider-disabled');
+});

@@ -1,3 +1,5 @@
+> Retired on 2026-12-11: Slack is no longer a Tasks authentication provider. See [shared Glide sign-in](GLIDE-SIGNIN.md). The remaining text is historical implementation context.
+
 # Sign in with Slack (HYP-1482)
 
 Members can sign in with their Slack account next to the email + password form. The password login is unchanged.

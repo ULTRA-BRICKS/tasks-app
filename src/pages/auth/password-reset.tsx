@@ -1,8 +1,8 @@
 import { AuthShell } from './shell';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Button, Input, ErrorState } from '@/shared/ui';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Input, ErrorState, Loading } from '@/shared/ui';
 import { api, errorMessage } from '@/shared/api/client';
 export function useEphemeralLinkToken() {
   const [token] = useState(
@@ -44,7 +44,31 @@ function AccountPage({
     </AuthShell>
   );
 }
+function SharedRecovery({ recoveryUrl }: { recoveryUrl?: string }) {
+  return (
+    <AccountPage
+      title="Recover your Glide account"
+      description="Tasks uses the same account as Chat."
+    >
+      <p>
+        For a Conloca account, recover access through Conloca. For a Glide password, use Chat’s
+        password recovery.
+      </p>
+      {recoveryUrl && (
+        <a className="button button-default auth-submit" href={recoveryUrl}>
+          Recover Glide password
+        </a>
+      )}
+    </AccountPage>
+  );
+}
+const useAccountOptions = () =>
+  useQuery({
+    queryKey: ['account-options'],
+    queryFn: () => api<{ sharedSignIn: boolean; recoveryUrl?: string }>('/auth/options'),
+  });
 export function ForgotPasswordPage() {
+  const options = useAccountOptions();
   const location = useLocation();
   const [email, setEmail] = useState(() =>
     typeof location.state?.email === 'string' ? location.state.email.slice(0, 254) : '',
@@ -53,6 +77,19 @@ export function ForgotPasswordPage() {
     mutationFn: () =>
       api('/auth/forgot-password', { method: 'POST', json: { email: email.trim() } }),
   });
+  if (options.isPending)
+    return (
+      <AccountPage title="Account recovery">
+        <Loading label="Loading account options" />
+      </AccountPage>
+    );
+  if (options.error)
+    return (
+      <AccountPage title="Account recovery">
+        <ErrorState message={errorMessage(options.error)} retry={() => void options.refetch()} />
+      </AccountPage>
+    );
+  if (options.data?.sharedSignIn) return <SharedRecovery recoveryUrl={options.data.recoveryUrl} />;
   return (
     <AccountPage
       title="Forgot your password?"
@@ -97,6 +134,7 @@ export function ForgotPasswordPage() {
   );
 }
 export function ResetPasswordPage() {
+  const options = useAccountOptions();
   const token = useEphemeralLinkToken(),
     client = useQueryClient();
   const [password, setPassword] = useState(''),
@@ -109,6 +147,19 @@ export function ResetPasswordPage() {
       client.removeQueries({ queryKey: ['me'] });
     },
   });
+  if (options.isPending)
+    return (
+      <AccountPage title="Account recovery">
+        <Loading label="Loading account options" />
+      </AccountPage>
+    );
+  if (options.error)
+    return (
+      <AccountPage title="Account recovery">
+        <ErrorState message={errorMessage(options.error)} retry={() => void options.refetch()} />
+      </AccountPage>
+    );
+  if (options.data?.sharedSignIn) return <SharedRecovery recoveryUrl={options.data.recoveryUrl} />;
   const mismatch = confirmation.length > 0 && password !== confirmation;
   return (
     <AccountPage title="Choose a new password">

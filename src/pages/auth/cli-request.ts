@@ -42,20 +42,3 @@ export function parseCliApproval(pathname: string, search: string): CliApproval 
     name: /^[A-Za-z0-9 ._@:-]{1,64}$/.test(name) ? name : 'tasks-app CLI',
   };
 }
-
-const RETURN_KEY = 'tasks-cli-approval-return';
-const RETURN_PATH = /^\/cli\/(?:authorize|device)(?:\?[^#]*)?$/;
-/** Sign-in with Slack leaves the page and comes back to "/"; remember where the terminal sent the user. */
-export function rememberCliApproval(pathname: string, search: string, storage: Storage) {
-  const target = pathname + search;
-  if (RETURN_PATH.test(target)) storage.setItem(RETURN_KEY, target);
-  else storage.removeItem(RETURN_KEY);
-}
-/** Drops a remembered approval page (a failed Slack sign-in, or the page was shown). */
-export const forgetCliApproval = (storage: Storage) => storage.removeItem(RETURN_KEY);
-/** Returns the remembered approval page once, and only a /cli/ approval path. */
-export function takeCliApproval(storage: Storage): string | null {
-  const target = storage.getItem(RETURN_KEY);
-  storage.removeItem(RETURN_KEY);
-  return target && RETURN_PATH.test(target) ? target : null;
-}

@@ -6,7 +6,12 @@ import { AppError, assert, missing, requirePermission } from './core/errors.mjs'
 import { id, secret } from './core/crypto.mjs';
 import * as identity from './modules/identity/service.mjs';
 import * as files from './modules/attachments/service.mjs';
-import { json, cookie, body } from './http.mjs';
+import { json, body } from './http.mjs';
+import {
+  requestCredentials,
+  glideAuthSettings,
+  assertBrowserActor,
+} from './modules/identity/glide-session.mjs';
 import { findRoute } from './routes/index.mjs';
 
 const bearerToken = (request) => {
@@ -20,7 +25,14 @@ function assertBrowserRequestAllowed({ request, method, path, bearer, browserOri
     ['GET', 'HEAD', 'OPTIONS'].includes(method) ||
     path.startsWith('/api/webhooks/') ||
     path === '/api/internal/jobs' ||
-    bearer
+    (bearer &&
+      ![
+        '/api/auth/login',
+        '/api/auth/logout',
+        '/api/auth/accept-invite',
+        '/api/auth/forgot-password',
+        '/api/auth/reset-password',
+      ].includes(path))
   )
     return;
   assert(
@@ -36,19 +48,26 @@ function assertBrowserRequestAllowed({ request, method, path, bearer, browserOri
     'A same-origin CSRF header is required',
   );
 }
-const transactionRunner = (db, credentials) => (read, fn, importKey) =>
-  db.transaction(
-    async (tx) => {
-      const actor = await identity.authenticate(tx, credentials);
-      requirePermission(actor, 'read');
-      if (!read)
-        await tx.lock(
-          importKey ? actor.workspace_id + ':linear-import:' + importKey : actor.workspace_id,
-        );
-      return fn(tx, actor);
-    },
-    { readOnly: read },
-  );
+const transactionRunner =
+  (db, resolveCredentials, request, shared) => async (read, fn, importKey) => {
+    const credentials = await resolveCredentials();
+    return db.transaction(
+      async (tx) => {
+        const actor = await identity.authenticate(tx, credentials);
+        requirePermission(actor, 'read');
+        if (shared && !credentials.bearer && new URL(request.url).pathname !== '/api/v1/me')
+          assertBrowserActor(request, actor, {
+            required: !['GET', 'HEAD', 'OPTIONS'].includes(request.method),
+          });
+        if (!read)
+          await tx.lock(
+            importKey ? actor.workspace_id + ':linear-import:' + importKey : actor.workspace_id,
+          );
+        return fn(tx, actor);
+      },
+      { readOnly: read },
+    );
+  };
 const preflightResponse = (browserOrigin, origin) =>
   browserOrigin === origin
     ? new Response(null, {
@@ -58,7 +77,7 @@ const preflightResponse = (browserOrigin, origin) =>
           'access-control-allow-credentials': 'true',
           'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE',
           'access-control-allow-headers':
-            'Content-Type,X-Tickets-CSRF,Authorization,Idempotency-Key',
+            'Content-Type,X-Tickets-CSRF,X-Tickets-Actor,X-Tickets-Client,Authorization,Idempotency-Key',
           vary: 'Origin',
         },
       })
@@ -124,6 +143,7 @@ export function createApp({
   mailTransport,
   /** Transport for Slack profile reads (docs/SLACK-PROFILES.md); tests inject a fake. */
   slackFetch = fetch,
+  glideFetch = fetch,
   slackDeliveryClock = Date.now,
   slackDeliverySleep,
   slackQueueSend,
@@ -139,7 +159,9 @@ export function createApp({
   );
   const signingKey = env.AUTH_SECRET || secret();
   const origin = applicationOrigin(env);
-  const cliRoutes = cliAuthRoutes({ db, body, json, signingKey, origin });
+  const glideAuth = glideAuthSettings(env);
+  const resolveRequestCredentials = requestCredentials(env, glideFetch);
+  const cliRoutes = cliAuthRoutes({ db, body, json, signingKey, origin, glideAuth, glideFetch });
   const store = () => (storage ??= files.createStorage(env));
   const dispatchMail = () => {
     if (defer)
@@ -161,6 +183,8 @@ export function createApp({
     dispatchMail,
     mailTransport,
     slackFetch,
+    glideAuth,
+    glideFetch,
     slackDeliveryClock,
     slackDeliverySleep,
     slackQueueSend,
@@ -176,7 +200,8 @@ export function createApp({
       const bearer = bearerToken(request);
       const browserOrigin = request.headers.get('origin');
       assertBrowserRequestAllowed({ request, method, path, bearer, browserOrigin, env });
-      const credentials = { bearer, cookie: cookie(request) };
+      let credentialsPromise;
+      const credentials = () => (credentialsPromise ??= resolveRequestCredentials(request));
       const context = {
         ...services,
         request,
@@ -186,7 +211,7 @@ export function createApp({
         bearer,
         browserOrigin,
         credentials,
-        run: transactionRunner(db, credentials),
+        run: transactionRunner(db, credentials, request, Boolean(glideAuth)),
       };
       response =
         method === 'OPTIONS' ? preflightResponse(browserOrigin, origin) : await dispatch(context);

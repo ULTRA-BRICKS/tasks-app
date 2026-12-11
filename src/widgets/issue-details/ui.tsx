@@ -1,8 +1,9 @@
+import { draftPersistence, type RecoveryDraft } from '@/shared/lib/draft-persistence';
 import { invalidateTaskDetails } from '@/shared/lib/task-query-aliases';
 import { copyActions } from '@/shared/lib/copy-formats';
 import { ImportedSourceLink } from '@/shared/ui';
 import { IssueProperties } from '@/features/issue-properties';
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -49,7 +50,7 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
     <section className="issue-detail-panel" aria-label="Task details">
       {query.isPending || (query.data && !editorReady) ? (
         <Loading label="Loading task" />
-      ) : query.error ? (
+      ) : query.error && !query.data ? (
         <>
           <Button variant="ghost" onClick={onClose}>
             <ChevronLeft size={15} />
@@ -72,15 +73,13 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
   const document = useInlineDocument(issue, draftKey);
   const draft = document.draft,
     dirty = document.dirty;
-  const [comment, setComment] = useState(''),
-    [relationOpen, setRelationOpen] = useState(false),
+  const [relationOpen, setRelationOpen] = useState(false),
     [target, setTarget] = useState(''),
     [relationType, setRelationType] = useState('blocks'),
     [subissue, setSubissue] = useState(false),
     [copied, setCopied] = useState(false),
     [localError, setLocalError] = useState<string | null>(null);
-  const upload = useRef<HTMLInputElement>(null),
-    mutation = useIssueUpdate(),
+  const mutation = useIssueUpdate(),
     busy = useIssueWriteBusy(),
     readOnly = me?.role === 'viewer';
   const propertyLock = useRef(false);
@@ -105,14 +104,8 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
     if (!dirty || window.confirm('Discard the local title and description edits?'))
       document.discard();
   }
-  const commentRevision = useRef(0);
   const action = useMutation({
-    mutationFn: async (input: { kind: string; data?: unknown; revision?: number }) => {
-      if (input.kind === 'comment')
-        return api(`/v1/issues/${issue.id}/comments`, {
-          method: 'POST',
-          json: { body: input.data },
-        });
+    mutationFn: async (input: { kind: string; data?: unknown }) => {
       if (input.kind === 'subscription')
         return api(`/v1/issues/${issue.id}/subscription`, {
           method: issue.subscribed ? 'DELETE' : 'POST',
@@ -131,8 +124,6 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
     onSuccess: (_result, variables) => {
       void invalidateTaskDetails(client, issue.id);
       void client.invalidateQueries({ queryKey: ['notifications'] });
-      if (variables.kind === 'comment' && variables.revision === commentRevision.current)
-        setComment('');
       if (variables.kind === 'relation') {
         setRelationOpen(false);
         setTarget('');
@@ -173,7 +164,6 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
       setLocalError(errorMessage(e));
     }
   }
-  const [uploading, setUploading] = useState(false);
   const [displayedAttachments, setDisplayedAttachments] = useState<string[]>([]);
   const embedded = new Set(displayedAttachments);
   const remainingAttachments = issue.attachments.filter((file) => !embedded.has(file.id));
@@ -236,205 +226,24 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
             onEditEnd={document.endEdit}
             readOnly={readOnly}
           />
-          {dirty && (
-            <output className="draft-banner">
-              Local draft preserved.
-              {draft.version !== issue.version
-                ? ' A newer server version exists. Saving will require reconciliation.'
-                : ''}
-              <Button size="sm" variant="ghost" onClick={discard}>
-                Discard draft
-              </Button>
-            </output>
-          )}
-          {(document.busy || document.error || document.storageError) && (
-            <div className="document-feedback" aria-live="polite">
-              {document.busy && <span className="muted">Saving…</span>}
-              {document.error && (
-                <>
-                  <ErrorState message={document.error} />
-                  {!document.conflict && (
-                    <Button
-                      disabled={readOnly || document.busy}
-                      variant="ghost"
-                      size="sm"
-                      onClick={document.retry}
-                    >
-                      Retry save
-                    </Button>
-                  )}
-                </>
-              )}
-              {document.storageError && (
-                <ErrorState message="Browser storage is unavailable. Keep this page open until your edits are saved." />
-              )}
-            </div>
-          )}
-          {document.conflict && (
-            <section className="document-feedback" aria-label="Resolve task conflict">
-              <h3>A newer server version exists</h3>
-              <p>
-                Your draft is kept. Server version {document.conflict.version}:{' '}
-                <strong>{document.conflict.title}</strong>
-              </p>
-              <Markdown>{document.conflict.description}</Markdown>
-              <Button disabled={document.busy} onClick={discard}>
-                Use server version
-              </Button>
-              <Button
-                disabled={readOnly || document.busy}
-                variant="ghost"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      'Replace the server title and description with your local draft? Newer concurrent edits will still cause a conflict.',
-                    )
-                  )
-                    document.resolveConflict();
-                }}
-              >
-                Keep my task draft
-              </Button>
-            </section>
-          )}
+          <DocumentFeedback
+            document={document}
+            issue={issue}
+            readOnly={readOnly}
+            discard={discard}
+          />
           {(localError || mutation.error) && (
             <ErrorState message={localError || errorMessage(mutation.error)} />
           )}
-          <section
-            className={'detail-section' + (issue.children.length ? '' : ' empty-detail-section')}
-          >
-            <header>
-              <h3>
-                Sub-tasks <span>{issue.children.length}</span>
-              </h3>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setSubissue(true)}
-                disabled={readOnly}
-              >
-                <Plus size={14} />
-                Add sub-task
-              </Button>
-            </header>
-            {issue.children.map((child) => (
-              <Link to={'/tasks/' + child.id} key={child.id} className="subissue-row">
-                <StatusIcon
-                  category={
-                    catalog?.statuses.find((s) => s.id === child.status_id)?.category ?? 'unstarted'
-                  }
-                />
-                <span className="issue-key">{child.key}</span>
-                <span>{child.title}</span>
-              </Link>
-            ))}
-            {!issue.children.length && (
-              <p className="section-hint">
-                Break this work into smaller, independently trackable tasks.
-              </p>
-            )}
-          </section>
-          <section
-            className={'detail-section' + (issue.relations.length ? '' : ' empty-detail-section')}
-          >
-            <header>
-              <h3>
-                Relationships <span>{issue.relations.length}</span>
-              </h3>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setRelationOpen(true)}
-                disabled={readOnly}
-              >
-                <Link2 size={14} />
-                Link task
-              </Button>
-            </header>
-            {issue.relations.map((r) => {
-              const outbound = r.source_id === issue.id,
-                other = outbound ? r.target_id : r.source_id,
-                label =
-                  r.type === 'blocks'
-                    ? outbound
-                      ? 'Blocks'
-                      : 'Blocked by'
-                    : r.type === 'duplicates'
-                      ? outbound
-                        ? 'Duplicates'
-                        : 'Duplicated by'
-                      : 'Related to';
-              return (
-                <div key={r.id} className="relation-row">
-                  <span className="muted">{label}</span>
-                  <Link to={'/tasks/' + other}>
-                    {outbound ? r.target_key : r.source_key} ·{' '}
-                    {outbound ? r.target_title : r.source_title}
-                  </Link>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Remove relationship"
-                    disabled={readOnly || action.isPending}
-                    onClick={() => action.mutate({ kind: 'unlink', data: r.id })}
-                  >
-                    <X size={12} />
-                  </Button>
-                </div>
-              );
-            })}
-          </section>
+          <SubTasks issue={issue} readOnly={readOnly} onAdd={() => setSubissue(true)} />
+          <TaskRelationships
+            issue={issue}
+            readOnly={readOnly}
+            action={action}
+            onLink={() => setRelationOpen(true)}
+          />
           {moduleEnabled(catalog, 'attachments') && (
-            <section
-              className={
-                'detail-section' + (remainingAttachments.length ? '' : ' empty-detail-section')
-              }
-            >
-              <header>
-                <h3>
-                  Attachments <span>{remainingAttachments.length}</span>
-                </h3>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={readOnly || uploading}
-                  onClick={() => upload.current?.click()}
-                >
-                  <Paperclip size={14} />
-                  {uploading ? 'Uploading…' : 'Attach file'}
-                </Button>
-              </header>
-              <input
-                ref={upload}
-                type="file"
-                hidden
-                accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.zip"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    setUploading(true);
-                    void attach(file).finally(() => setUploading(false));
-                  }
-                  e.currentTarget.value = '';
-                }}
-              />
-              {remainingAttachments.map((a) => (
-                <a
-                  className="attachment-row"
-                  key={a.id}
-                  href={`/api/v1/attachments/${a.id}/content`}
-                >
-                  <Paperclip size={15} />
-                  <span>{a.filename}</span>
-                  <span className="muted">{Math.ceil(a.bytes / 1024)} KB</span>
-                </a>
-              ))}
-              {!remainingAttachments.length && (
-                <p className="section-hint">
-                  Private files · PNG, JPEG, WebP, PDF, Markdown, ZIP · up to 3 MiB each
-                </p>
-              )}
-            </section>
+            <TaskAttachments files={remainingAttachments} readOnly={readOnly} attach={attach} />
           )}
           {issue.links.length > 0 && (
             <section className="detail-section">
@@ -447,66 +256,7 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
               ))}
             </section>
           )}
-          <section className="detail-section activity-section">
-            <header>
-              <h3>Activity</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={action.isPending}
-                onClick={() => action.mutate({ kind: 'subscription' })}
-              >
-                {issue.subscribed ? <BellOff size={14} /> : <Bell size={14} />}{' '}
-                {issue.subscribed ? 'Unsubscribe' : 'Subscribe'}
-              </Button>
-            </header>
-            <ActivityFeed activity={issue.activity} />
-            {issue.comments.map((c) => (
-              <article className="comment" key={c.id} id={'comment-' + c.id}>
-                <header>
-                  <PersonChip
-                    id={c.author_source_id ?? c.author_id}
-                    name={c.author_name}
-                    display="name"
-                  />
-                  <time dateTime={c.created_at}>{formatDate(c.created_at)}</time>
-                </header>
-                <Markdown>{c.body}</Markdown>
-              </article>
-            ))}
-            {!readOnly && (
-              <form
-                className="comment-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (comment.trim())
-                    action.mutate({
-                      kind: 'comment',
-                      data: comment,
-                      revision: commentRevision.current,
-                    });
-                }}
-              >
-                <Textarea
-                  aria-label="Comment"
-                  value={comment}
-                  onChange={(e) => {
-                    commentRevision.current++;
-                    setComment(e.target.value);
-                  }}
-                  placeholder="Leave a comment…"
-                  maxLength={50000}
-                />
-                <div>
-                  <span className="muted">Markdown supported</span>
-                  <Button type="submit" size="sm" disabled={!comment.trim() || action.isPending}>
-                    Comment
-                  </Button>
-                </div>
-              </form>
-            )}
-            {action.error && <ErrorState message={errorMessage(action.error)} />}
-          </section>
+          <TaskActivity issue={issue} readOnly={readOnly} action={action} />
         </div>
         <aside className="detail-properties" aria-label="Task properties">
           <IssueProperties
@@ -596,5 +346,385 @@ function Editor({ issue, onClose }: { issue: IssueDetail; onClose: () => void })
         />
       )}
     </TaskImageAssetsProvider>
+  );
+}
+
+type TaskAction = {
+  isPending: boolean;
+  error: unknown;
+  mutate: (input: { kind: string; data?: unknown }) => void;
+};
+function DocumentFeedback({
+  document,
+  issue,
+  readOnly,
+  discard,
+}: {
+  document: ReturnType<typeof useInlineDocument>;
+  issue: IssueDetail;
+  readOnly: boolean;
+  discard: () => void;
+}) {
+  const { draft, dirty } = document;
+  return (
+    <>
+      {dirty && (
+        <output className="draft-banner">
+          Local draft preserved.
+          {draft.version !== issue.version
+            ? ' A newer server version exists. Saving will require reconciliation.'
+            : ''}
+          <Button size="sm" variant="ghost" onClick={discard}>
+            Discard draft
+          </Button>
+        </output>
+      )}
+      {(document.busy || document.error || document.storageError) && (
+        <div className="document-feedback" aria-live="polite">
+          {document.busy && <span className="muted">Saving…</span>}
+          {document.error && (
+            <>
+              <ErrorState message={document.error} />
+              {!document.conflict && (
+                <Button
+                  disabled={readOnly || document.busy}
+                  variant="ghost"
+                  size="sm"
+                  onClick={document.retry}
+                >
+                  Retry save
+                </Button>
+              )}
+            </>
+          )}
+          {document.storageError && (
+            <ErrorState message="Browser storage is unavailable. Keep this page open until your edits are saved." />
+          )}
+        </div>
+      )}
+      {document.conflict && (
+        <section className="document-feedback" aria-label="Resolve task conflict">
+          <h3>A newer server version exists</h3>
+          <p>
+            Your draft is kept. Server version {document.conflict.version}:{' '}
+            <strong>{document.conflict.title}</strong>
+          </p>
+          <Markdown>{document.conflict.description}</Markdown>
+          <Button disabled={document.busy} onClick={discard}>
+            Use server version
+          </Button>
+          <Button
+            disabled={readOnly || document.busy}
+            variant="ghost"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Replace the server title and description with your local draft? Newer concurrent edits will still cause a conflict.',
+                )
+              )
+                document.resolveConflict();
+            }}
+          >
+            Keep my task draft
+          </Button>
+        </section>
+      )}
+    </>
+  );
+}
+function TaskRelationships({
+  issue,
+  readOnly,
+  action,
+  onLink,
+}: {
+  issue: IssueDetail;
+  readOnly: boolean;
+  action: TaskAction;
+  onLink: () => void;
+}) {
+  return (
+    <section className={'detail-section' + (issue.relations.length ? '' : ' empty-detail-section')}>
+      <header>
+        <h3>
+          Relationships <span>{issue.relations.length}</span>
+        </h3>
+        <Button size="sm" variant="ghost" onClick={onLink} disabled={readOnly}>
+          <Link2 size={14} />
+          Link task
+        </Button>
+      </header>
+      {issue.relations.map((r) => {
+        const outbound = r.source_id === issue.id,
+          other = outbound ? r.target_id : r.source_id,
+          label =
+            r.type === 'blocks'
+              ? outbound
+                ? 'Blocks'
+                : 'Blocked by'
+              : r.type === 'duplicates'
+                ? outbound
+                  ? 'Duplicates'
+                  : 'Duplicated by'
+                : 'Related to';
+        return (
+          <div key={r.id} className="relation-row">
+            <span className="muted">{label}</span>
+            <Link to={'/tasks/' + other}>
+              {outbound ? r.target_key : r.source_key} ·{' '}
+              {outbound ? r.target_title : r.source_title}
+            </Link>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Remove relationship"
+              disabled={readOnly || action.isPending}
+              onClick={() => action.mutate({ kind: 'unlink', data: r.id })}
+            >
+              <X size={12} />
+            </Button>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+function TaskAttachments({
+  files,
+  readOnly,
+  attach,
+}: {
+  files: IssueDetail['attachments'];
+  readOnly: boolean;
+  attach: (file: File) => Promise<void>;
+}) {
+  const upload = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  return (
+    <section className={'detail-section' + (files.length ? '' : ' empty-detail-section')}>
+      <header>
+        <h3>
+          Attachments <span>{files.length}</span>
+        </h3>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={readOnly || uploading}
+          onClick={() => upload.current?.click()}
+        >
+          <Paperclip size={14} />
+          {uploading ? 'Uploading…' : 'Attach file'}
+        </Button>
+      </header>
+      <input
+        ref={upload}
+        type="file"
+        hidden
+        accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.zip"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            setUploading(true);
+            void attach(file).finally(() => setUploading(false));
+          }
+          e.currentTarget.value = '';
+        }}
+      />
+      {files.map((a) => (
+        <a className="attachment-row" key={a.id} href={`/api/v1/attachments/${a.id}/content`}>
+          <Paperclip size={15} />
+          <span>{a.filename}</span>
+          <span className="muted">{Math.ceil(a.bytes / 1024)} KB</span>
+        </a>
+      ))}
+      {!files.length && (
+        <p className="section-hint">
+          Private files · PNG, JPEG, WebP, PDF, Markdown, ZIP · up to 3 MiB each
+        </p>
+      )}
+    </section>
+  );
+}
+function useCommentDraft(issue: IssueDetail) {
+  const { data: me } = useMe(),
+    client = useQueryClient();
+  const commentKey = `input-draft:${encodeURIComponent(issue.workspace_id)}:${encodeURIComponent(me?.id || '')}:comment:${encodeURIComponent(issue.id)}`;
+  const [comment, setComment] = useState(() => draftPersistence.getItem(commentKey) || '');
+  const [commentStorageError, setCommentStorageError] = useState(false);
+  function changeComment(value: string) {
+    commentRevision.current++;
+    setComment(value);
+    try {
+      if (value) draftPersistence.setItem(commentKey, value);
+      else draftPersistence.removeItem(commentKey);
+      setCommentStorageError(false);
+    } catch {
+      setCommentStorageError(true);
+    }
+  }
+  useEffect(() => {
+    if (!commentStorageError || !comment) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [comment, commentStorageError]);
+
+  const commentRevision = useRef(0);
+  const commentAction = useMutation({
+    mutationFn: (input: {
+      data: unknown;
+      revision: number;
+      commentDraft: RecoveryDraft | null;
+      kind: string;
+    }) => api(`/v1/issues/${issue.id}/comments`, { method: 'POST', json: { body: input.data } }),
+    onSuccess: (_result, input) => {
+      void invalidateTaskDetails(client, issue.id);
+      void client.invalidateQueries({ queryKey: ['notifications'] });
+      if (input.commentDraft) {
+        try {
+          draftPersistence.acknowledge(input.commentDraft);
+        } catch {
+          setCommentStorageError(true);
+        }
+      }
+      if (input.revision === commentRevision.current) setComment('');
+    },
+  });
+  return {
+    comment,
+    changeComment,
+    commentStorageError,
+    commentRevision,
+    commentAction,
+    commentKey,
+  };
+}
+function TaskActivity({
+  issue,
+  readOnly,
+  action,
+}: {
+  issue: IssueDetail;
+  readOnly: boolean;
+  action: TaskAction;
+}) {
+  const {
+    comment,
+    changeComment,
+    commentStorageError,
+    commentRevision,
+    commentAction,
+    commentKey,
+  } = useCommentDraft(issue);
+  return (
+    <section className="detail-section activity-section">
+      <header>
+        <h3>Activity</h3>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={action.isPending}
+          onClick={() => action.mutate({ kind: 'subscription' })}
+        >
+          {issue.subscribed ? <BellOff size={14} /> : <Bell size={14} />}{' '}
+          {issue.subscribed ? 'Unsubscribe' : 'Subscribe'}
+        </Button>
+      </header>
+      <ActivityFeed activity={issue.activity} />
+      {issue.comments.map((c) => (
+        <article className="comment" key={c.id} id={'comment-' + c.id}>
+          <header>
+            <PersonChip
+              id={c.author_source_id ?? c.author_id}
+              name={c.author_name}
+              display="name"
+            />
+            <time dateTime={c.created_at}>{formatDate(c.created_at)}</time>
+          </header>
+          <Markdown>{c.body}</Markdown>
+        </article>
+      ))}
+      {!readOnly && (
+        <form
+          className="comment-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (comment.trim())
+              commentAction.mutate({
+                kind: 'comment',
+                data: comment,
+                revision: commentRevision.current,
+                commentDraft: draftPersistence.capture(commentKey),
+              });
+          }}
+        >
+          <Textarea
+            aria-label="Comment"
+            value={comment}
+            onChange={(e) => {
+              changeComment(e.target.value);
+            }}
+            placeholder="Leave a comment…"
+            maxLength={50000}
+          />
+          {commentStorageError && (
+            <p role="alert">
+              This comment could not be saved locally. Keep this page open and copy the text before
+              leaving.
+            </p>
+          )}
+          <div>
+            <span className="muted">Markdown supported</span>
+            <Button type="submit" size="sm" disabled={!comment.trim() || commentAction.isPending}>
+              Comment
+            </Button>
+          </div>
+        </form>
+      )}
+      {commentAction.error && <ErrorState message={errorMessage(commentAction.error)} />}
+      {action.error && <ErrorState message={errorMessage(action.error)} />}
+    </section>
+  );
+}
+
+function SubTasks({
+  issue,
+  readOnly,
+  onAdd,
+}: {
+  issue: IssueDetail;
+  readOnly: boolean;
+  onAdd: () => void;
+}) {
+  const { data: catalog } = useCatalog();
+  return (
+    <section className={'detail-section' + (issue.children.length ? '' : ' empty-detail-section')}>
+      <header>
+        <h3>
+          Sub-tasks <span>{issue.children.length}</span>
+        </h3>
+        <Button size="sm" variant="ghost" onClick={onAdd} disabled={readOnly}>
+          <Plus size={14} />
+          Add sub-task
+        </Button>
+      </header>
+      {issue.children.map((child) => (
+        <Link to={'/tasks/' + child.id} key={child.id} className="subissue-row">
+          <StatusIcon
+            category={
+              catalog?.statuses.find((s) => s.id === child.status_id)?.category ?? 'unstarted'
+            }
+          />
+          <span className="issue-key">{child.key}</span>
+          <span>{child.title}</span>
+        </Link>
+      ))}
+      {!issue.children.length && (
+        <p className="section-hint">Break this work into smaller, independently trackable tasks.</p>
+      )}
+    </section>
   );
 }

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   Actor,
   Catalog,
@@ -8,14 +8,72 @@ import type {
   Notification,
   SavedView,
 } from '@tickets/contracts';
-import { api } from '@/shared/api/client';
-export const useMe = () =>
-  useQuery({
+import { useEffect } from 'react';
+import { api, ApiError, setBrowserIdentity } from '@/shared/api/client';
+export const useMe = () => {
+  const client = useQueryClient();
+  useEffect(() => {
+    const changed = () => {
+      void client.invalidateQueries({ queryKey: ['me'] });
+    };
+    window.addEventListener('tasks:account-changed', changed);
+    return () => window.removeEventListener('tasks:account-changed', changed);
+  }, [client]);
+  const clearOtherQueries = async () => {
+    const otherQueries = {
+      predicate: (query: { queryKey: readonly unknown[] }) =>
+        !['me', 'account-options'].includes(String(query.queryKey[0])),
+    };
+    await client.cancelQueries(otherQueries);
+    client.removeQueries(otherQueries);
+  };
+  return useQuery({
     queryKey: ['me'],
-    queryFn: () => api<Actor>('/v1/me'),
+    queryFn: async ({ signal }) => {
+      let actor;
+      try {
+        actor = await api<Actor>('/v1/me', { signal });
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.code === 'GLIDE_HANDOFF_REQUIRED' &&
+          error.details?.continuation_url
+        ) {
+          setBrowserIdentity(undefined);
+          window.location.assign(
+            error.details.continuation_url +
+              '?' +
+              new URLSearchParams({
+                app: 'tasks',
+                path: window.location.pathname + window.location.search + window.location.hash,
+              }).toString(),
+          );
+          throw error; // If beforeunload keeps the page, expose the same retryable continuation.
+        }
+        if (error instanceof ApiError) {
+          setBrowserIdentity(undefined);
+          if ([401, 403].includes(error.status)) await clearOtherQueries();
+        }
+        throw error;
+      }
+      const previous = client.getQueryData<Actor>(['me']);
+      if (!setBrowserIdentity(actor.id + ':' + actor.workspace_id)) {
+        window.location.reload();
+        throw new ApiError(
+          409,
+          'ACCOUNT_RELOAD_REQUIRED',
+          'Your Glide account changed. Reload this page to continue with the current account.',
+        );
+      }
+      if (previous && (previous.id !== actor.id || previous.workspace_id !== actor.workspace_id))
+        await clearOtherQueries();
+      return actor;
+    },
     retry: false,
-    staleTime: 60000,
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
   });
+};
 export const useCatalog = () =>
   useQuery({
     queryKey: ['catalog'],

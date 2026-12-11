@@ -292,6 +292,15 @@ export const schemas = {
     },
     ['email', 'password'],
   ),
+  GlideLogin: object(
+    {
+      email: text(254, 1),
+      password: text(256, 1),
+      mfa_token: { ...text(10, 6), pattern: '^[0-9]{6,10}$' },
+    },
+    ['email', 'password'],
+  ),
+  GlideLogout: object({ logout_proof: text(512, 1) }, []),
   CliAuthorize: object(
     {
       redirect_uri: text(100, 1),

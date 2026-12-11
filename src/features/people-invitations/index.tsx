@@ -10,7 +10,7 @@ type Invitation = {
   role: string;
   created_at: string;
   expires_at: string;
-  status: 'pending' | 'accepted' | 'expired';
+  status: 'pending' | 'accepted' | 'expired' | 'unavailable';
 };
 export function PeopleInvitations() {
   const attempt = useRef<{ key: string; input: { email: string; role: string } } | null>(null);
@@ -26,10 +26,12 @@ export function PeopleInvitations() {
   });
   const options = useQuery({
     queryKey: ['account-options'],
-    queryFn: () => api<{ passwordReset: boolean }>('/auth/options'),
+    queryFn: () =>
+      api<{ invitations?: boolean; passwordReset: boolean; sharedSignIn: boolean }>(
+        '/auth/options',
+      ),
   });
-  // The existing auth-options field is the server's shared mail capability signal.
-  const emailConfigured = options.data?.passwordReset;
+  const emailConfigured = invitationsEnabled(options.data);
   const invite = useMutation({
     mutationFn: (input: { email: string; role: string }) => {
       if (
@@ -62,56 +64,79 @@ export function PeopleInvitations() {
   });
   return (
     <section className="people-invitations">
-      <form
-        className="stack-form settings-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (busy.current || !emailConfigured) return;
-          const data = new FormData(event.currentTarget),
-            value = data.get('email');
-          if (typeof value !== 'string') return;
-          setEmail(value.trim());
-          busy.current = true;
-          setNotice('');
-          invite.mutate({ email: value.trim(), role });
-        }}
-      >
-        <h3>Invite a teammate</h3>
-        <p className="muted">
-          We send the invitation by email. No manual link forwarding is needed.
-        </p>
-        <Input
-          type="email"
-          name="email"
-          aria-label="Invite email"
-          placeholder="name@company.com"
-          autoCapitalize="none"
-          autoComplete="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          maxLength={254}
-          required
-        />
-        <Combobox
-          aria-label="Invite role"
-          value={role}
-          onChange={setRole}
-          options={['member', 'viewer', 'admin'].map((value) => ({ value, label: value }))}
-        />
-        <Button type="submit" disabled={invite.isPending || !emailConfigured}>
-          {invite.isPending ? 'Sending invitation…' : 'Send invitation'}
-        </Button>
-        {emailConfigured === false && (
-          <p role="alert">
-            Email invitations are unavailable until the workspace sender is configured.
+      {options.data?.sharedSignIn ? (
+        <>
+          <h3>Add a teammate</h3>
+          <p>
+            Ask a Glide administrator to add the teammate’s existing Glide account to this Tasks
+            workspace. Previous invitations remain as history; pending invitation links no longer
+            work.
           </p>
-        )}
-        {options.error && (
-          <ErrorState message={errorMessage(options.error)} retry={() => void options.refetch()} />
-        )}
-        {invite.error && <ErrorState message={errorMessage(invite.error)} />}
-        {notice && <output>{notice}</output>}
-      </form>
+          <p>
+            <a
+              href="https://git.hyperide.ai/ultrabricks/tasks-app/src/branch/release/tasks-0.4/docs/GLIDE-SIGNIN.md#adding-a-glide-member"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Glide administrator access setup guide
+            </a>
+          </p>
+        </>
+      ) : (
+        <form
+          className="stack-form settings-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy.current || !emailConfigured) return;
+            const data = new FormData(event.currentTarget),
+              value = data.get('email');
+            if (typeof value !== 'string') return;
+            setEmail(value.trim());
+            busy.current = true;
+            setNotice('');
+            invite.mutate({ email: value.trim(), role });
+          }}
+        >
+          <h3>Invite a teammate</h3>
+          <p className="muted">
+            We send the invitation by email. No manual link forwarding is needed.
+          </p>
+          <Input
+            type="email"
+            name="email"
+            aria-label="Invite email"
+            placeholder="name@company.com"
+            autoCapitalize="none"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            maxLength={254}
+            required
+          />
+          <Combobox
+            aria-label="Invite role"
+            value={role}
+            onChange={setRole}
+            options={['member', 'viewer', 'admin'].map((value) => ({ value, label: value }))}
+          />
+          <Button type="submit" disabled={invite.isPending || !emailConfigured}>
+            {invite.isPending ? 'Sending invitation…' : 'Send invitation'}
+          </Button>
+          {emailConfigured === false && (
+            <p role="alert">
+              Email invitations are unavailable until the workspace sender is configured.
+            </p>
+          )}
+          {options.error && (
+            <ErrorState
+              message={errorMessage(options.error)}
+              retry={() => void options.refetch()}
+            />
+          )}
+          {invite.error && <ErrorState message={errorMessage(invite.error)} />}
+          {notice && <output>{notice}</output>}
+        </form>
+      )}
       <h3>Invitations</h3>
       {list.isPending && <p className="muted">Loading invitations…</p>}
       {list.error && (
@@ -128,11 +153,13 @@ export function PeopleInvitations() {
               </small>
             </div>
             <span className={'invitation-status ' + invitation.status}>
-              {invitation.status === 'pending'
-                ? 'Pending acceptance'
-                : invitation.status === 'accepted'
-                  ? 'Accepted'
-                  : 'Expired'}
+              {invitation.status === 'unavailable'
+                ? 'No longer usable'
+                : invitation.status === 'pending'
+                  ? 'Pending acceptance'
+                  : invitation.status === 'accepted'
+                    ? 'Accepted'
+                    : 'Expired'}
             </span>
           </div>
         ))}
@@ -142,4 +169,12 @@ export function PeopleInvitations() {
       )}
     </section>
   );
+}
+
+function invitationsEnabled(options?: {
+  invitations?: boolean;
+  sharedSignIn: boolean;
+  passwordReset: boolean;
+}) {
+  return options?.invitations ?? (!options?.sharedSignIn && options?.passwordReset);
 }

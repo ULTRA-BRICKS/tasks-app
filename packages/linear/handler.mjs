@@ -1,3 +1,8 @@
+import {
+  requestCredentials,
+  glideAuthSettings,
+  assertBrowserActor,
+} from '../server/modules/identity/glide-session.mjs';
 import { applicationOrigin, isAllowedOrigin } from '../config/development.mjs';
 import {
   buildSchema,
@@ -478,7 +483,9 @@ function budgeted(tx) {
     };
   return checked;
 }
-export function withLinear(app, { db, env = process.env }) {
+export function withLinear(app, { db, env = process.env, glideFetch = fetch }) {
+  const resolveCredentials = requestCredentials(env, glideFetch, { rawApiKey: true });
+  const shared = Boolean(glideAuthSettings(env));
   const secret = env.AUTH_SECRET ?? crypto.randomUUID();
   const origin = applicationOrigin(env);
   return {
@@ -511,12 +518,6 @@ export function withLinear(app, { db, env = process.env }) {
             'A same-origin CSRF header is required',
           );
         }
-        const cookie = request.headers
-          .get('cookie')
-          ?.split(';')
-          .map((x) => x.trim())
-          .find((x) => x.startsWith('tickets_session='))
-          ?.slice(16);
         const reader = request.body?.getReader();
         let bytes = 0;
         const chunks = [];
@@ -561,10 +562,13 @@ export function withLinear(app, { db, env = process.env }) {
             'Select a query or mutation',
           );
           complexity(doc, op, input.variables ?? {});
+          const credentials = await resolveCredentials(request);
           result = await db.transaction(
             async (tx) => {
-              const actor = await authenticate(tx, { bearer, cookie });
+              const actor = await authenticate(tx, credentials);
               requirePermission(actor, 'read');
+              if (shared && !credentials.bearer)
+                assertBrowserActor(request, actor, { required: op.operation === 'mutation' });
               if (op.operation === 'mutation') await tx.lock(actor.workspace_id);
               return execute({
                 schema: s,

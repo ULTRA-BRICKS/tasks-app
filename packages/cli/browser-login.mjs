@@ -337,7 +337,13 @@ async function exchangeCode({ origin, fetcher, timeout, delay, body }) {
   }
 }
 
-const timedOut = () => fail('Timed out waiting for the code to be approved', 'LOGIN_TIMEOUT');
+const timedOut = (unconfirmed = false) =>
+  fail(
+    unconfirmed
+      ? 'Could not confirm CLI sign-in before the deadline. Browser approval may already be recorded. Run login again.'
+      : 'Timed out waiting for the code to be approved',
+    'LOGIN_TIMEOUT',
+  );
 
 /** One poll: the token, or `retry` when the server says wait; `lost` when a grant may be unseen. */
 async function pollOnce({ origin, fetcher, timeout, device }) {
@@ -358,23 +364,26 @@ async function pollOnce({ origin, fetcher, timeout, device }) {
   if (polled.status >= 500) return { retry: true, lost: true };
   if (polled.data?.error?.code === 'authorization_pending') return { retry: true };
   // The code's expiry and the login deadline are the same moment; either way the wait ran out.
-  if (polled.data?.error?.code === 'expired_token') throw timedOut();
+  if (polled.data?.error?.code === 'expired_token') return { expired: true };
   throw serverError(polled);
 }
 
 async function pollDevice({ origin, fetcher, timeout, delay, device, deadline }) {
   const interval = Math.max(1, device.interval) * 1000;
+  let unconfirmed = false;
   while (true) {
     const result = await pollOnce({ origin, fetcher, timeout, device });
     if (result.token) return result.token;
+    unconfirmed ||= Boolean(result.lost);
+    if (result.expired) throw timedOut(unconfirmed);
     if (Date.now() + interval > deadline) {
-      if (!result.lost) throw timedOut();
+      if (!result.lost) throw timedOut(unconfirmed);
       // That poll may have committed a grant whose response never arrived; the server still
       // replays it to this device code, so ask once more instead of orphaning it. An expired code
       // is still a timeout; any other refusal (for example a code already used) is the real error.
       const last = await pollOnce({ origin, fetcher, timeout, device });
       if (last.token) return last.token;
-      throw timedOut();
+      throw timedOut(unconfirmed || Boolean(last.lost));
     }
     await delay(interval);
   }

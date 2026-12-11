@@ -135,7 +135,7 @@ test('the device page approves the code a terminal displays, and the terminal th
   await expect(page.getByText('auth login --device')).toHaveCount(0); // fallback users ran plain `auth login`
   await expect(page.getByText('valid until')).toBeVisible();
   await page.getByRole('button', { name: 'Approve' }).click();
-  await expect(page.getByText('Approved. Return to your terminal')).toBeVisible();
+  await expect(page.getByText('Approval recorded. Return to your terminal')).toBeVisible();
   const done = await exchange(page, { grant_type: 'device_code', device_code: device.device_code });
   expect(done.status()).toBe(200);
 });

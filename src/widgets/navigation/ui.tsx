@@ -19,8 +19,9 @@ import {
   PanelLeftClose,
   LogOut,
   Ellipsis,
+  type LucideIcon,
 } from 'lucide-react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   useCatalog,
   useMe,
@@ -30,8 +31,8 @@ import {
   PersonChip,
 } from '@/entities/workspace';
 import { usePreferences } from '@/features/preferences';
-import { Button, Modal, ContextRow } from '@/shared/ui';
-import { api } from '@/shared/api/client';
+import { Button, Modal, ContextRow, ErrorState } from '@/shared/ui';
+import { api, errorMessage } from '@/shared/api/client';
 export function Navigation({
   onCreate,
   onSearch,
@@ -44,17 +45,13 @@ export function Navigation({
 }) {
   const chrome = useMobileChrome(mainRef);
   const { data: catalog } = useCatalog(),
-    { data: me } = useMe(),
-    views = useViews(moduleEnabled(catalog, 'views')),
-    notifications = useNotifications(moduleEnabled(catalog, 'notifications')),
-    client = useQueryClient();
+    { data: me } = useMe();
   const prefs = usePreferences(),
     navigate = useNavigate();
   const location = useLocation();
   const documentRoute = /^\/(tasks|issues|projects|cycles|documents|initiatives)\/[^/]+/.test(
     location.pathname,
   );
-  const unread = notifications.data?.filter((n) => !n.read_at).length ?? 0;
   const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches);
   useEffect(() => {
     const query = window.matchMedia('(max-width: 767px)');
@@ -62,296 +59,7 @@ export function Navigation({
     query.addEventListener('change', changed);
     return () => query.removeEventListener('change', changed);
   }, []);
-  function close() {
-    prefs.setSidebarOpen(false);
-  }
-  async function logout() {
-    await api('/auth/logout', { method: 'POST' });
-    client.clear();
-    for (const key of Object.keys(sessionStorage))
-      if (['ticket-draft:', 'ticket-new:', 'plan-draft:'].some((prefix) => key.startsWith(prefix)))
-        sessionStorage.removeItem(key);
-    window.location.assign('/login');
-  }
-  const navClass = ({ isActive }: { isActive: boolean }) =>
-    'nav-item' + (isActive ? ' active' : '');
-  const content = (
-    <aside
-      className={'sidebar' + (prefs.sidebarOpen ? ' is-open' : '')}
-      aria-label="Workspace navigation"
-    >
-      <div className="workspace-switch">
-        <span className="workspace-logo">{catalog?.workspace.name.slice(0, 1) ?? 'T'}</span>
-        <strong>{catalog?.workspace.name ?? 'Workspace'}</strong>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="mobile-only"
-          aria-label="Close navigation"
-          onClick={close}
-        >
-          <PanelLeftClose size={16} />
-        </Button>
-      </div>
-      <div className="nav-actions">
-        <Button
-          variant="ghost"
-          onClick={() => {
-            close();
-            onSearch();
-          }}
-          className="nav-search"
-        >
-          <Search size={15} />
-          <span>Search</span>
-          <kbd>⌘ K</kbd>
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          aria-label="Create new task"
-          onClick={() => {
-            close();
-            onCreate();
-          }}
-          disabled={me?.role === 'viewer'}
-        >
-          <Plus size={17} />
-        </Button>
-      </div>
-      <nav>
-        {moduleEnabled(catalog, 'notifications') && (
-          <NavLink onClick={close} to="/inbox" className={navClass}>
-            <Inbox size={16} />
-            <span>Inbox</span>
-            {unread > 0 && <span className="nav-count">{unread}</span>}
-          </NavLink>
-        )}
-        <NavLink
-          onClick={close}
-          to="/my-tasks"
-          aria-label="My tasks"
-          aria-description={
-            catalog?.counts?.mine === undefined ? undefined : catalog.counts.mine + ' my tasks'
-          }
-          className={navClass}
-        >
-          <UserRound size={16} />
-          <span>My tasks</span>
-          {catalog?.counts?.mine !== undefined && (
-            <span className="nav-count" aria-hidden="true">
-              {catalog.counts.mine}
-            </span>
-          )}
-        </NavLink>
-        <div className="nav-section-label">Workspace</div>
-        <NavLink
-          onClick={close}
-          to="/tasks"
-          aria-label="All tasks"
-          aria-description={
-            catalog?.counts?.issues === undefined ? undefined : catalog.counts.issues + ' all tasks'
-          }
-          end
-          className={navClass}
-        >
-          <Layers size={16} />
-          <span>All tasks</span>
-          {catalog?.counts?.issues !== undefined && (
-            <span className="nav-count" aria-hidden="true">
-              {catalog.counts.issues}
-            </span>
-          )}
-        </NavLink>
-        <NavLink
-          onClick={close}
-          to="/epics"
-          aria-label="Epics"
-          aria-description={
-            catalog?.counts?.epics === undefined ? undefined : catalog.counts.epics + ' epics'
-          }
-          className={navClass}
-        >
-          <Layers size={16} />
-          <span>Epics</span>
-          {catalog?.counts?.epics !== undefined && (
-            <span className="nav-count" aria-hidden="true">
-              {catalog.counts.epics}
-            </span>
-          )}
-        </NavLink>
-        {moduleEnabled(catalog, 'planning') && (
-          <NavLink
-            onClick={close}
-            to="/projects"
-            aria-label="Projects"
-            aria-description={
-              catalog?.counts?.projects === undefined
-                ? undefined
-                : catalog.counts.projects + ' projects'
-            }
-            className={navClass}
-          >
-            <FolderKanban size={16} />
-            <span>Projects</span>
-            {catalog?.counts?.projects !== undefined && (
-              <span className="nav-count" aria-hidden="true">
-                {catalog.counts.projects}
-              </span>
-            )}
-          </NavLink>
-        )}
-        {moduleEnabled(catalog, 'cycles') && (
-          <NavLink
-            onClick={close}
-            to="/cycles"
-            aria-label="Cycles"
-            aria-description={
-              catalog?.counts?.cycles === undefined ? undefined : catalog.counts.cycles + ' cycles'
-            }
-            className={navClass}
-          >
-            <CalendarRange size={16} />
-            <span>Cycles</span>
-            {catalog?.counts?.cycles !== undefined && (
-              <span className="nav-count" aria-hidden="true">
-                {catalog.counts.cycles}
-              </span>
-            )}
-          </NavLink>
-        )}
-        {moduleEnabled(catalog, 'planning') && (
-          <>
-            <NavLink
-              onClick={close}
-              to="/initiatives"
-              aria-label="Initiatives"
-              aria-description={
-                catalog?.counts?.initiatives === undefined
-                  ? undefined
-                  : catalog.counts.initiatives + ' initiatives'
-              }
-              className={navClass}
-            >
-              <Flag size={16} />
-              <span>Initiatives</span>
-              {catalog?.counts?.initiatives !== undefined && (
-                <span className="nav-count" aria-hidden="true">
-                  {catalog.counts.initiatives}
-                </span>
-              )}
-            </NavLink>
-            <NavLink
-              onClick={close}
-              to="/documents"
-              aria-label="Documents"
-              aria-description={
-                catalog?.counts?.documents === undefined
-                  ? undefined
-                  : catalog.counts.documents + ' documents'
-              }
-              className={navClass}
-            >
-              <FileText size={16} />
-              <span>Documents</span>
-              {catalog?.counts?.documents !== undefined && (
-                <span className="nav-count" aria-hidden="true">
-                  {catalog.counts.documents}
-                </span>
-              )}
-            </NavLink>
-          </>
-        )}
-        <div className="nav-section-label">Your teams</div>
-        {catalog?.teams.map((team) => (
-          <TeamNavigationRow key={team.id} team={team} close={close} />
-        ))}
-        {moduleEnabled(catalog, 'views') && (
-          <>
-            <div className="nav-section-label">Saved views</div>
-            {views.data?.map((view) => {
-              const path =
-                '/tasks?' +
-                new URLSearchParams(
-                  Object.entries(view.filters).map(([key, value]) => [key, String(value)]),
-                );
-              const open = () => {
-                close();
-                void navigate(path);
-              };
-              return (
-                <ContextRow
-                  className="saved-view-context-row nav-action-row"
-                  key={view.id}
-                  label={'Actions for ' + view.name}
-                  items={[
-                    { label: 'Open saved view', onSelect: open },
-                    ...copyActions({ id: view.id, title: view.name, path, kind: 'view' }),
-                    {
-                      label: 'Delete saved view',
-                      danger: true,
-                      separatorBefore: true,
-                      disabled:
-                        view.owner_id !== me?.id && !['owner', 'admin'].includes(me?.role ?? ''),
-                      onSelect: async () => {
-                        if (
-                          !window.confirm(
-                            'Delete the saved view “' +
-                              view.name +
-                              '”? Its tasks will not be deleted.',
-                          )
-                        )
-                          return;
-                        await api('/v1/views/' + view.id, { method: 'DELETE' });
-                        await client.invalidateQueries({ queryKey: ['views'] });
-                      },
-                    },
-                  ]}
-                >
-                  <button type="button" className="nav-item" onClick={open}>
-                    <SlidersHorizontal size={15} />
-                    <span>{view.name}</span>
-                  </button>
-                </ContextRow>
-              );
-            })}
-            {!views.data?.length && (
-              <p className="nav-empty">Save a filtered view to pin it here.</p>
-            )}
-          </>
-        )}
-        <NavLink
-          onClick={close}
-          to="/archive"
-          aria-label="Archive"
-          aria-description={
-            catalog?.counts?.archive === undefined ? undefined : catalog.counts.archive + ' archive'
-          }
-          className={navClass}
-        >
-          <Archive size={15} />
-          <span>Archive</span>
-          {catalog?.counts?.archive !== undefined && (
-            <span className="nav-count" aria-hidden="true">
-              {catalog.counts.archive}
-            </span>
-          )}
-        </NavLink>
-      </nav>
-      <div className="sidebar-bottom">
-        <NavLink to="/settings" className={navClass} onClick={close}>
-          <Settings size={16} />
-          <span>Settings</span>
-        </NavLink>
-        <div className="profile-row">
-          <PersonChip id={me?.id} name={me?.name} display="name" onViewTasks={close} />
-          <Button variant="ghost" size="icon" aria-label="Sign out" onClick={() => void logout()}>
-            <LogOut size={14} />
-          </Button>
-        </div>
-      </div>
-    </aside>
-  );
+  const content = <Sidebar onCreate={onCreate} onSearch={onSearch} />;
   return mobile ? (
     <>
       <div
@@ -418,5 +126,340 @@ export function Navigation({
     </>
   ) : (
     content
+  );
+}
+
+const navClass = ({ isActive }: { isActive: boolean }) => 'nav-item' + (isActive ? ' active' : '');
+function CountLink({
+  close,
+  path,
+  title,
+  noun,
+  count,
+  icon: Icon,
+  size,
+  end,
+}: {
+  close: () => void;
+  path: string;
+  title: string;
+  noun: string;
+  count?: number;
+  icon: LucideIcon;
+  size: number;
+  end?: boolean;
+}) {
+  return (
+    <NavLink
+      onClick={close}
+      to={path}
+      aria-label={title}
+      aria-description={count === undefined ? undefined : count + ' ' + noun}
+      end={end}
+      className={navClass}
+    >
+      <Icon size={size} />
+      <span>{title}</span>
+      {count !== undefined && (
+        <span className="nav-count" aria-hidden="true">
+          {count}
+        </span>
+      )}
+    </NavLink>
+  );
+}
+function Sidebar({ onCreate, onSearch }: { onCreate: () => void; onSearch: () => void }) {
+  const { data: catalog } = useCatalog(),
+    { data: me } = useMe(),
+    prefs = usePreferences();
+  function close() {
+    prefs.setSidebarOpen(false);
+  }
+  return (
+    <aside
+      className={'sidebar' + (prefs.sidebarOpen ? ' is-open' : '')}
+      aria-label="Workspace navigation"
+    >
+      <div className="workspace-switch">
+        <span className="workspace-logo">{catalog?.workspace.name.slice(0, 1) ?? 'T'}</span>
+        <strong>{catalog?.workspace.name ?? 'Workspace'}</strong>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="mobile-only"
+          aria-label="Close navigation"
+          onClick={close}
+        >
+          <PanelLeftClose size={16} />
+        </Button>
+      </div>
+      <div className="nav-actions">
+        <Button
+          variant="ghost"
+          onClick={() => {
+            close();
+            onSearch();
+          }}
+          className="nav-search"
+        >
+          <Search size={15} />
+          <span>Search</span>
+          <kbd>⌘ K</kbd>
+        </Button>
+        <Button
+          size="icon"
+          variant="secondary"
+          aria-label="Create new task"
+          onClick={() => {
+            close();
+            onCreate();
+          }}
+          disabled={me?.role === 'viewer'}
+        >
+          <Plus size={17} />
+        </Button>
+      </div>
+      <NavigationLinks close={close} />
+      <div className="sidebar-bottom">
+        <NavLink to="/settings" className={navClass} onClick={close}>
+          <Settings size={16} />
+          <span>Settings</span>
+        </NavLink>
+        <AccountActions close={close} />
+      </div>
+    </aside>
+  );
+}
+function AccountActions({ close }: { close: () => void }) {
+  const { data: me } = useMe(),
+    client = useQueryClient();
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<unknown>();
+  const options = useQuery({
+    queryKey: ['account-options'],
+    queryFn: () => api<{ sharedSignIn: boolean }>('/auth/options'),
+  });
+  async function logout() {
+    if (signingOut || !options.data || options.error) return;
+    setSigningOut(true);
+    setSignOutError(undefined);
+    try {
+      await api('/auth/logout', { method: 'POST' });
+      client.clear();
+      window.location.assign('/login');
+    } catch (error) {
+      setSignOutError(error);
+      setSigningOut(false);
+    }
+  }
+  return (
+    <>
+      {options.error && (
+        <ErrorState
+          message="Could not confirm the sign-out scope."
+          retry={() => void options.refetch()}
+        />
+      )}
+      {signOutError !== undefined && (
+        <ErrorState
+          message={'Could not confirm sign-out. ' + errorMessage(signOutError)}
+          retry={() => void logout()}
+        />
+      )}
+      <div className="profile-row">
+        <PersonChip id={me?.id} name={me?.name} display="name" onViewTasks={close} />
+        <Button
+          variant="ghost"
+          disabled={signingOut || !options.data || Boolean(options.error)}
+          title={
+            options.data?.sharedSignIn ? 'Sign out of Tasks and Chat in this browser' : 'Sign out'
+          }
+          aria-label={
+            options.data?.sharedSignIn ? 'Sign out of Tasks and Chat in this browser' : 'Sign out'
+          }
+          onClick={() => void logout()}
+        >
+          <LogOut size={14} />
+          {signingOut ? 'Signing out…' : 'Sign out'}
+        </Button>
+      </div>
+      {options.data?.sharedSignIn && (
+        <p className="muted">Signs out of Tasks and Chat in this browser.</p>
+      )}
+    </>
+  );
+}
+function NavigationLinks({ close }: { close: () => void }) {
+  const { data: catalog } = useCatalog(),
+    notifications = useNotifications(moduleEnabled(catalog, 'notifications'));
+  const unread = notifications.data?.filter((n) => !n.read_at).length ?? 0;
+  return (
+    <nav>
+      {moduleEnabled(catalog, 'notifications') && (
+        <NavLink onClick={close} to="/inbox" className={navClass}>
+          <Inbox size={16} />
+          <span>Inbox</span>
+          {unread > 0 && <span className="nav-count">{unread}</span>}
+        </NavLink>
+      )}
+      <CountLink
+        close={close}
+        path="/my-tasks"
+        title="My tasks"
+        noun="my tasks"
+        count={catalog?.counts?.mine}
+        icon={UserRound}
+        size={16}
+      />
+      <WorkspaceLinks close={close} />
+      <div className="nav-section-label">Your teams</div>
+      {catalog?.teams.map((team) => (
+        <TeamNavigationRow key={team.id} team={team} close={close} />
+      ))}
+      <SavedViews close={close} />
+      <CountLink
+        close={close}
+        path="/archive"
+        title="Archive"
+        noun="archive"
+        count={catalog?.counts?.archive}
+        icon={Archive}
+        size={15}
+      />
+    </nav>
+  );
+}
+function WorkspaceLinks({ close }: { close: () => void }) {
+  const { data: catalog } = useCatalog();
+  return (
+    <>
+      <div className="nav-section-label">Workspace</div>
+      <CountLink
+        close={close}
+        path="/tasks"
+        title="All tasks"
+        noun="all tasks"
+        count={catalog?.counts?.issues}
+        icon={Layers}
+        size={16}
+        end
+      />
+      <CountLink
+        close={close}
+        path="/epics"
+        title="Epics"
+        noun="epics"
+        count={catalog?.counts?.epics}
+        icon={Layers}
+        size={16}
+      />
+      {moduleEnabled(catalog, 'planning') && (
+        <CountLink
+          close={close}
+          path="/projects"
+          title="Projects"
+          noun="projects"
+          count={catalog?.counts?.projects}
+          icon={FolderKanban}
+          size={16}
+        />
+      )}
+      {moduleEnabled(catalog, 'cycles') && (
+        <CountLink
+          close={close}
+          path="/cycles"
+          title="Cycles"
+          noun="cycles"
+          count={catalog?.counts?.cycles}
+          icon={CalendarRange}
+          size={16}
+        />
+      )}
+      {moduleEnabled(catalog, 'planning') && (
+        <>
+          <CountLink
+            close={close}
+            path="/initiatives"
+            title="Initiatives"
+            noun="initiatives"
+            count={catalog?.counts?.initiatives}
+            icon={Flag}
+            size={16}
+          />
+          <CountLink
+            close={close}
+            path="/documents"
+            title="Documents"
+            noun="documents"
+            count={catalog?.counts?.documents}
+            icon={FileText}
+            size={16}
+          />
+        </>
+      )}
+    </>
+  );
+}
+function SavedViews({ close }: { close: () => void }) {
+  const { data: catalog } = useCatalog(),
+    { data: me } = useMe(),
+    views = useViews(moduleEnabled(catalog, 'views')),
+    client = useQueryClient(),
+    navigate = useNavigate();
+  return (
+    <>
+      {moduleEnabled(catalog, 'views') && (
+        <>
+          <div className="nav-section-label">Saved views</div>
+          {views.data?.map((view) => {
+            const path =
+              '/tasks?' +
+              new URLSearchParams(
+                Object.entries(view.filters).map(([key, value]) => [key, String(value)]),
+              );
+            const open = () => {
+              close();
+              void navigate(path);
+            };
+            return (
+              <ContextRow
+                className="saved-view-context-row nav-action-row"
+                key={view.id}
+                label={'Actions for ' + view.name}
+                items={[
+                  { label: 'Open saved view', onSelect: open },
+                  ...copyActions({ id: view.id, title: view.name, path, kind: 'view' }),
+                  {
+                    label: 'Delete saved view',
+                    danger: true,
+                    separatorBefore: true,
+                    disabled:
+                      view.owner_id !== me?.id && !['owner', 'admin'].includes(me?.role ?? ''),
+                    onSelect: async () => {
+                      if (
+                        !window.confirm(
+                          'Delete the saved view “' +
+                            view.name +
+                            '”? Its tasks will not be deleted.',
+                        )
+                      )
+                        return;
+                      await api('/v1/views/' + view.id, { method: 'DELETE' });
+                      await client.invalidateQueries({ queryKey: ['views'] });
+                    },
+                  },
+                ]}
+              >
+                <button type="button" className="nav-item" onClick={open}>
+                  <SlidersHorizontal size={15} />
+                  <span>{view.name}</span>
+                </button>
+              </ContextRow>
+            );
+          })}
+          {!views.data?.length && <p className="nav-empty">Save a filtered view to pin it here.</p>}
+        </>
+      )}
+    </>
   );
 }

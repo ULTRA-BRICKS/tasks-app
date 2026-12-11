@@ -1,10 +1,5 @@
 import { expect, test } from 'bun:test';
-import {
-  forgetCliApproval,
-  parseCliApproval,
-  rememberCliApproval,
-  takeCliApproval,
-} from '../../src/pages/auth/cli-request';
+import { parseCliApproval } from '../../src/pages/auth/cli-request';
 
 const challenge = 'a'.repeat(43);
 const state = 'S'.repeat(32);
@@ -54,42 +49,4 @@ test('a hostile client name falls back to the default label', () => {
 test('the device page never takes the code from the link', () => {
   for (const query of ['', '?user_code=BCDFG-HJKLM', '?user_code=junk'])
     expect(parseCliApproval('/cli/device', query)).toEqual({ kind: 'device' });
-});
-
-function memoryStorage(): Storage {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    clear: () => data.clear(),
-    getItem: (key) => data.get(key) ?? null,
-    key: (index) => [...data.keys()][index] ?? null,
-    removeItem: (key) => void data.delete(key),
-    setItem: (key, value) => void data.set(key, value),
-  };
-}
-test('a pending approval page survives a Slack round trip once, and only for /cli/ paths', () => {
-  const storage = memoryStorage();
-  rememberCliApproval('/cli/authorize', link(), storage);
-  expect(takeCliApproval(storage)).toBe('/cli/authorize' + link());
-  expect(takeCliApproval(storage)).toBeNull();
-  rememberCliApproval('/cli/device', '', storage); // each page below must replace it
-  for (const [path, search] of [
-    ['/tasks', ''],
-    ['/cli/other', ''],
-    ['//evil.example', ''],
-  ] as const) {
-    rememberCliApproval(path, search, storage);
-    expect(takeCliApproval(storage)).toBeNull();
-  }
-  storage.setItem('tasks-cli-approval-return', 'https://evil.example/cli/authorize');
-  expect(takeCliApproval(storage)).toBeNull();
-});
-
-test('a remembered approval page can be dropped, so a failed Slack sign-in never resumes it', () => {
-  const storage = memoryStorage();
-  rememberCliApproval('/cli/device', '', storage);
-  forgetCliApproval(storage);
-  expect(takeCliApproval(storage)).toBeNull();
 });

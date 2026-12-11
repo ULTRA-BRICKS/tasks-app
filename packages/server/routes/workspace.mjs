@@ -1,3 +1,8 @@
+import {
+  assertGlideClient,
+  glideHandoffCookie,
+  glideSessionReady,
+} from '../modules/identity/glide-session.mjs';
 import { IMPORTED_FILE_ORDER } from '../modules/imported-history/image-files.mjs';
 import { json, body } from '../http.mjs';
 import { navigationCounts } from '../core/navigation-counts.mjs';
@@ -9,13 +14,29 @@ import { listModules } from '../core/modules.mjs';
 import * as knowledge from '../modules/knowledge/service.mjs';
 import * as workspacePolicy from '../modules/identity/policy.mjs';
 
-async function currentUser({ run }) {
-  return json(
-    await run(true, async (tx, actor) => {
-      const { token_hash, ...safe } = actor;
-      return safe;
-    }),
-  );
+async function currentUser({ run, request, credentials, glideAuth }) {
+  const browser = glideAuth && !request.headers.has('authorization');
+  if (browser) assertGlideClient(request);
+  const actor = await run(true, async (tx, actor) => {
+    const { token_hash, ...safe } = actor;
+    return safe;
+  });
+  if (browser) {
+    const token = (await credentials()).glideSession?.nativeToken;
+    if (token && !glideSessionReady(request, token))
+      return json(
+        {
+          error: {
+            code: 'GLIDE_HANDOFF_REQUIRED',
+            message: 'Finishing shared Glide sign-in.',
+            details: { continuation_url: glideAuth.returnUrl },
+          },
+        },
+        409,
+        { 'set-cookie': glideHandoffCookie(token, glideAuth) },
+      );
+  }
+  return json(actor);
 }
 async function readWorkspacePolicy({ run }) {
   return json(await run(true, (tx, actor) => workspacePolicy.getPolicy(tx, actor)));
