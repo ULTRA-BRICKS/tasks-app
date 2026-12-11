@@ -38,6 +38,33 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
   }
   try {
     const { draftPersistence } = await import('../../src/shared/lib/draft-persistence');
+    const mirrorKey = 'input-draft:workspace:actor:comment:stale-tab';
+    const original = {
+      key: mirrorKey,
+      value: 'old text',
+      updatedAt: 1,
+      writer: 'earlier-page',
+      path: '/tasks/synthetic',
+      clock: { 'earlier-page': 1 },
+      valueVersion: 'revision-old',
+    };
+    const durableEdit = {
+      ...original,
+      value: 'durable edited text',
+      updatedAt: 2,
+      writer: 'later-page',
+      clock: { ...original.clock, 'later-page': 1 },
+      valueVersion: 'revision-edited',
+    };
+    session.setItem(mirrorKey, JSON.stringify(original));
+    durable.setItem(
+      'tickets-recovery-v1:' + encodeURIComponent(mirrorKey) + ':' + durableEdit.writer,
+      JSON.stringify(durableEdit),
+    );
+    session.failWrites = true;
+    expect(draftPersistence.getItem(mirrorKey)).toBe(durableEdit.value);
+    expect(draftPersistence.capture(mirrorKey)?.valueVersion).toBe(durableEdit.valueVersion);
+    session.failWrites = false;
     const key = 'input-draft:workspace:actor:comment:synthetic-task';
     draftPersistence.setItem(key, 'first exact comment');
     const first = draftPersistence.capture(key)!;
@@ -57,6 +84,7 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     );
     const volatile = draftPersistence.capture(key)!;
     expect(volatile.value).toBe('only in document memory');
+    expect(draftPersistence.hasMemoryOnly()).toBe(true);
     const leaving = new Event('beforeunload', { cancelable: true });
     events.dispatchEvent(leaving);
     expect(leaving.defaultPrevented).toBe(true);
@@ -67,6 +95,7 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     const afterCommit = new Event('beforeunload', { cancelable: true });
     events.dispatchEvent(afterCommit);
     expect(afterCommit.defaultPrevented).toBe(false);
+    expect(draftPersistence.hasMemoryOnly()).toBe(false);
   } finally {
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);

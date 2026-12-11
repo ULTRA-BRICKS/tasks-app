@@ -3,7 +3,7 @@ import { invalidateTaskDetails } from '@/shared/lib/task-query-aliases';
 import { copyActions } from '@/shared/lib/copy-formats';
 import { ImportedSourceLink } from '@/shared/ui';
 import { IssueProperties } from '@/features/issue-properties';
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -48,8 +48,30 @@ function taskReadMessage(error: unknown) {
     : 'Could not refresh this task. Showing the last confirmed version; your draft is kept. ' +
         errorMessage(error);
 }
+function useTaskUnavailable(id: string, error: unknown) {
+  const client = useQueryClient();
+  const [missingId, setMissingId] = useState<string | null>(null);
+  const missing = error instanceof ApiError && error.status === 404;
+  if (missing && missingId !== id) setMissingId(id);
+  useEffect(
+    () =>
+      client.getQueryCache().subscribe((event) => {
+        if (
+          event.type === 'updated' &&
+          event.query.queryKey[0] === 'issue' &&
+          event.query.queryKey[1] === id &&
+          event.action.type === 'success' &&
+          !event.action.manual
+        )
+          setMissingId(null);
+      }),
+    [client, id],
+  );
+  return missing || missingId === id;
+}
 export function IssueDetails({ id, onClose }: { id: string; onClose: () => void }) {
   const query = useIssue(id);
+  const unavailable = useTaskUnavailable(id, query.error);
   // The properties and activity sit below the description: reveal the task with its editor.
   const editorReady = useDescriptionEditorReady();
   return (
@@ -67,13 +89,20 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
       ) : query.data ? (
         <>
           {query.error != null && (
-            <ErrorState message={taskReadMessage(query.error)} retry={() => void query.refetch()} />
+            <ErrorState
+              message={
+                unavailable
+                  ? 'Task unavailable. Your local draft is kept; editing is paused until the task can be confirmed.'
+                  : taskReadMessage(query.error)
+              }
+              retry={() => void query.refetch()}
+            />
           )}
           <Editor
             key={query.data.id}
             issue={query.data}
             onClose={onClose}
-            unavailable={query.error instanceof ApiError && query.error.status === 404}
+            unavailable={unavailable}
           />
         </>
       ) : null}
@@ -188,7 +217,7 @@ function Editor({
     client = useQueryClient();
   const draftKey = `ticket-draft:${me?.id}:${issue.workspace_id}:${issue.id}`;
 
-  const document = useInlineDocument(issue, draftKey);
+  const document = useInlineDocument(issue, draftKey, unavailable);
   const draft = document.draft,
     dirty = document.dirty;
   const [relationOpen, setRelationOpen] = useState(false),
@@ -351,7 +380,7 @@ function Editor({
             <Button
               size="sm"
               variant="ghost"
-              disabled={action.isPending}
+              disabled={readOnly || action.isPending}
               onClick={() => {
                 if (
                   window.confirm('Queue export of this task to the configured GitHub repository?')
@@ -372,38 +401,16 @@ function Editor({
           </p>
         </aside>
       </div>
-      <Modal open={relationOpen} onOpenChange={setRelationOpen} title="Link a task">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            action.mutate({ kind: 'relation' });
-          }}
-          className="stack-form"
-        >
-          <Picker
-            aria-label="Relationship type"
-            value={relationType}
-            onChange={setRelationType}
-            options={[
-              { value: 'blocks', label: 'This task blocks' },
-              { value: 'related', label: 'Related to' },
-              { value: 'duplicates', label: 'This task duplicates' },
-            ]}
-          />
-          <Input
-            data-autofocus
-            aria-label="Target task key"
-            placeholder="TKT-42"
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            required
-          />
-          {action.error != null && <ErrorState message={errorMessage(action.error)} />}
-          <Button variant="default" type="submit" disabled={!target.trim() || action.isPending}>
-            Link task
-          </Button>
-        </form>
-      </Modal>
+      <TaskRelationDialog
+        open={relationOpen}
+        onOpenChange={setRelationOpen}
+        readOnly={readOnly}
+        target={target}
+        onTargetChange={setTarget}
+        relationType={relationType}
+        onTypeChange={setRelationType}
+        action={action}
+      />
       {subissue && (
         <CreateIssue
           open={subissue}
@@ -420,6 +427,66 @@ type TaskAction = {
   error: unknown;
   mutate: (input: { kind: string; data?: unknown }) => void;
 };
+function TaskRelationDialog({
+  open,
+  onOpenChange,
+  readOnly,
+  target,
+  onTargetChange,
+  relationType,
+  onTypeChange,
+  action,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  readOnly: boolean;
+  target: string;
+  onTargetChange: (value: string) => void;
+  relationType: string;
+  onTypeChange: (value: string) => void;
+  action: TaskAction;
+}) {
+  return (
+    <Modal open={open} onOpenChange={onOpenChange} title="Link a task">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!readOnly && !action.isPending) action.mutate({ kind: 'relation' });
+        }}
+        className="stack-form"
+      >
+        <Picker
+          disabled={readOnly || action.isPending}
+          aria-label="Relationship type"
+          value={relationType}
+          onChange={onTypeChange}
+          options={[
+            { value: 'blocks', label: 'This task blocks' },
+            { value: 'related', label: 'Related to' },
+            { value: 'duplicates', label: 'This task duplicates' },
+          ]}
+        />
+        <Input
+          data-autofocus
+          disabled={readOnly || action.isPending}
+          aria-label="Target task key"
+          placeholder="TKT-42"
+          value={target}
+          onChange={(e) => onTargetChange(e.target.value)}
+          required
+        />
+        {action.error != null && <ErrorState message={errorMessage(action.error)} />}
+        <Button
+          variant="default"
+          type="submit"
+          disabled={readOnly || !target.trim() || action.isPending}
+        >
+          Link task
+        </Button>
+      </form>
+    </Modal>
+  );
+}
 function DocumentFeedback({
   document,
   issue,

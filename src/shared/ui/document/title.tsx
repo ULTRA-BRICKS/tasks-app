@@ -60,18 +60,22 @@ export function InlineTitle({
       readOnly={readOnly}
       maxLength={maxLength}
       onFocus={() => {
+        if (readOnly) return;
         onEditStart?.();
         original.current = value;
         canceled.current = false;
       }}
-      onChange={(e) => onChange(e.target.value.replace(/[\r\n]+/g, ' '))}
+      onChange={(e) => {
+        if (!readOnly) onChange(e.target.value.replace(/[\r\n]+/g, ' '));
+      }}
       onBlur={() => {
+        if (readOnly) return;
         if (!canceled.current) onCommit?.();
         onEditEnd?.();
         canceled.current = false;
       }}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
+        if (readOnly || e.nativeEvent.isComposing) return;
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
           e.currentTarget.blur();

@@ -557,9 +557,17 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
   const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
   const draft = 'Retained while this task cannot be refreshed.';
   await comment.fill(draft);
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  const dirtyTitle = 'Unsaved title retained across a missing task';
+  await title.fill(dirtyTitle);
+  let patches = 0;
   let status = 503;
-  await page.route('**' + issuePath, (route) =>
-    status
+  await page.route('**' + issuePath, (route) => {
+    if (route.request().method() !== 'GET') {
+      patches++;
+      return route.continue();
+    }
+    return status
       ? route.fulfill({
           status,
           json: {
@@ -569,18 +577,34 @@ test('task-only refresh errors stay visible and a missing task pauses editing wi
             },
           },
         })
-      : route.continue(),
-  );
+      : route.continue();
+  });
   await page.clock.fastForward(16000);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.getByText('Could not refresh this task.', { exact: false })).toBeVisible();
   await expect(comment).toHaveValue(draft);
   status = 404;
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  // A background task read finishes while the title is still focused and dirty.
+  await page
+    .getByRole('button', { name: 'Retry', exact: true })
+    .evaluate((button: HTMLButtonElement) => button.click());
   await expect(
     page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
   ).toBeVisible();
   await expect(comment).toHaveCount(0);
+  await expect(title).toHaveAttribute('readonly', '');
+  await title.press('Escape');
+  await title.evaluate((input: HTMLTextAreaElement) => input.blur());
+  await expect(title).toHaveValue(dirtyTitle);
+  expect(patches).toBe(0);
+  status = 503;
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(
+    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
+  ).toBeVisible();
+  await expect(title).toHaveAttribute('readonly', '');
+  await expect(comment).toHaveCount(0);
+  expect(patches).toBe(0);
   status = 0;
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(comment).toHaveValue(draft);
@@ -596,6 +620,21 @@ test('new-task shortcut cannot persist a creation attempt behind identity recove
   await page
     .getByRole('textbox', { name: 'Title', exact: true })
     .fill('A private draft kept through recovery');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    event.preventDefault();
+    window.dispatchEvent(event);
+  });
+  await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toHaveCount(0);
   let unavailable = true;
   await page.route('**/api/v1/me', (route) =>
     unavailable ? route.fulfill(outage) : route.continue(),
@@ -608,7 +647,15 @@ test('new-task shortcut cannot persist a creation attempt behind identity recove
   const attempts = await page.evaluate(() =>
     Object.keys(sessionStorage)
       .filter((key) => key.startsWith('ticket-new:'))
-      .map((key) => JSON.parse(sessionStorage.getItem(key) || '{}') as { attempt?: unknown })
+      .map((key) => {
+        const stored = JSON.parse(sessionStorage.getItem(key) || '{}') as {
+          value?: string;
+          attempt?: unknown;
+        };
+        return typeof stored.value === 'string'
+          ? (JSON.parse(stored.value) as { attempt?: unknown })
+          : stored;
+      })
       .filter((draft) => draft.attempt),
   );
   expect(attempts).toHaveLength(0);
@@ -637,6 +684,17 @@ test('an ambiguous comment response reuses the persisted revision key after relo
     else await route.fulfill({ response });
   });
   const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
+  await comment.fill('Old tab mirror, never submitted');
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem.bind(localStorage);
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage)
+        throw new DOMException('Synthetic session mirror failure', 'QuotaExceededError');
+      set(key, value);
+    };
+  });
+  await page.reload();
+  await expect(comment).toHaveValue('Old tab mirror, never submitted');
   await comment.fill(text);
   await page.getByRole('button', { name: 'Comment', exact: true }).click();
   await expect(
@@ -655,12 +713,14 @@ test('an ambiguous comment response reuses the persisted revision key after relo
   expect(issue.comments.filter((item) => item.body === text)).toHaveLength(1);
 });
 
-test('a memory-only comment keeps its unload warning after authentication removes the editor', async ({
+test('a memory-only comment can sign in in another tab and restore the original account', async ({
   page,
+  context,
 }) => {
-  test.skip(phase === 'before', 'Document-level memory draft protection is new');
+  test.skip(phase === 'before', 'Document-level memory recovery is new');
   await login(page);
   await openFirstTask(page);
+  const originalUrl = page.url();
   await page.evaluate(() =>
     Object.defineProperty(Storage.prototype, 'setItem', {
       configurable: true,
@@ -669,47 +729,55 @@ test('a memory-only comment keeps its unload warning after authentication remove
       },
     }),
   );
-  const text = 'Memory-only comment stays private and warns before navigation.';
+  const text = 'Memory-only comment stays private while sign-in happens in another tab.';
   const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
   await comment.fill(text);
   await expect(
     page.getByText('This comment could not be saved locally.', { exact: false }),
   ).toBeVisible();
-  let state = 'anonymous',
-    dialogs = 0;
-  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
-  await page.route('**/api/v1/me', (route) => {
-    if (state === 'ready') return route.continue();
+  let ready = false,
+    posts = 0;
+  await context.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  await context.route('**/api/v1/me', (route) =>
+    ready
+      ? route.continue()
+      : route.fulfill({
+          status: 401,
+          json: { error: { code: 'UNAUTHORIZED', message: 'Sign in' } },
+        }),
+  );
+  await context.route('**/api/auth/login', (route) => {
+    posts++;
+    return route.fulfill({ json: { sharedReturnUrl: options.sharedReturnUrl } });
+  });
+  await context.route('https://chat.glide.vc/glide/auth/continue?**', (route) => {
+    ready = true; // Only the user-driven login continuation makes the shared session ready.
     return route.fulfill({
-      status: state === 'anonymous' ? 401 : 409,
-      json: {
-        error:
-          state === 'anonymous'
-            ? { code: 'UNAUTHORIZED', message: 'Sign in' }
-            : {
-                code: 'GLIDE_HANDOFF_REQUIRED',
-                message: 'Finish sign-in',
-                details: { continuation_url: options.sharedReturnUrl },
-              },
-      },
+      status: 302,
+      headers: { location: new URL('/login', originalUrl).href },
     });
   });
   await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
-  await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
-  await expect(comment).toHaveCount(0);
-  page.on('dialog', async (dialog) => {
-    dialogs++;
-    await dialog.dismiss();
-  });
-  state = 'handoff';
-  await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
   await expect(
-    page.getByRole('button', { name: 'Continue shared sign-in', exact: true }),
+    page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
   ).toBeVisible();
-  expect(dialogs).toBe(1);
-  state = 'ready';
-  await page.getByRole('button', { name: 'Continue shared sign-in', exact: true }).click();
+  await expect(comment).toHaveCount(0);
+  const [signIn] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByRole('link', { name: 'Sign in in another tab', exact: true }).click(),
+  ]);
+  await expect(signIn.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+  await signIn.getByLabel('Email or username', { exact: true }).fill('fixture-member');
+  await signIn.getByLabel('Password', { exact: true }).fill('synthetic-only');
+  await signIn.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect.poll(() => ready).toBe(true);
+  await page
+    .getByRole('button', { name: 'Check this tab’s session', exact: true })
+    .evaluate((button: HTMLButtonElement) => button.click());
   await expect(comment).toHaveValue(text);
+  expect(page.url()).toBe(originalUrl);
+  expect(posts).toBe(1);
+  await signIn.close();
 });
 
 test('confirmed logout removes private UI even when document navigation is cancelled', async ({
@@ -733,4 +801,102 @@ test('confirmed logout removes private UI even when document navigation is cance
   await expect(page.getByTestId('issue-row')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Signing out…', exact: true })).toHaveCount(0);
   expect(decisions).toBe(1);
+});
+
+test('an expired Finish sign-in attempt restores credentials without resending the password', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Expired handoff recovery is new');
+  await anonymous(page);
+  await page.route('**/api/auth/options', (route) => route.fulfill({ json: options }));
+  let posts = 0;
+  await page.route('**/api/auth/login', (route) => {
+    posts++;
+    return route.fulfill({ json: { sharedReturnUrl: options.sharedReturnUrl } });
+  });
+  await page.goto(destination);
+  await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
+  await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
+  await page.evaluate(() =>
+    window.addEventListener('beforeunload', (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    }),
+  );
+  page.on('dialog', (dialog) => dialog.dismiss());
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Finish shared Glide sign-in', exact: true }).click();
+  await expect(
+    page.getByText('Your Glide session ended. Sign in again.', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel('Email or username', { exact: true })).toHaveValue('fixture-member');
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('');
+  expect(posts).toBe(1);
+});
+
+for (const editor of ['new task', 'inline task'])
+  test(`confirmed logout keeps a memory-only ${editor} draft in the original document`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Document draft fallback is new');
+    await login(page);
+    if (editor === 'new task') await page.goto('/tasks/new');
+    else await openFirstTask(page);
+    const originalUrl = page.url();
+    await page.evaluate(() =>
+      Object.defineProperty(Storage.prototype, 'setItem', {
+        configurable: true,
+        value() {
+          throw new DOMException('Synthetic storage failure', 'QuotaExceededError');
+        },
+      }),
+    );
+    const text = 'Private memory-only title ' + editor;
+    await page.getByRole('textbox', { name: 'Title', exact: true }).fill(text);
+    await page
+      .getByRole('button', { name: /^Sign out/ })
+      .evaluate((button: HTMLButtonElement) => button.click());
+    await expect(
+      page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
+    ).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
+    expect(page.url()).toBe(originalUrl);
+    expect(
+      await page.evaluate(() => {
+        const leaving = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(leaving);
+        return leaving.defaultPrevented;
+      }),
+    ).toBe(true);
+  });
+
+test('a missing task disables an already-open link dialog and GitHub export', async ({ page }) => {
+  test.skip(phase === 'before', 'Missing-task control lock is new');
+  await login(page);
+  await page.route('**/api/v1/catalog', async (route) => {
+    const response = await route.fetch();
+    const catalog = (await response.json()) as { modules: { id: string; enabled: boolean }[] };
+    catalog.modules = [
+      ...catalog.modules.filter((module) => module.id !== 'github'),
+      { id: 'github', enabled: true },
+    ];
+    await route.fulfill({ json: catalog });
+  });
+  await page.reload();
+  const issuePath = await openFirstTask(page);
+  await page.getByRole('button', { name: 'Link task', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Target task key', exact: true }).fill('TKT-1');
+  await page.route('**' + issuePath, (route) =>
+    route.fulfill({
+      status: 404,
+      json: { error: { code: 'NOT_FOUND', message: 'Task is unavailable' } },
+    }),
+  );
+  await page.clock.install();
+  await page.clock.fastForward(16000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('textbox', { name: 'Target task key', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Link task', exact: true }).last()).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Export to GitHub', exact: true })).toBeDisabled();
 });

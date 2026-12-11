@@ -9,6 +9,7 @@ import type {
   SavedView,
 } from '@tickets/contracts';
 import { useEffect } from 'react';
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { api, ApiError, setBrowserIdentity, completeBrowserLogout } from '@/shared/api/client';
 export const useMe = () => {
   const client = useQueryClient();
@@ -37,7 +38,8 @@ export const useMe = () => {
         if (
           error instanceof ApiError &&
           error.code === 'GLIDE_HANDOFF_REQUIRED' &&
-          error.details?.continuation_url
+          error.details?.continuation_url &&
+          !draftPersistence.hasMemoryOnly()
         ) {
           setBrowserIdentity(undefined);
           window.location.assign(
@@ -57,7 +59,17 @@ export const useMe = () => {
         throw error;
       }
       const previous = client.getQueryData<Actor>(['me']);
-      if (!setBrowserIdentity(actor.id + ':' + actor.workspace_id)) {
+      if (
+        !setBrowserIdentity(actor.id + ':' + actor.workspace_id, draftPersistence.hasMemoryOnly())
+      ) {
+        if (draftPersistence.hasMemoryOnly()) {
+          await clearOtherQueries();
+          throw new ApiError(
+            409,
+            'ACCOUNT_RESTORE_REQUIRED',
+            'This tab keeps unsaved work for its original account. Sign in to that account in another tab, then check this tab again.',
+          );
+        }
         window.location.reload();
         throw new ApiError(
           409,

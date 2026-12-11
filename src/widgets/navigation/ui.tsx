@@ -1,3 +1,4 @@
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { clearBrowserSession } from '@/entities/workspace';
 import { TeamNavigationRow } from '@/features/team-management';
 import { copyActions } from '@/shared/lib/copy-formats';
@@ -248,7 +249,7 @@ function AccountActions({ close }: { close: () => void }) {
       await api('/auth/logout', { method: 'POST' });
       await clearBrowserSession(client);
       setSigningOut(false);
-      window.location.assign('/login');
+      if (!draftPersistence.hasMemoryOnly()) window.location.assign('/login');
     } catch (error) {
       setSignOutError(error);
       setSigningOut(false);

@@ -1,7 +1,9 @@
-// Adds the humans of the connected Slack workspace as Tasks members, maps them and syncs Slack
-// names and photos. Dry run unless --apply. Reads DATABASE_URL, SLACK_BOT_TOKEN, SLACK_TEAM_ID and
+// Maps existing Tasks members to Slack and syncs Slack
+// names and photos. Dry run unless --apply; account creation additionally requires an explicit
+// --standalone-accounts declaration after verifying the deployment uses standalone local sign-in.
+// Shared Glide deployments use tasks-glide-member. Reads DATABASE_URL, SLACK_BOT_TOKEN, SLACK_TEAM_ID and
 // INTEGRATIONS_WORKSPACE_ID from the environment (the tasks credentials file); prints no secret.
-//   bun scripts/slack-members.mjs [--apply] [--role member|admin|viewer] [--include-guests]
+//   bun scripts/slack-members.mjs [--apply] [--role member|admin|viewer] [--include-guests] [--standalone-accounts]
 import { createDatabase } from '../packages/db/index.mjs';
 import { importSlackMembers } from '../packages/server/modules/integrations/slack-members.mjs';
 
@@ -20,6 +22,7 @@ try {
     db,
     env: process.env,
     apply,
+    provisionStandalone: args.includes('--standalone-accounts'),
     role,
     includeGuests: args.includes('--include-guests'),
   });

@@ -51,6 +51,7 @@ const options = (f, api, extra = {}) => ({
     INTEGRATIONS_WORKSPACE_ID: f.init.workspace_id,
   },
   fetcher: api.fetcher,
+  provisionStandalone: true,
   ...extra,
 });
 const emails = async (f) =>
@@ -156,7 +157,7 @@ test('an account that exists only in another workspace is reported, not touched'
 test('missing Slack configuration is refused before anything is created', async () => {
   const f = await fixture();
   try {
-    const setup = options(f, slackApi(), { apply: true });
+    const setup = options(f, slackApi(), { apply: true, provisionStandalone: false });
     delete setup.env.SLACK_TEAM_ID;
     const error = await importSlackMembers(setup).catch((e) => e);
     expect(error.code).toBe('SLACK_NOT_CONFIGURED');
@@ -295,7 +296,7 @@ test('the Slack mapping never exceeds the 100 entries the settings schema accept
 test('shared Glide mode refuses new Slack-only accounts but preserves existing profile mappings', async () => {
   const f = await fixture();
   try {
-    const setup = options(f, slackApi(), { apply: true });
+    const setup = options(f, slackApi(), { apply: true, provisionStandalone: false });
     Object.assign(setup.env, {
       APP_URL: 'https://tasks.glide.vc',
       GLIDE_AUTH_URL: 'http://127.0.0.1:8065',
@@ -314,6 +315,30 @@ test('shared Glide mode refuses new Slack-only accounts but preserves existing p
     expect(report.existing).toEqual(['owner@example.test']);
     expect(report.mapped).toBe(1);
     expect(report.sync.counts.mapped).toBe(1);
+    const conflicting = await importSlackMembers({ ...setup, provisionStandalone: true }).catch(
+      (error) => error,
+    );
+    expect(conflicting.code).toBe('SHARED_SIGNIN_ENABLED');
+  } finally {
+    await f.close();
+  }
+});
+
+test('a DB-only operator environment defaults to mapping existing people without creating accounts', async () => {
+  const f = await fixture();
+  try {
+    const setup = options(f, slackApi(), { apply: true });
+    delete setup.provisionStandalone;
+    const report = await importSlackMembers(setup);
+    expect(report.provisioning).toBe('mapping-only');
+    expect(report.next_step).toContain('adding-a-glide-member');
+    expect(report.created).toEqual([]);
+    expect(report.failed.map((item) => item.code)).toEqual([
+      'ACCOUNT_PROVISIONING_DISABLED',
+      'ACCOUNT_PROVISIONING_DISABLED',
+    ]);
+    expect(await emails(f)).toEqual(['owner@example.test']);
+    expect(report.mapped).toBe(1);
   } finally {
     await f.close();
   }

@@ -114,7 +114,6 @@ Use this explicit operator path for a requested new teammate. Do not turn shared
 
 The source entry point is `bun scripts/glide-member.mjs --help`; the native package supplies `tasks-glide-member`. There is no public provisioning HTTP endpoint. This release does not execute the procedure for any production account.
 
-
 ### Recovery after an interrupted browser action
 
 After password acceptance, Tasks keeps an explicit **Finish shared Glide sign-in** action until the browser completes the Chat continuation. A retry reads the current native session again and obtains a fresh handoff; it does not submit the password again. Sign-in capabilities are independent of the account epoch, and a failed background capability refresh preserves the entered credentials and MFA code while submission is paused.
@@ -124,3 +123,9 @@ A confirmed logout immediately deactivates the current document actor and remove
 Comment submissions use the persisted exact draft revision as their idempotency key. If a response is lost, retrying that same revision after reload retrieves its original committed result. Editing produces a new revision. A comment with no working browser-storage copy retains a document-level before-unload warning even if authentication removes the editor; signed-out pages never display its text.
 
 The Slack member importer can still map and synchronize existing members in shared mode, but it refuses to create new password-only accounts. Use the explicit Glide membership procedure above for new access.
+
+### Recovering a tab whose draft storage failed
+
+When an unsaved task or comment exists only in the current document, Tasks keeps that tab open after confirmed sign-out. The signed-out view contains no draft text. Choose **Sign in in another tab**, complete the normal shared sign-in there, and choose **Check this tab’s session** in the original tab. Only the original immutable user/workspace identity can reopen its draft. A different account leaves writes blocked and asks for the original account; it never adopts the old draft.
+
+The Slack member importer now defaults to mapping existing members even when invoked from a DB-only environment with no shared-auth settings. New Glide memberships use the explicit account-ID procedure above. Standalone installations must deliberately pass `--standalone-accounts` to create local password accounts; that flag is rejected when shared Glide sign-in is configured.

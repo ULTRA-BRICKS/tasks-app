@@ -20,6 +20,7 @@ import { InboxPage } from '@/pages/inbox';
 import { SettingsPage } from '@/pages/settings';
 import {
   LoginPage,
+  DraftSignInRecovery,
   GlideAccessDeniedPage,
   InvitePage,
   ForgotPasswordPage,
@@ -28,6 +29,7 @@ import {
 } from '@/pages/auth';
 import { Button, ErrorState, Loading } from '@/shared/ui';
 import { ApiError, errorMessage } from '@/shared/api/client';
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import './styles.css';
 import './session-recovery.css';
 const queryClient = new QueryClient({
@@ -67,6 +69,7 @@ class Boundary extends React.Component<
 }
 function SessionRecovery({ error, retry }: { error: unknown; retry: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const memoryOnly = draftPersistence.hasMemoryOnly();
   const reload = error instanceof ApiError && error.code === 'ACCOUNT_RELOAD_REQUIRED';
   const handoff = error instanceof ApiError && error.code === 'GLIDE_HANDOFF_REQUIRED';
   useEffect(() => {
@@ -92,9 +95,13 @@ function SessionRecovery({ error, retry }: { error: unknown; retry: () => void }
         </h2>
         <p>Your open work is kept. Continue when you are ready.</p>
         <p role="alert">{errorMessage(error)}</p>
-        <Button onClick={reload ? () => window.location.reload() : retry}>
-          {reload ? 'Reload to continue' : handoff ? 'Continue shared sign-in' : 'Retry'}
-        </Button>
+        {memoryOnly ? (
+          <DraftSignInRecovery onCheck={retry} />
+        ) : (
+          <Button onClick={reload ? () => window.location.reload() : retry}>
+            {reload ? 'Reload to continue' : handoff ? 'Continue shared sign-in' : 'Retry'}
+          </Button>
+        )}
       </div>
     </dialog>
   );
@@ -105,6 +112,7 @@ function useWorkspaceGate(me: ReturnType<typeof useMe>) {
   const denied =
     me.error instanceof ApiError &&
     (me.error.status === 401 ||
+      me.error.code === 'ACCOUNT_RESTORE_REQUIRED' ||
       (me.error.status === 403 && me.error.code === 'GLIDE_NOT_A_MEMBER'));
   if (denied && previousGate !== me.error) setPreviousGate(me.error as ApiError);
   else if (me.data && !me.error && previousGate) setPreviousGate(null);
@@ -136,8 +144,8 @@ function WorkspaceAuthGate({
   return (
     <>
       <div inert={transient}>
-        {gate.status === 401 ? (
-          <LoginPage />
+        {gate.status === 401 || gate.code === 'ACCOUNT_RESTORE_REQUIRED' ? (
+          <LoginPage sessionError={gate} />
         ) : (
           <GlideAccessDeniedPage
             logoutProof={gate.details?.glide_logout_proof}

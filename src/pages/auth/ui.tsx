@@ -7,6 +7,8 @@ import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { Button, Input, ErrorState, Loading } from '@/shared/ui';
 import { api, errorMessage, ApiError, resumeSharedSignIn } from '@/shared/api/client';
 import { clearBrowserSession } from '@/entities/workspace';
+import { draftPersistence } from '@/shared/lib/draft-persistence';
+import { recheckBrowserSession } from '@/shared/api/client';
 type SignInOptions = {
   passwordReset: boolean;
   sharedSignIn: boolean;
@@ -14,11 +16,41 @@ type SignInOptions = {
   conlocaSignInUrl?: string;
   recoveryUrl?: string;
 };
-export function LoginPage() {
+export function DraftSignInRecovery({ onCheck }: { onCheck: () => void }) {
+  return (
+    <div>
+      <p>
+        This tab is the only copy of some unsaved work. Keep it open. Sign in to the same account in
+        a new tab, then return here.
+      </p>
+      <a className="button button-default" href="/login" target="_blank" rel="noopener noreferrer">
+        Sign in in another tab
+      </a>
+      <Button
+        onClick={() => {
+          if (recheckBrowserSession()) onCheck();
+        }}
+      >
+        Check this tab’s session
+      </Button>
+    </div>
+  );
+}
+export function LoginPage({ sessionError }: { sessionError?: ApiError } = {}) {
+  const client = useQueryClient();
   const options = useQuery({
     queryKey: ['account-options'],
     queryFn: () => api<SignInOptions>('/auth/options'),
   });
+  if (draftPersistence.hasMemoryOnly())
+    return (
+      <AuthShell title="Sign in without leaving your open work">
+        {sessionError?.code === 'ACCOUNT_RESTORE_REQUIRED' && (
+          <p role="alert">{sessionError.message}</p>
+        )}
+        <DraftSignInRecovery onCheck={() => void client.invalidateQueries({ queryKey: ['me'] })} />
+      </AuthShell>
+    );
   if (options.isPending)
     return (
       <AuthShell title="Welcome back">
@@ -34,17 +66,23 @@ export function LoginPage() {
   return (
     <LoginForm
       options={options.data!}
+      sessionError={sessionError}
       optionsError={options.error}
       retryOptions={() => void options.refetch()}
     />
   );
 }
+function handoffExpired(ready: boolean, error?: ApiError, previous?: ApiError) {
+  return ready && error?.status === 401 && error !== previous;
+}
 function LoginForm({
   options,
+  sessionError,
   optionsError,
   retryOptions,
 }: {
   options: SignInOptions;
+  sessionError?: ApiError;
   optionsError: unknown;
   retryOptions: () => void;
 }) {
@@ -53,6 +91,7 @@ function LoginForm({
     passwordId = useId(),
     mfaMessageId = useId();
   const submitting = useRef(false);
+  const handoffError = useRef(sessionError);
   const mfaInput = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState(() =>
       typeof location.state?.email === 'string' ? location.state.email.slice(0, 254) : '',
@@ -61,12 +100,14 @@ function LoginForm({
     [mfaToken, setMfaToken] = useState(''),
     [mfaRequired, setMfaRequired] = useState(false),
     [handoffReady, setHandoffReady] = useState(false),
+    [sessionEnded, setSessionEnded] = useState(false),
     client = useQueryClient();
   const mutation = useMutation({
     mutationFn: (input: { email: string; password: string; mfa_token?: string }) =>
       api<{ sharedReturnUrl?: string }>('/auth/login', { method: 'POST', json: input }),
     onSuccess: (result) => {
       if (result.sharedReturnUrl) {
+        handoffError.current = sessionError;
         setHandoffReady(true);
         window.location.assign(
           result.sharedReturnUrl +
@@ -93,6 +134,16 @@ function LoginForm({
       submitting.current = false;
     },
   });
+  const resetLogin = mutation.reset;
+  useEffect(() => {
+    if (!handoffExpired(handoffReady, sessionError, handoffError.current)) return;
+    setHandoffReady(false);
+    setSessionEnded(true);
+    setPassword('');
+    setMfaToken('');
+    setMfaRequired(false);
+    resetLogin();
+  }, [handoffReady, sessionError, resetLogin]);
   useEffect(() => {
     if (mfaRequired && !mutation.isPending) mfaInput.current?.focus();
   }, [mfaRequired, mutation.isPending, mutation.error]);
@@ -136,15 +187,11 @@ function LoginForm({
         </>
       }
     >
-      {optionsError != null && (
-        <ErrorState
-          message={
-            'Could not refresh sign-in options. Your entered details are kept. ' +
-            errorMessage(optionsError)
-          }
-          retry={retryOptions}
-        />
-      )}
+      <LoginStatus
+        sessionEnded={sessionEnded}
+        optionsError={optionsError}
+        retryOptions={retryOptions}
+      />
       <ConlocaEntry
         url={options.conlocaSignInUrl}
         pending={mutation.isPending || Boolean(optionsError)}
@@ -187,6 +234,7 @@ function LoginForm({
           setPassword(input.password);
           // Lock synchronously: mutation.isPending changes only on the next render.
           submitting.current = true;
+          setSessionEnded(false);
           mutation.mutate(input);
         }}
       >
@@ -305,6 +353,30 @@ function LoginForm({
     </AuthShell>
   );
 }
+function LoginStatus({
+  sessionEnded,
+  optionsError,
+  retryOptions,
+}: {
+  sessionEnded: boolean;
+  optionsError: unknown;
+  retryOptions: () => void;
+}) {
+  return (
+    <>
+      {sessionEnded && <p role="alert">Your Glide session ended. Sign in again.</p>}
+      {optionsError != null && (
+        <ErrorState
+          message={
+            'Could not refresh sign-in options. Your entered details are kept. ' +
+            errorMessage(optionsError)
+          }
+          retry={retryOptions}
+        />
+      )}
+    </>
+  );
+}
 function ConlocaEntry({ url, pending, path }: { url?: string; pending: boolean; path: string }) {
   if (!url) return null;
   return (
@@ -349,6 +421,7 @@ export function GlideAccessDeniedPage({
     mutationFn: () => api('/auth/logout', { method: 'POST', json: { logout_proof: logoutProof } }),
     onSuccess: async () => {
       await clearBrowserSession(client);
+      if (draftPersistence.hasMemoryOnly()) return;
       window.location.assign(
         window.location.pathname + window.location.search + window.location.hash,
       );

@@ -64,7 +64,7 @@ export async function listSlackPeople(env, fetcher = fetch) {
 
 async function importCandidate(
   person,
-  { report, handled, byEmail, userIds, sharedSignIn, apply, db, actor, role },
+  { report, handled, byEmail, userIds, sharedSignIn, provisionStandalone, apply, db, actor, role },
 ) {
   // Two Slack accounts can carry one email; the first one wins and the other is reported.
   if (handled.has(person.email)) {
@@ -85,8 +85,11 @@ async function importCandidate(
     userIds.set(person.slack_id, existing.id);
     return;
   }
-  if (sharedSignIn) {
-    report.failed.push({ email: person.email, code: 'SHARED_SIGNIN_ENABLED' });
+  if (sharedSignIn || !provisionStandalone) {
+    report.failed.push({
+      email: person.email,
+      code: sharedSignIn ? 'SHARED_SIGNIN_ENABLED' : 'ACCOUNT_PROVISIONING_DISABLED',
+    });
     return;
   }
   if (!apply) {
@@ -132,10 +135,17 @@ export async function importSlackMembers({
   apply = false,
   role = 'member',
   includeGuests = false,
+  provisionStandalone = false,
 }) {
   for (const name of ['SLACK_BOT_TOKEN', 'SLACK_TEAM_ID', 'INTEGRATIONS_WORKSPACE_ID'])
     assert(env[name], 503, 'SLACK_NOT_CONFIGURED', `${name} is not set; nothing was changed`);
   const sharedSignIn = Boolean(glideAuthSettings(env));
+  assert(
+    !sharedSignIn || !provisionStandalone,
+    400,
+    'SHARED_SIGNIN_ENABLED',
+    'Standalone account creation is incompatible with shared Glide sign-in; use the explicit Glide member procedure.',
+  );
   const people = await listSlackPeople(env, fetcher);
   const candidates = people.humans.filter((p) => includeGuests || !p.guest);
   const owner = await db.transaction((tx) =>
@@ -173,6 +183,10 @@ export async function importSlackMembers({
       );
     });
   const report = {
+    provisioning: provisionStandalone ? 'explicit-standalone' : 'mapping-only',
+    next_step: provisionStandalone
+      ? null
+      : 'For new Glide access, follow docs/GLIDE-SIGNIN.md#adding-a-glide-member with explicit account IDs.',
     slack: Object.fromEntries(Object.entries(people).map(([k, v]) => [k, v.length])),
     guests_skipped: people.humans.length - candidates.length,
     existing: [],
@@ -201,6 +215,7 @@ export async function importSlackMembers({
       byEmail,
       userIds,
       sharedSignIn,
+      provisionStandalone,
       apply,
       db,
       actor,

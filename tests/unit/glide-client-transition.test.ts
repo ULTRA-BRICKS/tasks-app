@@ -214,7 +214,9 @@ test('intentional identity-read cancellation remains an abort without freezing t
   });
   client.setBrowserIdentity('first:workspace');
   expect(await rejection(client.api('/v1/me'))).toMatchObject({ name: 'AbortError' });
-  expect(await client.api('/v1/issues/one', { method: 'PATCH', json: {} })).toEqual({
+  expect(
+    await client.api<{ ok: boolean }>('/v1/issues/one', { method: 'PATCH', json: {} }),
+  ).toEqual({
     ok: true,
   });
 });
@@ -240,7 +242,26 @@ test('a cancelled account reload remains a visible retryable boundary for every 
   expect(calls).toBe(0);
 });
 
-for (const body of ['', 'null', '{}', '[]', JSON.stringify({ id: 'first', workspace_id: '' })])
+const validActor = {
+  id: 'first',
+  workspace_id: 'workspace',
+  name: 'First',
+  email: 'first@example.test',
+  role: 'member',
+  auth_type: 'session',
+  scopes: [],
+};
+for (const body of [
+  '',
+  'null',
+  '{}',
+  '[]',
+  '{broken json',
+  JSON.stringify({ id: 'first', workspace_id: '' }),
+  JSON.stringify({ ...validActor, role: ['member'] }),
+  JSON.stringify({ ...validActor, auth_type: ['session'] }),
+  JSON.stringify({ ...validActor, role: { toString: null } }),
+])
   test(`invalid successful identity response ${JSON.stringify(body)} freezes old writes`, async () => {
     let writes = 0;
     const client = createApiClient(async (path) => {
@@ -252,6 +273,7 @@ for (const body of ['', 'null', '{}', '[]', JSON.stringify({ id: 'first', worksp
     client.setBrowserIdentity('first:workspace');
     expect(await rejection(client.api('/v1/me'))).toMatchObject({
       code: 'INVALID_IDENTITY_RESPONSE',
+      status: 0,
     });
     expect(
       await rejection(client.api('/v1/issues/one', { method: 'PATCH', json: {} })),
@@ -357,4 +379,46 @@ test('the final epoch boundary has no asynchronous gap before accepting a respon
   });
   expect(frozen).toBe(true);
   expect(acceptedAfterFreeze).toBe(false);
+});
+
+test('identity and password requests started in one turn cannot accept an old-cookie response', async () => {
+  let reads = 0;
+  const client = createApiClient(async (path) => {
+    if (path === '/api/auth/login')
+      return Response.json({ sharedReturnUrl: 'https://chat.glide.vc/glide/auth/continue' });
+    if (++reads === 1) return Response.json(validActor);
+    return Response.json(
+      { error: { code: 'GLIDE_HANDOFF_REQUIRED', message: 'Fresh continuation required' } },
+      { status: 409 },
+    );
+  });
+  const oldRead = rejection(client.api('/v1/me'));
+  const login = client.api('/auth/login', { method: 'POST', json: {} });
+  await login;
+  expect(reads).toBe(1);
+  expect(client.resumeSharedSignIn()).toBe(true);
+  expect(await oldRead).toMatchObject({ status: 409, code: 'GLIDE_HANDOFF_REQUIRED' });
+  expect(reads).toBe(2);
+});
+
+test('a memory-only document can recheck its original account without adopting another account', async () => {
+  const headers: string[] = [];
+  const client = createApiClient(async (_path, init) => {
+    headers.push(new Headers(init.headers).get('x-tickets-actor') ?? '');
+    return Response.json(validActor);
+  });
+  expect(client.setBrowserIdentity('first:workspace')).toBe(true);
+  client.completeBrowserLogout();
+  expect(await rejection(client.api('/v1/me'))).toMatchObject({ code: 'SIGNED_OUT' });
+  expect(client.recheckBrowserSession()).toBe(true);
+  await client.api('/v1/me');
+  expect(client.setBrowserIdentity('second:workspace', true)).toBe(false);
+  expect(
+    await rejection(client.api('/v1/issues/one', { method: 'PATCH', json: {} })),
+  ).toMatchObject({ name: 'AbortError' });
+  expect(client.recheckBrowserSession()).toBe(true);
+  await client.api('/v1/me');
+  expect(client.setBrowserIdentity('first:workspace', true)).toBe(true);
+  await client.api('/v1/issues/one', { method: 'PATCH', json: {} });
+  expect(headers).toEqual(['', '', 'first:workspace']);
 });

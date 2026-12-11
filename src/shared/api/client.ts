@@ -45,6 +45,12 @@ function decodeResponse(response: Response, text: string, path: string) {
   try {
     return text ? JSON.parse(text) : null;
   } catch {
+    if (path === '/api/v1/me' && response.ok)
+      throw new ApiError(
+        0,
+        'INVALID_IDENTITY_RESPONSE',
+        'Could not confirm the signed-in account. Retry to continue; your unsaved changes are kept.',
+      );
     const hint = response.headers.get('content-type')?.includes('text/html')
       ? 'An HTML page was returned instead of the API.'
       : 'Check the API process and proxy target.';
@@ -83,8 +89,10 @@ function assertActor(value: unknown): asserts value is Actor {
     ![actor.id, actor.workspace_id].every((id) => typeof id === 'string' && id.length > 0) ||
     typeof actor.name !== 'string' ||
     typeof actor.email !== 'string' ||
-    !['owner', 'admin', 'member', 'viewer'].includes(String(actor.role)) ||
-    !['session', 'token'].includes(String(actor.auth_type)) ||
+    typeof actor.role !== 'string' ||
+    !['owner', 'admin', 'member', 'viewer'].includes(actor.role) ||
+    typeof actor.auth_type !== 'string' ||
+    !['session', 'token'].includes(actor.auth_type) ||
     !Array.isArray(actor.scopes) ||
     !actor.scopes.every((scope) => typeof scope === 'string')
   )
@@ -106,10 +114,11 @@ export function createApiClient(
   let handoffReady = false;
   let signedOut = false;
   const loginWaiters = new Set<() => void>();
-  function setBrowserIdentity(identity: string | undefined) {
+  function setBrowserIdentity(identity: string | undefined, preserveDraftDocument = false) {
     if (identityTransition) return false;
     if (identity && pinnedIdentity && identity !== pinnedIdentity) {
-      identityTransition = true;
+      activeIdentity = undefined;
+      identityTransition = !preserveDraftDocument;
       identityEpoch += 1;
       return false;
     }
@@ -196,9 +205,13 @@ export function createApiClient(
     if (path === '/v1/me') assertActor(data);
     return data;
   }
+  function identityReadBlocked(path: string) {
+    return path === '/v1/me' && loginPending;
+  }
   async function api<T>(path: string, options: RequestInit & { json?: unknown } = {}): Promise<T> {
     assertDocument(path);
-    if (path === '/v1/me') await waitForLogin(options.signal);
+    while (identityReadBlocked(path)) await waitForLogin(options.signal);
+    assertDocument(path);
     const isLogin = path === '/auth/login';
     if (isLogin) beginLogin();
     const { json, ...init } = options;
@@ -216,7 +229,7 @@ export function createApiClient(
         body: json !== undefined ? JSON.stringify(json) : init.body,
       });
       // A body or transport failure from an old read follows the same login barrier.
-      if (path === '/v1/me') await waitForLogin(init.signal);
+      while (identityReadBlocked(path)) await waitForLogin(init.signal);
       // No await is allowed between this epoch check and response publication.
       if (retrySupersededRead(path, startedEpoch, isLogin, init.signal))
         return api<T>(path, options);
@@ -236,19 +249,32 @@ export function createApiClient(
     finishLogin();
     return true;
   }
+  function recheckBrowserSession() {
+    if (loginPending && !handoffReady) return false;
+    finishLogin();
+    signedOut = false;
+    return true;
+  }
   function completeBrowserLogout() {
     setBrowserIdentity(undefined);
     signedOut = true;
     identityEpoch += 1;
     finishLogin();
   }
-  return { api, setBrowserIdentity, resumeSharedSignIn, completeBrowserLogout };
+  return {
+    api,
+    setBrowserIdentity,
+    resumeSharedSignIn,
+    recheckBrowserSession,
+    completeBrowserLogout,
+  };
 }
 const browserClient = createApiClient();
 export const api = browserClient.api;
 export const setBrowserIdentity = browserClient.setBrowserIdentity;
 export const resumeSharedSignIn = browserClient.resumeSharedSignIn;
 export const completeBrowserLogout = browserClient.completeBrowserLogout;
+export const recheckBrowserSession = browserClient.recheckBrowserSession;
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }

@@ -1,3 +1,5 @@
+import { hasShortcutOverlay } from '@/shared/lib/shortcuts';
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { IssueProperties } from '@/features/issue-properties';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -25,7 +27,7 @@ function IssueDraftPage() {
   const key = issueDraftKey(me?.workspace_id ?? '', me?.id ?? '', incoming);
   const [draft, setDraft] = useState<Draft>(() => {
     try {
-      const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Draft | null;
+      const saved = JSON.parse(draftPersistence.getItem(key) ?? 'null') as Draft | null;
       if (
         saved &&
         typeof saved.title === 'string' &&
@@ -55,7 +57,7 @@ function IssueDraftPage() {
     current.current = next;
     setDraft(next);
     try {
-      sessionStorage.setItem(key, JSON.stringify(next));
+      draftPersistence.setItem(key, JSON.stringify(next));
     } catch {
       setStorageError(true);
     }
@@ -69,7 +71,7 @@ function IssueDraftPage() {
       }),
     onSuccess: (issue) => {
       try {
-        sessionStorage.removeItem(key);
+        draftPersistence.removeItem(key);
       } catch {}
       void client.invalidateQueries({ queryKey: ['issues'] });
       void client.invalidateQueries({ queryKey: ['projects'] });
@@ -81,13 +83,7 @@ function IssueDraftPage() {
   });
   const frozen = mutation.isPending || Boolean(draft.attempt);
   async function create() {
-    if (
-      lock.current ||
-      readOnly ||
-      document.querySelector('dialog[open]') ||
-      !team ||
-      !current.current.title.trim()
-    )
+    if (lock.current || readOnly || hasShortcutOverlay() || !team || !current.current.title.trim())
       return;
     lock.current = true;
     const d = current.current;
@@ -123,7 +119,7 @@ function IssueDraftPage() {
   }, []);
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
-      if (!e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      if (!e.defaultPrevented && !e.isComposing && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         void create();
       }

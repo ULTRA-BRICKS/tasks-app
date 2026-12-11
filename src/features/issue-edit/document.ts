@@ -1,5 +1,6 @@
+import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { mergeVersioned } from '@/shared/lib/versioned';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { IssueDetail } from '@tickets/contracts';
 import { useIssueUpdate } from './model';
 import {
@@ -13,10 +14,14 @@ import {
   type ServerDocument,
 } from '@/shared/lib/draft';
 import { ApiError, errorMessage } from '@/shared/api/client';
-export function useInlineDocument(issue: IssueDetail, storageKey: string) {
+export function useInlineDocument(issue: IssueDetail, storageKey: string, unavailable = false) {
+  const blocked = useRef(unavailable);
+  useLayoutEffect(() => {
+    blocked.current = unavailable;
+  }, [unavailable]);
   const [draft, setDraft] = useState(() => {
     try {
-      return restoreDocument(sessionStorage.getItem(storageKey), issue);
+      return restoreDocument(draftPersistence.getItem(storageKey), issue);
     } catch {
       return freshDraft(issue);
     }
@@ -37,8 +42,8 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
       current.current = next;
       setDraft(next);
       try {
-        if (draftDirty(next)) sessionStorage.setItem(storageKey, JSON.stringify(next));
-        else sessionStorage.removeItem(storageKey);
+        if (draftDirty(next)) draftPersistence.setItem(storageKey, JSON.stringify(next));
+        else draftPersistence.removeItem(storageKey);
       } catch {
         setStorageError(true);
       }
@@ -64,10 +69,28 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
+  function captureConflict(failure: unknown) {
+    if (failure instanceof ApiError && failure.details?.current) {
+      const incoming = failure.details.current as Partial<IssueDetail>;
+      if (
+        typeof incoming.title === 'string' &&
+        typeof incoming.description === 'string' &&
+        typeof incoming.version === 'number'
+      ) {
+        latest.current = mergeVersioned(latest.current, incoming as IssueDetail);
+        setConflict({
+          title: latest.current.title,
+          description: latest.current.description,
+          version: latest.current.version,
+        });
+      }
+    }
+  }
   async function drain(): Promise<IssueDetail | null> {
     running.current = true;
     try {
       while (requested.current) {
+        if (blocked.current) return null;
         requested.current = false;
         const sent = { ...current.current };
         if (!draftDirty(sent)) continue;
@@ -89,21 +112,7 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
           setError(null);
           setConflict(null);
         } catch (failure) {
-          if (failure instanceof ApiError && failure.details?.current) {
-            const incoming = failure.details.current as Partial<IssueDetail>;
-            if (
-              typeof incoming.title === 'string' &&
-              typeof incoming.description === 'string' &&
-              typeof incoming.version === 'number'
-            ) {
-              latest.current = mergeVersioned(latest.current, incoming as IssueDetail);
-              setConflict({
-                title: latest.current.title,
-                description: latest.current.description,
-                version: latest.current.version,
-              });
-            }
-          }
+          captureConflict(failure);
           paused.current = true;
           setError(errorMessage(failure));
           return null;
@@ -115,6 +124,7 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
     }
   }
   function commit(): Promise<IssueDetail | null> {
+    if (blocked.current) return Promise.resolve(null);
     requested.current = true;
     if (paused.current) return Promise.resolve(null);
     if (inFlight.current) return inFlight.current;
@@ -128,9 +138,11 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
   return {
     draft,
     beginEdit: () => {
+      if (blocked.current) return;
       editing.current = true;
     },
     endEdit: () => {
+      if (blocked.current) return;
       editing.current = false;
       if (!running.current) {
         const next = observeDocument(current.current, latest.current);
@@ -143,7 +155,7 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
     storageError,
     conflict,
     resolveConflict: () => {
-      if (!conflict || running.current) return;
+      if (blocked.current || !conflict || running.current) return;
       publish({
         ...current.current,
         version: conflict.version,
@@ -155,8 +167,9 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string) {
       setError(null);
       void commit();
     },
-    change: (field: 'title' | 'description', value: string) =>
-      publish({ ...current.current, [field]: value }),
+    change: (field: 'title' | 'description', value: string) => {
+      if (!blocked.current) publish({ ...current.current, [field]: value });
+    },
     commit: () => {
       void commit();
     },

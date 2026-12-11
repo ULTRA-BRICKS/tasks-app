@@ -17,6 +17,19 @@ const writer = typeof crypto !== 'undefined' ? crypto.randomUUID() : String(Date
 const memory = new Map<string, RecoveryDraft | null>();
 const problems = new Map<string, string>();
 const memoryOnly = new Set<string>();
+let unloadWarningAttached = false;
+function warnMemoryOnly(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+function syncUnloadWarning() {
+  if (typeof window === 'undefined') return;
+  const needed = memoryOnly.size > 0;
+  if (needed === unloadWarningAttached) return;
+  if (needed) window.addEventListener('beforeunload', warnMemoryOnly);
+  else window.removeEventListener('beforeunload', warnMemoryOnly);
+  unloadWarningAttached = needed;
+}
 const writerCounters = new Map<string, number>();
 const listeners = new Set<() => void>();
 const byKey = new Map<string, Map<string, RecoveryDraft>>();
@@ -136,6 +149,29 @@ function outstanding(key: string) {
     );
   });
 }
+function reconcileMirror(selected: RecoveryDraft, items: RecoveryDraft[]) {
+  // A stale tab mirror can belong to an earlier page writer. Follow only a unique
+  // causal descendant: concurrent branches remain separately recoverable.
+  const descendants = items.filter(
+    (item) => item.value !== null && followsClock(clockOf(item), clockOf(selected)),
+  );
+  const next = descendants.find((item) =>
+    descendants.every(
+      (other) =>
+        followsClock(clockOf(item), clockOf(other)) ||
+        (sameClock(clockOf(item), clockOf(other)) && copyIdentity(item) === copyIdentity(other)),
+    ),
+  );
+  const current = next ?? selected;
+  return (
+    items.find(
+      (item) =>
+        item.value === null &&
+        acknowledgesCopy(item, current) &&
+        (current.valueVersion !== undefined || followsClock(clockOf(item), clockOf(current))),
+    ) ?? current
+  );
+}
 function load(key: string): string | null {
   if (memory.has(key)) return memory.get(key)?.value ?? null;
   let selected: RecoveryDraft | null = null;
@@ -150,16 +186,7 @@ function load(key: string): string | null {
       }
       if (valid(parsed) && parsed.clock && parsed.key === key) {
         selected = parsed;
-        // Recover a successful durable write when the tab mirror was stale/full.
-        for (const item of copies(key))
-          if (
-            (item.writer === selected.writer && followsClock(clockOf(item), clockOf(selected))) ||
-            (item.value === null &&
-              acknowledgesCopy(item, selected) &&
-              (selected.valueVersion !== undefined ||
-                followsClock(clockOf(item), clockOf(selected))))
-          )
-            selected = item;
+        selected = reconcileMirror(parsed, copies(key));
       } else {
         selected = copies(key).find((item) => item.value === raw) ?? {
           key,
@@ -270,6 +297,7 @@ function storageOutcome(
   if (updateCurrent) {
     if (item.value === null || session || durable) memoryOnly.delete(item.key);
     else memoryOnly.add(item.key);
+    syncUnloadWarning();
   }
   if (durable) problems.delete(item.key);
   else
@@ -299,6 +327,7 @@ function write(
   if (!session && !durable) throw new Error('Draft remains only in page memory');
 }
 export const draftPersistence = {
+  hasMemoryOnly: () => memoryOnly.size > 0,
   getItem: load,
   capture: (key: string): RecoveryDraft | null => {
     load(key);
@@ -373,6 +402,7 @@ export const draftPersistence = {
         problems.delete(key);
         memoryOnly.delete(key);
       }
+    syncUnloadWarning();
     notify();
   },
   migrate: (owner: DraftOwner) => {
@@ -445,11 +475,5 @@ if (typeof window !== 'undefined')
     notify();
   });
 
-// The warning belongs to the document, so losing authentication cannot dispose it with an editor.
-// It reveals no draft text or account identity while the signed-out view is shown.
-if (typeof window !== 'undefined')
-  window.addEventListener('beforeunload', (event) => {
-    if (!memoryOnly.size) return;
-    event.preventDefault();
-    event.returnValue = '';
-  });
+// The document-owned warning is attached only while an unsaved copy has no storage.
+// Authentication teardown cannot remove it, and it exposes no draft contents.
