@@ -9,6 +9,7 @@ export function Modal({
   description,
   children,
   className,
+  dismissible = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -16,10 +17,18 @@ export function Modal({
   description?: string;
   children: ReactNode;
   className?: string;
+  dismissible?: boolean;
 }) {
   const popup = useRef<HTMLDivElement>(null);
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root
+      open={open}
+      disablePointerDismissal={!dismissible}
+      onOpenChange={(next, details) => {
+        if (!next && !dismissible) details.cancel();
+        else onOpenChange(next);
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="dialog-backdrop" />
         <Dialog.Viewport className="dialog-viewport">
@@ -32,9 +41,11 @@ export function Modal({
           >
             <div className="dialog-heading">
               <Dialog.Title className="dialog-title">{title}</Dialog.Title>
-              <Dialog.Close className="button button-ghost button-icon" aria-label="Close dialog">
-                <X size={16} />
-              </Dialog.Close>
+              {dismissible && (
+                <Dialog.Close className="button button-ghost button-icon" aria-label="Close dialog">
+                  <X size={16} />
+                </Dialog.Close>
+              )}
             </div>
             {description ? (
               <Dialog.Description className="dialog-description">{description}</Dialog.Description>

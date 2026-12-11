@@ -14,8 +14,17 @@ export function useIssueUpdate() {
   return useMutation({
     mutationKey: ['issue-write'],
     scope: { id: 'issue-writes' },
-    mutationFn: ({ issue, patch }: { issue: Issue; patch: Omit<IssuePatch, 'version'> }) => {
+    mutationFn: ({
+      issue,
+      patch,
+      lookupId,
+    }: {
+      issue: Issue;
+      patch: Omit<IssuePatch, 'version'>;
+      lookupId?: string;
+    }) => {
       assertTaskAvailable(client, issue.id);
+      if (lookupId) assertTaskAvailable(client, lookupId);
       return api<Issue>(`/v1/issues/${issue.id}`, {
         method: 'PATCH',
         json: { ...patch, version: issue.version },

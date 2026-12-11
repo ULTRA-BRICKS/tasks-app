@@ -233,7 +233,7 @@ function Editor({
     client = useQueryClient();
   const draftKey = `ticket-draft:${me?.id}:${issue.workspace_id}:${issue.id}`;
 
-  const document = useInlineDocument(issue, draftKey, unavailable);
+  const document = useInlineDocument(issue, draftKey, unavailable, lookupId);
   const draft = document.draft,
     dirty = document.dirty;
   const [relationOpen, setRelationOpen] = useState(false),
@@ -254,7 +254,7 @@ function Editor({
     setLocalError(null);
     try {
       const current = await document.flush();
-      if (current) await mutation.mutateAsync({ issue: current, patch });
+      if (current) await mutation.mutateAsync({ issue: current, patch, lookupId });
     } catch (e) {
       setLocalError(errorMessage(e));
     } finally {
@@ -442,6 +442,7 @@ function Editor({
 type TaskAction = {
   isPending: boolean;
   error: unknown;
+  variables?: { kind: string; data?: unknown };
   mutate: (input: { kind: string; data?: unknown }) => void;
 };
 function TaskRelationDialog({
@@ -501,7 +502,9 @@ function TaskRelationDialog({
           onChange={(e) => onTargetChange(e.target.value)}
           required
         />
-        {action.error != null && <ErrorState message={errorMessage(action.error)} />}
+        {action.error != null && action.variables?.kind === 'relation' && (
+          <ErrorState message={errorMessage(action.error)} />
+        )}
         <Button
           variant="default"
           type="submit"
@@ -845,7 +848,9 @@ function TaskActivity({
           }
         />
       )}
-      {action.error != null && <ErrorState message={errorMessage(action.error)} />}
+      {action.error != null && action.variables?.kind !== 'relation' && (
+        <ErrorState message={errorMessage(action.error)} />
+      )}
     </section>
   );
 }

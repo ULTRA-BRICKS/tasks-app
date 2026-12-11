@@ -167,8 +167,11 @@ function reconcileMirror(selected: RecoveryDraft, items: RecoveryDraft[]) {
       (sameClock(clockOf(item), clockOf(selected)) &&
         copyIdentity(item) === copyIdentity(selected)),
   );
+  // Related and fallback choices must share this mirror-inclusive reconciled set.
+  const candidates = related.length ? related : survivors;
   return (
-    related.sort((a, b) => b.updatedAt - a.updatedAt || a.writer.localeCompare(b.writer))[0] ?? null
+    candidates.sort((a, b) => b.updatedAt - a.updatedAt || a.writer.localeCompare(b.writer))[0] ??
+    null
   );
 }
 function legacyMirror(key: string, raw: string) {
@@ -189,36 +192,41 @@ function legacyMirror(key: string, raw: string) {
   indexRecord(anchor);
   return reconcileMirror(anchor, copies(key));
 }
+function readMirror(key: string, raw: string) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    /* Legacy text. */
+  }
+  if (!valid(parsed) || parsed.key !== key) return legacyMirror(key, raw);
+  const available = copies(key);
+  indexRecord(parsed); // Keep the mirror's causal evidence for recovery-list queries too.
+  return reconcileMirror(parsed, available);
+}
 function load(key: string): string | null {
   if (memory.has(key)) return memory.get(key)?.value ?? null;
   let selected: RecoveryDraft | null = null;
+  let hadMirror = false;
   try {
     const raw = sessionStorage.getItem(key);
     if (raw !== null) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        /* Legacy text. */
-      }
-      if (valid(parsed) && parsed.clock && parsed.key === key) {
-        selected = parsed;
-        selected = reconcileMirror(parsed, copies(key));
-      } else {
-        selected = legacyMirror(key, raw);
-      }
+      hadMirror = true;
+      selected = readMirror(key, raw);
     }
   } catch {
     /* Fresh-tab recovery remains available from the durable index. */
   }
-  selected ??=
-    outstanding(key).sort(
-      (a, b) => b.updatedAt - a.updatedAt || a.writer.localeCompare(b.writer),
-    )[0] ?? null;
+  if (!hadMirror)
+    selected =
+      outstanding(key).sort(
+        (a, b) => b.updatedAt - a.updatedAt || a.writer.localeCompare(b.writer),
+      )[0] ?? null;
+
   if (selected) {
     // Bind this page's tab mirror before editing; a later failed mirror write can
     // still be reconciled against this page's durable writer, not another tab.
-    selected = { ...selected, writer };
+    selected = { ...selected, writer, clock: clockOf(selected) };
     try {
       sessionStorage.setItem(key, JSON.stringify(selected));
     } catch {
@@ -366,10 +374,11 @@ function parsedRecord(raw: string | null) {
     return null;
   }
 }
-function coversRevision(saved: RecoveryDraft | null, item: RecoveryDraft) {
+function coversRevision(saved: RecoveryDraft | null, item: RecoveryDraft, allowReceipt = true) {
   if (!saved || saved.key !== item.key) return false;
   if (saved.value === null)
     return (
+      allowReceipt &&
       acknowledgesCopy(saved, item) &&
       (item.valueVersion !== undefined || followsClock(clockOf(saved), clockOf(item)))
     );
@@ -382,23 +391,31 @@ function migrationAnchorStored(key: string) {
   const anchor = legacyAnchors.get(key);
   if (!anchor) return true;
   try {
-    return coversRevision(parsedRecord(localStorage.getItem(physical(key, anchor.writer))), anchor);
+    return coversRevision(
+      parsedRecord(localStorage.getItem(physical(key, anchor.writer))),
+      anchor,
+      false,
+    );
   } catch {
     return false;
   }
 }
-function storedCoverage(item: RecoveryDraft) {
+function storedCoverage(item: RecoveryDraft, allowReceipt = true) {
   let session = false,
     durable = false;
   try {
-    session = coversRevision(parsedRecord(sessionStorage.getItem(item.key)), item);
+    session = coversRevision(parsedRecord(sessionStorage.getItem(item.key)), item, allowReceipt);
   } catch {}
   visitStorage(
     () => localStorage,
     (store, name) => {
       if (!name.startsWith(prefix)) return;
       const saved = parsedRecord(store.getItem(name));
-      if (saved && name === physical(saved.key, saved.writer) && coversRevision(saved, item))
+      if (
+        saved &&
+        name === physical(saved.key, saved.writer) &&
+        coversRevision(saved, item, allowReceipt)
+      )
         durable = true;
     },
   );
@@ -422,6 +439,35 @@ function removeStoredCopies(owner: DraftOwner) {
   );
   return session && durable;
 }
+function storedDraftInventory(owner: DraftOwner) {
+  const copies = new Map<string, RecoveryDraft[]>(),
+    rawMirrors = new Map<string, string>();
+  const add = (item: RecoveryDraft) => {
+    if (!draftBelongsTo(item.key, owner)) return;
+    const rows = copies.get(item.key) ?? [];
+    rows.push(item);
+    copies.set(item.key, rows);
+  };
+  visitStorage(
+    () => sessionStorage,
+    (store, key) => {
+      if (!draftBelongsTo(key, owner)) return;
+      const raw = store.getItem(key),
+        item = parsedRecord(raw);
+      if (item?.key === key) add(item);
+      else if (raw !== null) rawMirrors.set(key, raw);
+    },
+  );
+  visitStorage(
+    () => localStorage,
+    (store, name) => {
+      if (!name.startsWith(prefix)) return;
+      const item = parsedRecord(store.getItem(name));
+      if (item && name === physical(item.key, item.writer)) add(item);
+    },
+  );
+  return { copies, rawMirrors };
+}
 function savedDraftKinds(owner: DraftOwner) {
   const kinds = new Set<string>();
   const labels: Record<string, string> = {
@@ -430,24 +476,13 @@ function savedDraftKinds(owner: DraftOwner) {
     'plan-draft': 'planning drafts',
     'input-draft': 'comments',
   };
-  const add = (key: string) => {
-    if (draftBelongsTo(key, owner)) kinds.add(labels[key.split(':')[0]]);
-  };
-  visitStorage(
-    () => sessionStorage,
-    (store, key) => {
-      const raw = store.getItem(key);
-      if (raw !== null && parsedRecord(raw)?.value !== null) add(key);
-    },
-  );
-  visitStorage(
-    () => localStorage,
-    (store, name) => {
-      if (!name.startsWith(prefix)) return;
-      const item = parsedRecord(store.getItem(name));
-      if (item?.value != null && name === physical(item.key, item.writer)) add(item.key);
-    },
-  );
+  const { copies, rawMirrors } = storedDraftInventory(owner);
+  for (const key of new Set([...copies.keys(), ...rawMirrors.keys()])) {
+    const rows = copies.get(key) ?? [],
+      raw = rawMirrors.get(key);
+    const untrackedMirror = raw !== undefined && !rows.some((row) => row.value === raw);
+    if (untrackedMirror || outstandingCopies(rows).length) kinds.add(labels[key.split(':')[0]]);
+  }
   return [...kinds].sort();
 }
 function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
@@ -468,10 +503,11 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean) {
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0,
   savedDraftKinds,
+  warning: (key: string) => problems.get(key),
   isStored: (key: string, value: string) => {
     const item = memory.get(key);
     if (!item || item.value !== value) return false;
-    const coverage = storedCoverage(item);
+    const coverage = storedCoverage(item, false);
     return coverage.session || coverage.durable;
   },
   getItem: load,

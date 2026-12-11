@@ -23,7 +23,7 @@ export const useMe = () => {
   const clearOtherQueries = async () => {
     const otherQueries = {
       predicate: (query: { queryKey: readonly unknown[] }) =>
-        !['me', 'account-options'].includes(String(query.queryKey[0])),
+        !['me', 'account-options', 'browser-signout-notice'].includes(String(query.queryKey[0])),
     };
     await client.cancelQueries(otherQueries);
     client.removeQueries(otherQueries);
@@ -120,16 +120,25 @@ export { PersonCardById, PersonChip } from './person-chip';
 /** Revoke succeeded: remove private UI even if the subsequent document navigation is cancelled. */
 export async function clearBrowserSession(client: QueryClient, owner?: DraftOwner) {
   completeBrowserLogout();
+  let cleanupComplete = true;
   if (owner) {
     try {
       draftPersistence.removeLocalCopies(owner, true);
     } catch {
-      /* An inaccessible store cannot expose data to the signed-out view. Keep clearing private UI. */
+      cleanupComplete = false; // Session revocation and private UI teardown still complete.
     }
   }
   await client.cancelQueries();
   client.removeQueries({
-    predicate: (query) => !['me', 'account-options'].includes(String(query.queryKey[0])),
+    predicate: (query) =>
+      !['me', 'account-options', 'browser-signout-notice'].includes(String(query.queryKey[0])),
   });
+  client.setQueryData(
+    ['browser-signout-notice'],
+    cleanupComplete
+      ? null
+      : 'Signed out. Some saved drafts could not be removed from this browser.',
+  );
   await client.resetQueries({ queryKey: ['me'] });
+  return cleanupComplete;
 }

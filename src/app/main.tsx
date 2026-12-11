@@ -4,7 +4,7 @@ import { KnowledgeListPage, KnowledgePage } from '@/pages/knowledge';
 import { PlanningDocumentPage } from '@/pages/planning-document';
 import { WorkspaceKeyboard } from '@/features/keyboard';
 import { NewIssuePage } from '@/pages/issue-new';
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { Activity, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -27,7 +27,7 @@ import {
   ResetPasswordPage,
   CliApprovalPage,
 } from '@/pages/auth';
-import { Button, ErrorState, Loading } from '@/shared/ui';
+import { Button, ErrorState, Loading, Modal } from '@/shared/ui';
 import { ApiError, errorMessage } from '@/shared/api/client';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
 import './styles.css';
@@ -68,42 +68,33 @@ class Boundary extends React.Component<
   }
 }
 function SessionRecovery({ error, retry }: { error: unknown; retry: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const memoryOnly = draftPersistence.hasMemoryOnly();
   const reload = error instanceof ApiError && error.code === 'ACCOUNT_RELOAD_REQUIRED';
   const handoff = error instanceof ApiError && error.code === 'GLIDE_HANDOFF_REQUIRED';
-  useEffect(() => {
-    const current = dialog.current;
-    if (!current) return;
-    current.showModal();
-    return () => current.close();
-  }, []);
   return (
-    <dialog
-      ref={dialog}
+    <Modal
+      open
+      onOpenChange={() => undefined}
+      dismissible={false}
       className="session-recovery-shield"
-      onCancel={(event) => event.preventDefault()}
-      aria-labelledby="session-recovery-title"
+      title={
+        reload
+          ? 'Review the changed Glide account'
+          : handoff
+            ? 'Finish shared Glide sign-in'
+            : 'Could not confirm your Glide session'
+      }
+      description="Your open work is kept. Continue when you are ready."
     >
-      <div>
-        <h2 id="session-recovery-title">
-          {reload
-            ? 'Review the changed Glide account'
-            : handoff
-              ? 'Finish shared Glide sign-in'
-              : 'Could not confirm your Glide session'}
-        </h2>
-        <p>Your open work is kept. Continue when you are ready.</p>
-        <p role="alert">{errorMessage(error)}</p>
-        {memoryOnly ? (
-          <DraftSignInRecovery onCheck={retry} />
-        ) : (
-          <Button onClick={reload ? () => window.location.reload() : retry}>
-            {reload ? 'Reload to continue' : handoff ? 'Continue shared sign-in' : 'Retry'}
-          </Button>
-        )}
-      </div>
-    </dialog>
+      <p role="alert">{errorMessage(error)}</p>
+      {memoryOnly ? (
+        <DraftSignInRecovery onCheck={retry} />
+      ) : (
+        <Button data-autofocus onClick={reload ? () => window.location.reload() : retry}>
+          {reload ? 'Reload to continue' : handoff ? 'Continue shared sign-in' : 'Retry'}
+        </Button>
+      )}
+    </Modal>
   );
 }
 
@@ -185,9 +176,11 @@ function Workspace() {
   const blocked = Boolean(me.error);
   return (
     <>
-      <div inert={blocked} aria-hidden={blocked || undefined}>
-        <AuthenticatedWorkspace key={me.data.id + ':' + me.data.workspace_id} blocked={blocked} />
-      </div>
+      <Activity mode={blocked ? 'hidden' : 'visible'}>
+        <div inert={blocked} aria-hidden={blocked || undefined}>
+          <AuthenticatedWorkspace key={me.data.id + ':' + me.data.workspace_id} blocked={blocked} />
+        </div>
+      </Activity>
       {blocked && <SessionRecovery error={me.error} retry={() => void me.refetch()} />}
     </>
   );

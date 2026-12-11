@@ -255,9 +255,9 @@ function AccountActions({ close }: { close: () => void }) {
     setSignOutError(undefined);
     try {
       await api('/auth/logout', { method: 'POST' });
-      await clearBrowserSession(client, me);
+      const cleanupComplete = await clearBrowserSession(client, me);
       setSigningOut(false);
-      if (!draftPersistence.hasMemoryOnly()) window.location.assign('/login');
+      if (cleanupComplete && !draftPersistence.hasMemoryOnly()) window.location.assign('/login');
     } catch (error) {
       setSignOutError(error);
       setSigningOut(false);
@@ -274,7 +274,7 @@ function AccountActions({ close }: { close: () => void }) {
       {signOutError !== undefined && (
         <ErrorState
           message={'Could not confirm sign-out. ' + errorMessage(signOutError)}
-          retry={() => void logout()}
+          retry={requestLogout}
         />
       )}
       <div className="profile-row">
@@ -305,8 +305,9 @@ function AccountActions({ close }: { close: () => void }) {
         title="Sign out and remove saved drafts?"
       >
         <p>
-          Saved browser copies of {savedDrafts.join(', ')} will be removed for{' '}
-          {me?.name ?? 'this account'}. Work held only in this open page stays here.
+          Saved copies of {savedDrafts.join(', ')} in this tab and shared local storage will be
+          removed for {me?.name ?? 'this account'}. Other open tabs may retain their own session
+          copies. Work held only in this open page stays here.
         </p>
         {options.data?.sharedSignIn && (
           <p>This also signs out of Tasks and Chat in this browser.</p>

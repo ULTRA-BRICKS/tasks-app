@@ -1,7 +1,7 @@
 import { hasShortcutOverlay } from '@/shared/lib/shortcuts';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { IssueProperties } from '@/features/issue-properties';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Layers } from 'lucide-react';
@@ -43,6 +43,41 @@ function creationContext(catalog: Catalog | undefined, draft: Draft) {
     '';
   return { team, status };
 }
+function CreationFeedback({
+  storageError,
+  storageWarning,
+  attempt,
+  pending,
+  error,
+}: {
+  storageError: boolean;
+  storageWarning?: string;
+  attempt: boolean;
+  pending: boolean;
+  error: unknown;
+}) {
+  return (
+    <>
+      {storageError && (
+        <ErrorState message="Browser storage is unavailable. Keep this page open to retain your draft. Creation is paused until the retry key can be saved; retry creation when storage is available." />
+      )}
+      {!storageError && storageWarning && (
+        <output className="section-hint">
+          {storageWarning}{' '}
+          {attempt &&
+            'Keep this tab open and retry creation here; closing it can lose the only retry key.'}
+        </output>
+      )}
+      {error != null && <ErrorState message={errorMessage(error)} />}
+      {attempt && !pending && !storageError && (
+        <p className="section-hint">
+          The request may already have succeeded. Retry sends the same request safely; editing is
+          paused to prevent duplicate tasks.
+        </p>
+      )}
+    </>
+  );
+}
 function IssueDraftPage() {
   const { data: catalog } = useCatalog(),
     { data: me } = useMe(),
@@ -52,6 +87,8 @@ function IssueDraftPage() {
   const incoming = (location.state?.defaults ?? {}) as Partial<IssueCreate>;
   const key = issueDraftKey(me?.workspace_id ?? '', me?.id ?? '', incoming);
   const [draft, setDraft] = useState<Draft>(() => readSavedDraft(key, incoming));
+  useSyncExternalStore(draftPersistence.subscribe, draftPersistence.getSnapshot);
+  const storageWarning = draftPersistence.warning(key);
   const [storageError, setStorageError] = useState(false),
     lock = useRef(false),
     current = useRef(draft);
@@ -119,14 +156,7 @@ function IssueDraftPage() {
     try {
       await mutation.mutateAsync({ attempt, savedDraft: JSON.stringify(current.current) });
     } catch (e) {
-      if (
-        e instanceof ApiError &&
-        e.status >= 400 &&
-        e.status < 500 &&
-        e.status !== 408 &&
-        e.status !== 409
-      )
-        change({ attempt: undefined });
+      if (e instanceof ApiError && [400, 422].includes(e.status)) change({ attempt: undefined });
     } finally {
       lock.current = false;
     }
@@ -178,18 +208,15 @@ function IssueDraftPage() {
             onChange={(field, value) => change({ [field]: value })}
             readOnly={readOnly || frozen}
           />
-          {storageError && (
-            <ErrorState message="Browser storage is unavailable. Keep this page open to retain your draft. Creation is paused until the retry key can be saved; retry creation when storage is available." />
-          )}
-          {mutation.error && <ErrorState message={errorMessage(mutation.error)} />}
-          {draft.attempt && !mutation.isPending && !storageError && (
-            <p className="section-hint">
-              The request may already have succeeded. Retry sends the same request safely; editing
-              is paused to prevent duplicate tasks.
-            </p>
-          )}
+          <CreationFeedback
+            storageError={storageError}
+            storageWarning={storageWarning}
+            attempt={Boolean(draft.attempt)}
+            pending={mutation.isPending}
+            error={mutation.error}
+          />
           <p className="document-create-hint">
-            ⌘ / Ctrl Enter to create · Your draft stays here until you create it.
+            ⌘ / Ctrl Enter to create · Private drafts use this browser’s storage.
           </p>
         </div>
         <aside className="detail-properties" aria-label="Task properties">

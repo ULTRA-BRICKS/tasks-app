@@ -1,5 +1,5 @@
 import { useEphemeralLinkToken } from './password-reset';
-import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent, type ComponentProps } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthShell } from './shell';
@@ -37,6 +37,19 @@ export function DraftSignInRecovery({ onCheck }: { onCheck: () => void }) {
     </div>
   );
 }
+function LoginShell({ children, ...props }: ComponentProps<typeof AuthShell>) {
+  const { data: notice } = useQuery<string | null>({
+    queryKey: ['browser-signout-notice'],
+    queryFn: () => null,
+    enabled: false,
+  });
+  return (
+    <AuthShell {...props}>
+      {notice && <output className="auth-intro">{notice}</output>}
+      {children}
+    </AuthShell>
+  );
+}
 export function LoginPage({ sessionError }: { sessionError?: ApiError } = {}) {
   const client = useQueryClient();
   const options = useQuery({
@@ -45,24 +58,24 @@ export function LoginPage({ sessionError }: { sessionError?: ApiError } = {}) {
   });
   if (draftPersistence.hasMemoryOnly())
     return (
-      <AuthShell title="Sign in without leaving your open work">
+      <LoginShell title="Sign in without leaving your open work">
         {sessionError?.code === 'ACCOUNT_RESTORE_REQUIRED' && (
           <p role="alert">{sessionError.message}</p>
         )}
         <DraftSignInRecovery onCheck={() => void client.invalidateQueries({ queryKey: ['me'] })} />
-      </AuthShell>
+      </LoginShell>
     );
   if (options.isPending)
     return (
-      <AuthShell title="Welcome back">
+      <LoginShell title="Welcome back">
         <Loading label="Loading sign-in options" />
-      </AuthShell>
+      </LoginShell>
     );
   if (options.error && !options.data)
     return (
-      <AuthShell title="Sign-in is unavailable">
+      <LoginShell title="Sign-in is unavailable">
         <ErrorState message={errorMessage(options.error)} retry={() => void options.refetch()} />
-      </AuthShell>
+      </LoginShell>
     );
   return (
     <LoginForm
@@ -150,7 +163,7 @@ function LoginForm({
   }, [mfaRequired, mutation.isPending, mutation.error]);
   if (handoffReady)
     return (
-      <AuthShell
+      <LoginShell
         title="Finish shared Glide sign-in"
         description="Your password was accepted. Complete the shared session to open Tasks and Chat."
       >
@@ -167,10 +180,10 @@ function LoginForm({
         >
           Finish shared Glide sign-in
         </Button>
-      </AuthShell>
+      </LoginShell>
     );
   return (
-    <AuthShell
+    <LoginShell
       title="Welcome back"
       description={
         options.sharedSignIn
@@ -351,7 +364,7 @@ function LoginForm({
           demo@example.test · local-demo-password
         </p>
       )}
-    </AuthShell>
+    </LoginShell>
   );
 }
 function LoginStatus({

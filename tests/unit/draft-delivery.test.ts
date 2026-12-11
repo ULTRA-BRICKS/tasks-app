@@ -137,6 +137,84 @@ function seedMirroredBranches(
   return mirroredBranches;
 }
 
+function seedRecoveryBoundaries(
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  original: RecoveryDraft,
+) {
+  const mirrorKey = 'input-draft:mirror-only:owner:completed';
+  const ancestor = { ...original, key: mirrorKey, writer: 'ancestor', clock: { ancestor: 1 } };
+  const tip = {
+    ...ancestor,
+    writer: 'tip',
+    value: 'mirror-only delivered tip',
+    clock: { ancestor: 1, tip: 1 },
+    valueVersion: 'mirror-only-tip',
+  };
+  const receipt = {
+    ...tip,
+    writer: 'receipt',
+    value: null,
+    valueVersion: undefined,
+    acknowledgedValue: tip.value,
+    acknowledgedVersion: tip.valueVersion,
+  };
+  session.setItem(mirrorKey, JSON.stringify(tip));
+  for (const item of [ancestor, receipt])
+    durable.setItem(
+      'tickets-recovery-v1:' + encodeURIComponent(item.key) + ':' + item.writer,
+      JSON.stringify(item),
+    );
+  const legacyKey = 'ticket-new:clockless:owner:unbranched';
+  const legacy = {
+    ...original,
+    key: legacyKey,
+    writer: '000',
+    clock: undefined,
+    value: 'raw clockless draft',
+  };
+  session.setItem(legacyKey, legacy.value);
+  durable.setItem(
+    'tickets-recovery-v1:' + encodeURIComponent(legacyKey) + ':' + legacy.writer,
+    JSON.stringify(legacy),
+  );
+  return { mirrorKey, legacyKey };
+}
+function checkReceiptOnlyCoverage(
+  draftPersistence: Persistence,
+  session: MemoryStorage,
+  durable: MemoryStorage,
+) {
+  const key = 'ticket-new:receipt-only:owner:attempt',
+    value = JSON.stringify({
+      title: 'Exact creation',
+      attempt: { key: 'fixed-key', input: { title: 'Exact creation' } },
+    });
+  draftPersistence.setItem(key, value);
+  const live = draftPersistence.capture(key)!;
+  session.removeItem(key);
+  for (const name of Array.from({ length: durable.length }, (_, i) => durable.key(i)!))
+    if (name.includes(encodeURIComponent(key))) durable.removeItem(name);
+  const receipt = {
+    ...live,
+    writer: 'receipt-only',
+    value: null,
+    valueVersion: undefined,
+    acknowledgedValue: live.value!,
+    acknowledgedVersion: live.valueVersion,
+  };
+  durable.setItem(
+    'tickets-recovery-v1:' + encodeURIComponent(key) + ':receipt-only',
+    JSON.stringify(receipt),
+  );
+  expect(draftPersistence.getItem(key)).toBe(value);
+  expect(draftPersistence.isStored(key, value)).toBe(false);
+  expect(draftPersistence.savedDraftKinds({ workspace_id: 'receipt-only', id: 'owner' })).toEqual(
+    [],
+  );
+  draftPersistence.removeLocalCopies({ workspace_id: 'receipt-only', id: 'owner' });
+}
+
 function checkIndependentCleanup(
   draftPersistence: Persistence,
   session: MemoryStorage,
@@ -236,6 +314,7 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     const concurrentKey = 'input-draft:workspace:actor:comment:concurrent-branch';
     seedBranchRecords(durable, completedKey, concurrentKey);
     const mirroredBranches = seedMirroredBranches(session, durable, original);
+    const boundaries = seedRecoveryBoundaries(session, durable, original);
     const advancingKey = 'ticket-new:workspace:actor:advancing-writer';
     const advancing = {
       ...original,
@@ -253,6 +332,16 @@ test('exact comment revisions retain delivery identity and memory-only copies wa
     expect(draftPersistence.capture(mirrorKey)?.valueVersion).toBe(durableEdit.valueVersion);
     session.failWrites = false;
     expect(draftPersistence.getItem(completedKey)).toBeNull();
+    expect(draftPersistence.getItem(boundaries.mirrorKey)).toBeNull();
+    expect(draftPersistence.list({ workspace_id: 'mirror-only', id: 'owner' })).toEqual([]);
+    expect(draftPersistence.getItem(boundaries.legacyKey)).toBe('raw clockless draft');
+    expect(draftPersistence.capture(boundaries.legacyKey)?.clock).toEqual({ 'legacy-000': 1 });
+    expect((JSON.parse(session.getItem(boundaries.legacyKey)!) as RecoveryDraft).clock).toEqual({
+      'legacy-000': 1,
+    });
+    draftPersistence.setItem(boundaries.legacyKey, 'next clockless edit');
+    expect(draftPersistence.capture(boundaries.legacyKey)?.clock?.['legacy-000']).toBe(1);
+    checkReceiptOnlyCoverage(draftPersistence, session, durable);
     expect(draftPersistence.getItem(concurrentKey)).toBe('concurrent work');
     for (const [key, expected] of mirroredBranches)
       expect(draftPersistence.getItem(key)).toBe(expected);

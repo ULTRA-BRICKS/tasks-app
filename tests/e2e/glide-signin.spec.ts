@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { execFileSync } from 'node:child_process';
 
+// API interception is intentional here; real installed workers have separate upgrade gates.
+test.use({ serviceWorkers: 'block' });
 const continuationServers = new Set<Server>();
 test.afterEach(() => {
   for (const server of continuationServers) {
@@ -972,7 +974,7 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   await page.getByRole('button', { name: 'Link task', exact: true }).click();
   await page.getByRole('textbox', { name: 'Target task key', exact: true }).fill('TKT-1');
   await page.getByRole('combobox', { name: 'Relationship type', exact: true }).click();
-  await page.getByRole('option', { name: 'Related to', exact: true }).click();
+  await page.getByRole('option', { name: 'This task duplicates', exact: true }).click();
   let lookupSeen = false,
     relationPosts = 0;
   let releaseLookup: () => void = () => {};
@@ -1006,61 +1008,143 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   ).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Link task', exact: true }).last()).toBeDisabled();
   releaseLookup();
-  await expect(page.getByText('This task could not be confirmed.', { exact: false })).toBeVisible();
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Link a task', exact: true })
+      .getByText('This task could not be confirmed.', { exact: false }),
+  ).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Target task key', exact: true })).toHaveValue(
     'TKT-1',
   );
   await expect(
     page.getByRole('combobox', { name: 'Relationship type', exact: true }),
-  ).toContainText('Related to');
+  ).toContainText('This task duplicates');
   expect(relationPosts).toBe(0);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Export to GitHub', exact: true })).toBeDisabled();
 });
 
-test('a queued title PATCH is refused at dispatch after the task returns 404', async ({ page }) => {
-  test.skip(phase === 'before', 'Queued unavailable-task dispatch protection is new');
+for (const useCode of [false, true]) {
+  test(`a queued ${useCode ? 'code-origin' : 'UUID-origin'} title PATCH is refused after lookup 404`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Queued unavailable-task dispatch protection is new');
+    await page.clock.install();
+    await login(page);
+    const canonicalPath = await openFirstTask(page);
+    let issuePath = canonicalPath;
+    if (useCode) {
+      const response = await page.request.get(canonicalPath);
+      const issue = (await response.json()) as { key: string };
+      issuePath = '/api/v1/issues/' + issue.key;
+      await page.goto('/tasks/' + issue.key);
+    }
+    let missing = false,
+      patches = 0;
+    let releasePatch: () => void = () => {},
+      releaseRead: () => void = () => {};
+    const heldPatch = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    const heldRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    await page.route('**' + canonicalPath, async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      patches++;
+      const response = await route.fetch();
+      if (patches === 1) await heldPatch;
+      return route.fulfill({ response });
+    });
+    await page.route('**' + issuePath, async (route) => {
+      if (route.request().method() !== 'GET' || !missing) return route.fallback();
+      await heldRead;
+      return route.fulfill({
+        status: 404,
+        json: { error: { code: 'NOT_FOUND', message: 'Task unavailable' } },
+      });
+    });
+    const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
+    const nextPriority = (await priority.textContent())?.includes('Urgent') ? 'High' : 'Urgent';
+    await priority.click();
+    await page.getByRole('option', { name: nextPriority, exact: true }).click();
+    await expect.poll(() => patches).toBe(1);
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await title.fill('Queued title kept while task is unavailable');
+    missing = true;
+    await page.clock.fastForward(16000);
+    // Focus revalidation awaits paused mutations in TanStack. Start the held GET before
+    // queueing the second mutation, then finish it before that mutation can dispatch.
+    const readStarted = page.waitForRequest(
+      (request) => request.method() === 'GET' && new URL(request.url()).pathname === issuePath,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await readStarted;
+    await title.press('Enter');
+    releaseRead();
+    await expect(title).toHaveAttribute('readonly', '');
+    releasePatch();
+    await expect(
+      page.getByText('This task could not be confirmed. Your draft is kept;', { exact: false }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
+    ).toBeVisible();
+    expect(patches).toBe(1);
+  });
+}
+
+test('a code-origin property change is refused after its title flush encounters a failed lookup', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Property flush lookup protection is new');
   await page.clock.install();
   await login(page);
-  const issuePath = await openFirstTask(page);
-  let missing = false,
-    patches = 0;
+  const canonicalPath = await openFirstTask(page);
+  const response = await page.request.get(canonicalPath);
+  const issue = (await response.json()) as { key: string };
+  const issuePath = '/api/v1/issues/' + issue.key;
+  await page.goto('/tasks/' + issue.key);
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  const draft = 'Stored title flushed before a property change';
+  await title.fill(draft);
+  await page.reload();
+  await expect(title).toHaveValue(draft);
+  let patches = 0,
+    missing = false;
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route('**' + issuePath, async (route) => {
-    if (route.request().method() === 'PATCH') {
-      patches++;
-      const response = await route.fetch();
-      if (patches === 1) await held;
-      return route.fulfill({ response });
-    }
-    return missing
+  await page.route('**' + canonicalPath, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    patches++;
+    if (patches === 1)
+      expect((route.request().postDataJSON() as { title?: string }).title).toBe(draft);
+    const result = await route.fetch();
+    if (patches === 1) await held;
+    return route.fulfill({ response: result });
+  });
+  await page.route('**' + issuePath, (route) =>
+    missing
       ? route.fulfill({
           status: 404,
           json: { error: { code: 'NOT_FOUND', message: 'Task unavailable' } },
         })
-      : route.continue();
-  });
+      : route.continue(),
+  );
   const priority = page.getByRole('combobox', { name: 'Priority', exact: true });
   const nextPriority = (await priority.textContent())?.includes('Urgent') ? 'High' : 'Urgent';
   await priority.click();
   await page.getByRole('option', { name: nextPriority, exact: true }).click();
   await expect.poll(() => patches).toBe(1);
-  const title = page.getByRole('textbox', { name: 'Title', exact: true });
-  await title.fill('Queued title kept while task is unavailable');
-  await title.press('Enter');
   missing = true;
   await page.clock.fastForward(16000);
   await revalidateOnVisibility(page, issuePath);
-  await expect(title).toHaveAttribute('readonly', '');
+  await expect(priority).toBeDisabled();
   release();
   await expect(
     page.getByText('This task could not be confirmed. Your draft is kept;', { exact: false }),
-  ).toBeVisible();
-  await expect(
-    page.getByText('Task unavailable. Your local draft is kept;', { exact: false }),
   ).toBeVisible();
   expect(patches).toBe(1);
 });
@@ -1102,40 +1186,108 @@ test('a clean title ends editing on readonly blur and accepts a later confirmed 
   expect(patches).toBe(0);
 });
 
-test('a legacy raw new-task draft keeps one creation key through upgrade, lost response and confirmed cleanup', async ({
+for (const deniedStatus of [401, 403]) {
+  test(`a legacy draft keeps one creation key through lost response and denied ${deniedStatus} retry`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Legacy mirror reconciliation is new');
+    await login(page);
+    await page.goto('/tasks/new');
+    const text = 'Legacy create delivery ' + crypto.randomUUID();
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await title.fill(text);
+    await page.evaluate(() => {
+      const key = Object.keys(sessionStorage).find((name) => name.startsWith('ticket-new:'));
+      if (!key) throw new Error('No new-task draft exists');
+      const wrapped = JSON.parse(sessionStorage.getItem(key)!) as { value: string };
+      sessionStorage.setItem(key, wrapped.value);
+      const prefix = 'tickets-recovery-v1:' + encodeURIComponent(key) + ':';
+      for (const name of Object.keys(localStorage))
+        if (name.startsWith(prefix)) localStorage.removeItem(name);
+    });
+    await page.addInitScript(() => {
+      const set = Storage.prototype.setItem.bind(localStorage);
+      let remaining = 1; // The migration anchor fits; the attempt record does not.
+      Storage.prototype.setItem = function (key, value) {
+        if (this === sessionStorage)
+          throw new DOMException('Synthetic legacy retag failure', 'QuotaExceededError');
+        if (key.startsWith('tickets-recovery-v1:') && !Reflect.get(window, '__allowLegacyWrites')) {
+          if (remaining === 0)
+            throw new DOMException('Synthetic attempt quota', 'QuotaExceededError');
+          remaining--;
+        }
+        set(key, value);
+      };
+    });
+    await page.reload();
+    await expect(title).toHaveValue(text);
+    const keys: string[] = [],
+      ids: string[] = [];
+    await page.route('**/api/v1/issues', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      if (keys.length === 2)
+        return route.fulfill({
+          status: deniedStatus,
+          json: {
+            error: {
+              code: 'FORBIDDEN',
+              message: 'Synthetic denied retry before idempotency lookup',
+            },
+          },
+        });
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      ids.push(((await response.json()) as { id: string }).id);
+      return keys.length === 1 ? route.abort('failed') : route.fulfill({ response });
+    });
+    // Positive shortcut: the title leaves modified Enter for the page create action.
+    await title.press('ControlOrMeta+Enter');
+    await expect(
+      page.getByText('Creation is paused until the retry key can be saved;', { exact: false }),
+    ).toBeVisible();
+    expect(keys).toHaveLength(0);
+    await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
+    await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
+    await expect.poll(() => keys.length).toBe(1);
+    await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
+    await expect(page.getByText('Synthetic denied retry before idempotency lookup')).toBeVisible();
+    await expect(title).toHaveAttribute('readonly', '');
+    await page.reload();
+    await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
+    await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
+    await expect(page).toHaveURL(/\/tasks\/(?!new)[^/]+$/);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+    expect(ids[1]).toBe(ids[0]);
+    await page.goto('/tasks/new');
+    await page.reload();
+    await expect(title).toHaveValue('');
+  });
+}
+
+test('session-only creation warns about tab lifetime and retains its exact retry after reload', async ({
   page,
 }) => {
-  test.skip(phase === 'before', 'Legacy mirror reconciliation is new');
-  await login(page);
-  await page.goto('/tasks/new');
-  const text = 'Legacy create delivery ' + crypto.randomUUID();
-  const title = page.getByRole('textbox', { name: 'Title', exact: true });
-  await title.fill(text);
-  await page.evaluate(() => {
-    const key = Object.keys(sessionStorage).find((name) => name.startsWith('ticket-new:'));
-    if (!key) throw new Error('No new-task draft exists');
-    const wrapped = JSON.parse(sessionStorage.getItem(key)!) as { value: string };
-    sessionStorage.setItem(key, wrapped.value);
-    const prefix = 'tickets-recovery-v1:' + encodeURIComponent(key) + ':';
-    for (const name of Object.keys(localStorage))
-      if (name.startsWith(prefix)) localStorage.removeItem(name);
-  });
+  test.skip(phase === 'before', 'Session-only delivery evidence is new');
   await page.addInitScript(() => {
-    const set = Storage.prototype.setItem.bind(localStorage);
-    let remaining = 1; // The migration anchor fits; the attempt record does not.
+    const setSession = Storage.prototype.setItem.bind(sessionStorage),
+      setLocal = Storage.prototype.setItem.bind(localStorage);
     Storage.prototype.setItem = function (key, value) {
-      if (this === sessionStorage)
-        throw new DOMException('Synthetic legacy retag failure', 'QuotaExceededError');
-      if (key.startsWith('tickets-recovery-v1:') && !Reflect.get(window, '__allowLegacyWrites')) {
-        if (remaining === 0)
-          throw new DOMException('Synthetic attempt quota', 'QuotaExceededError');
-        remaining--;
-      }
-      set(key, value);
+      if (this === localStorage && key.startsWith('tickets-recovery-v1:'))
+        throw new DOMException('Synthetic local quota', 'QuotaExceededError');
+      (this === localStorage ? setLocal : setSession)(key, value);
     };
   });
-  await page.reload();
-  await expect(title).toHaveValue(text);
+  await login(page);
+  await page.goto('/tasks/new');
+  await page
+    .getByRole('textbox', { name: 'Title', exact: true })
+    .fill('Session-only retry fixture');
+  await expect(
+    page.getByText('Only a tab-session copy is available.', { exact: false }),
+  ).toBeVisible();
   const keys: string[] = [],
     ids: string[] = [];
   await page.route('**/api/v1/issues', async (route) => {
@@ -1146,24 +1298,57 @@ test('a legacy raw new-task draft keeps one creation key through upgrade, lost r
     ids.push(((await response.json()) as { id: string }).id);
     return keys.length === 1 ? route.abort('failed') : route.fulfill({ response });
   });
-  // Positive shortcut: the title leaves modified Enter for the page create action.
-  await title.press('ControlOrMeta+Enter');
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
   await expect(
-    page.getByText('Creation is paused until the retry key can be saved;', { exact: false }),
+    page.getByText('closing it can lose the only retry key.', { exact: false }),
   ).toBeVisible();
-  expect(keys).toHaveLength(0);
-  await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
-  await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
-  await expect.poll(() => keys.length).toBe(1);
   await expect(page.getByRole('button', { name: 'Retry creation', exact: true })).toBeEnabled();
   await page.reload();
-  await page.evaluate(() => Reflect.set(window, '__allowLegacyWrites', true));
   await page.getByRole('button', { name: 'Retry creation', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/(?!new)[^/]+$/);
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
   expect(ids[1]).toBe(ids[0]);
-  await page.goto('/tasks/new');
-  await page.reload();
-  await expect(title).toHaveValue('');
+});
+
+test('confirmed sign-out reports partial draft cleanup without retaining private UI', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Partial sign-out cleanup feedback is new');
+  await login(page);
+  await page.goto('/projects/new');
+  await page
+    .getByRole('textbox', { name: 'Title', exact: true })
+    .fill('Private partial-cleanup planning draft');
+  await page.route('**/api/auth/logout', (route) => route.fulfill({ json: { ok: true } }));
+  await page.evaluate(() => {
+    const removeSession = Storage.prototype.removeItem.bind(sessionStorage),
+      removeLocal = Storage.prototype.removeItem.bind(localStorage);
+    Storage.prototype.removeItem = function (key) {
+      if (this === localStorage && key.startsWith('tickets-recovery-v1:'))
+        throw new DOMException('Synthetic inaccessible removal', 'SecurityError');
+      (this === localStorage ? removeLocal : removeSession)(key);
+    };
+  });
+  await page.getByRole('button', { name: /sign out|log out/i }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Sign out and remove saved drafts?' });
+  await expect(confirmation).toContainText('Other open tabs may retain their own session copies.');
+  await confirmation
+    .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Signed out. Some saved drafts could not be removed from this browser.'),
+  ).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      Object.keys(sessionStorage).some((key) => key.startsWith('plan-draft:')),
+    ),
+  ).toBe(false);
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).some((key) => key.startsWith('tickets-recovery-v1:')),
+    ),
+  ).toBe(true);
 });

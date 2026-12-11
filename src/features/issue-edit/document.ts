@@ -14,7 +14,12 @@ import {
   type ServerDocument,
 } from '@/shared/lib/draft';
 import { ApiError, errorMessage } from '@/shared/api/client';
-export function useInlineDocument(issue: IssueDetail, storageKey: string, unavailable = false) {
+export function useInlineDocument(
+  issue: IssueDetail,
+  storageKey: string,
+  unavailable = false,
+  lookupId?: string,
+) {
   const blocked = useRef(unavailable);
   useLayoutEffect(() => {
     blocked.current = unavailable;
@@ -92,6 +97,7 @@ export function useInlineDocument(issue: IssueDetail, storageKey: string, unavai
           const result = await mutation.mutateAsync({
             issue: { ...latest.current, version: sent.version },
             patch: { title: sent.title, description: sent.description },
+            lookupId,
           });
           latest.current = mergeVersioned(latest.current, result);
           const accepted = advanceDocumentVersion(

@@ -370,7 +370,23 @@ test('logout clears planning drafts as well as issue drafts', async ({ page }) =
   await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
     'Private project draft',
   );
+  let attempts = 0;
+  await page.route('**/api/auth/logout', (route) =>
+    ++attempts === 1
+      ? route.fulfill({
+          status: 503,
+          json: { error: { code: 'UNAVAILABLE', message: 'Synthetic sign-out outage' } },
+        })
+      : route.continue(),
+  );
   await page.getByRole('button', { name: /sign out|log out/i }).click();
+  await confirmation
+    .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
+    .click();
+  await expect(page.getByText('Could not confirm sign-out.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(confirmation).toContainText('planning drafts');
+  expect(attempts).toBe(1);
   await confirmation
     .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
     .click();
