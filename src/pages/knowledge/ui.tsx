@@ -3,7 +3,12 @@ import { copyActions } from '@/shared/lib/copy-formats';
 import { Link, useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Flag } from 'lucide-react';
-import { api, errorMessage, createRetryMessage, createStorageMessage } from '@/shared/api/client';
+import {
+  api,
+  errorMessage,
+  creationOutcomeMessage,
+  type CreationOutcome,
+} from '@/shared/api/client';
 import {
   ActionMenu,
   ContextRow,
@@ -129,22 +134,18 @@ export function KnowledgePage({ kind }: { kind: Kind }) {
 function KnowledgeCreationHint({
   existing,
   attempt,
-  busy,
-  error,
+  outcome,
 }: {
   existing: boolean;
   attempt: boolean;
-  busy: boolean;
-  error: string | null;
+  outcome: CreationOutcome;
 }) {
-  if (existing || !attempt || busy) return null;
-  return (
-    <p className="document-create-hint">
-      {error === createStorageMessage
-        ? 'Nothing was sent. Retry creation after browser storage is available.'
-        : createRetryMessage}
-    </p>
-  );
+  if (existing || !attempt) return null;
+  return <p className="document-create-hint">{creationOutcomeMessage(outcome)}</p>;
+}
+function knowledgeCreateLabel(busy: boolean, attempt: boolean, kind: Kind) {
+  if (busy) return 'Creating…';
+  return (attempt ? 'Retry creating ' : 'Create ') + noun(kind);
 }
 function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
   const { data: me } = useMe(),
@@ -181,7 +182,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
             disabled={readOnly || model.archiving || model.busy || !model.draft.title.trim()}
             onClick={() => void model.save()}
           >
-            {model.draft.attempt ? 'Retry creating' : 'Create'} {noun(kind)}
+            {knowledgeCreateLabel(model.busy, Boolean(model.draft.attempt), kind)}
           </Button>
         )}
         {row && (
@@ -214,8 +215,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
           <KnowledgeCreationHint
             existing={Boolean(row)}
             attempt={Boolean(model.draft.attempt)}
-            busy={model.busy}
-            error={model.error}
+            outcome={model.creationOutcome}
           />
           {model.storageError && (
             <ErrorState message="Local storage could not retain a copy. Keep this tab open and copy your text before leaving." />

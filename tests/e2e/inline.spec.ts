@@ -354,48 +354,61 @@ test('planning conflict can be resolved explicitly without trapping a persisted 
   await page.reload();
   await expect(title).toHaveValue('Now reconciled');
 });
-test('logout clears planning drafts as well as issue drafts', async ({ page }) => {
-  // Signing out deletes this session on the server, so it must not be the run's shared one.
-  await signIn(page);
-  await page.goto('/projects/new');
-  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Private project draft');
-  expect(
-    await page.evaluate(() => Object.keys(sessionStorage).some((k) => k.startsWith('plan-draft:'))),
-  ).toBe(true);
-  page.on('dialog', (d) => d.accept());
-  await page.getByRole('button', { name: /sign out|log out/i }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Sign out and remove saved drafts?' });
-  await expect(confirmation).toContainText('planning drafts');
-  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
-    'Private project draft',
-  );
-  let attempts = 0;
-  await page.route('**/api/auth/logout', (route) =>
-    ++attempts === 1
-      ? route.fulfill({
-          status: 503,
-          json: { error: { code: 'UNAVAILABLE', message: 'Synthetic sign-out outage' } },
-        })
-      : route.continue(),
-  );
-  await page.getByRole('button', { name: /sign out|log out/i }).click();
-  await confirmation
-    .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
-    .click();
-  await expect(page.getByText('Could not confirm sign-out.', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(confirmation).toContainText('planning drafts');
-  expect(attempts).toBe(1);
-  await confirmation
-    .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
-    .click();
-  await expect(page).toHaveURL(/\/login$/);
-  expect(
-    await page.evaluate(() =>
-      Object.keys(sessionStorage).some((k) => /^(plan-draft:|ticket-new:|ticket-draft:)/.test(k)),
-    ),
-  ).toBe(false);
+test.describe('Explicit sign-out recovery', () => {
+  // This case injects an HTTP outage; real installed workers have separate gates.
+  test.use({ serviceWorkers: 'block' });
+  test('logout clears planning drafts as well as issue drafts', async ({ page }) => {
+    // Signing out deletes this session on the server, so it must not be the run's shared one.
+    await signIn(page);
+    await page.goto('/projects/new');
+    await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Private project draft');
+    expect(
+      await page.evaluate(() =>
+        Object.keys(sessionStorage).some((k) => k.startsWith('plan-draft:')),
+      ),
+    ).toBe(true);
+    page.on('dialog', (d) => d.accept());
+    await page.getByRole('button', { name: /sign out|log out/i }).click();
+    const confirmation = page.getByRole('dialog', { name: 'Sign out and remove saved drafts?' });
+    await expect(confirmation).toContainText('planning drafts');
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
+      'Private project draft',
+    );
+    let attempts = 0;
+    await page.route('**/api/auth/logout', (route) =>
+      ++attempts === 1
+        ? route.fulfill({
+            status: 503,
+            json: { error: { code: 'UNAVAILABLE', message: 'Synthetic sign-out outage' } },
+          })
+        : route.continue(),
+    );
+    await page.getByRole('button', { name: /sign out|log out/i }).click();
+    const rejectedLogout = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/auth/logout',
+    );
+    await confirmation
+      .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
+      .click();
+    expect((await rejectedLogout).status()).toBe(503);
+    expect(attempts).toBe(1);
+    await expect(page.getByText('Could not confirm sign-out.', { exact: false })).toBeVisible();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(confirmation).toContainText('planning drafts');
+    expect(attempts).toBe(1);
+    await confirmation
+      .getByRole('button', { name: 'Sign out and remove saved drafts', exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/login$/);
+    expect(
+      await page.evaluate(() =>
+        Object.keys(sessionStorage).some((k) => /^(plan-draft:|ticket-new:|ticket-draft:)/.test(k)),
+      ),
+    ).toBe(false);
+  });
 });
 
 test('command menu works inside text editors without treating ordinary letters as commands', async ({

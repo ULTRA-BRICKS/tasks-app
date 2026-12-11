@@ -30,7 +30,11 @@ import {
   isCreateValidationError,
   assertCreateResult,
   createStorageMessage,
-  createRetryMessage,
+  creationOutcomeMessage,
+  initialCreationOutcome,
+  resumedCreationOutcome,
+  creationFailureOutcome,
+  type CreationOutcome,
 } from '@/shared/api/client';
 interface Plan {
   id: string;
@@ -83,17 +87,15 @@ function storedPlanDraft(key: string) {
 }
 function PlanCreationHint({
   draft,
-  error,
+  outcome,
   noun,
 }: {
   draft: Draft;
-  error: string | null;
+  outcome: CreationOutcome;
   noun: string;
 }) {
   const message = draft.attempt
-    ? error === createStorageMessage
-      ? 'Nothing was sent. Retry creation after browser storage is available.'
-      : createRetryMessage
+    ? creationOutcomeMessage(outcome)
     : `Private draft. Nothing is published until you create this ${noun}.`;
   return <p className="document-create-hint">{message}</p>;
 }
@@ -231,6 +233,8 @@ function PlanEditor({
   const base = useRef(initial);
   const current = useRef(draft),
     version = useRef(draft.version),
+    mounted = useRef(true),
+    mayHaveSent = useRef(Boolean(draft.attempt)),
     lock = useRef(false),
     requested = useRef(false),
     unsaved = useRef(!sameDraft(draft, initial)),
@@ -242,6 +246,17 @@ function PlanEditor({
     [storageError, setStorageError] = useState(
       Boolean(draftPersistence.getPageOnlyDraft(storageKey)),
     );
+  const [creationOutcome, setCreationOutcome] = useState<CreationOutcome>(() =>
+    initialCreationOutcome(Boolean(draft.attempt)),
+  );
+  useEffect(() => {
+    mounted.current = true;
+    setBusy(lock.current);
+    setCreationOutcome((outcome) => resumedCreationOutcome(outcome, lock.current));
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const syncClean = useCallback(() => {
     const server = latestServer.current;
     if (
@@ -308,6 +323,7 @@ function PlanEditor({
     let input = payload(sent);
     let key: string | undefined;
     if (!existing) {
+      if (!sent.attempt) mayHaveSent.current = false;
       const attempt = sent.attempt ?? { key: crypto.randomUUID(), input };
       input = attempt.input;
       key = attempt.key;
@@ -321,6 +337,10 @@ function PlanEditor({
       setStorageError(true);
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
     }
+    if (!existing) {
+      mayHaveSent.current = true;
+      setCreationOutcome('sending');
+    }
     return api<Plan>('/v1/' + kind + (existing ? '/' + existing.id : ''), {
       method: existing ? 'PATCH' : 'POST',
       json: existing ? { ...input, version: version.current } : input,
@@ -328,7 +348,11 @@ function PlanEditor({
     });
   }
   function acknowledgeSave(result: Plan, sent: Draft) {
-    if (!existing) assertCreateResult(result, 'name');
+    if (!existing) {
+      assertCreateResult(result, 'name');
+      setCreationOutcome('idle');
+      mayHaveSent.current = false;
+    }
     if (!latestServer.current || result.version >= latestServer.current.version)
       latestServer.current = result;
     // Never pair a refetched v3 with fields acknowledged by v2. After unlocking,
@@ -375,7 +399,23 @@ function PlanEditor({
     );
     void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
   }
+  function finishSave(result: Plan, sent: Draft) {
+    if (!mounted.current) {
+      void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
+      return false;
+    }
+    acknowledgeSave(result, sent);
+    if (existing) return true;
+    void navigate('/' + kind + '/' + result.id, {
+      replace: true,
+      // The durable page keeps the way back to the picker that started this draft.
+      ...(origin.from ? { state: { from: origin.from, fromState: origin.fromState } } : {}),
+    });
+    return false;
+  }
   function handleSaveFailure(failure: unknown) {
+    if (!mounted.current) return;
+    if (!existing) setCreationOutcome(creationFailureOutcome(failure, mayHaveSent.current));
     setError(errorMessage(failure));
     if (failure instanceof ApiError && failure.status === 409) {
       const server = failure.details?.current as Plan | undefined;
@@ -403,15 +443,7 @@ function PlanEditor({
         const { sent, input, key } = prepared;
         try {
           const result = await requestSave(input, key);
-          acknowledgeSave(result, sent);
-          if (!existing) {
-            void navigate('/' + kind + '/' + result.id, {
-              replace: true,
-              // The durable page keeps the way back to the picker that started this draft.
-              ...(origin.from ? { state: { from: origin.from, fromState: origin.fromState } } : {}),
-            });
-            break;
-          }
+          if (!finishSave(result, sent)) break;
         } catch (failure) {
           handleSaveFailure(failure);
           break;
@@ -419,8 +451,10 @@ function PlanEditor({
       } while (requested.current);
     } finally {
       lock.current = false;
-      setBusy(false);
-      syncClean();
+      if (mounted.current) {
+        setBusy(false);
+        syncClean();
+      }
     }
   }
   function applyServerVersion(server: Plan) {
@@ -587,7 +621,7 @@ function PlanEditor({
           {storageError && (
             <ErrorState message="Browser storage is unavailable. Keep this page open until your edits are saved." />
           )}
-          {!existing && <PlanCreationHint draft={draft} error={error} noun={noun} />}
+          {!existing && <PlanCreationHint draft={draft} outcome={creationOutcome} noun={noun} />}
           {existing && (
             <section className="detail-section">
               <h3>Tasks</h3>

@@ -1610,6 +1610,27 @@ const creationSurfaces = [
   { path: 'documents', api: 'documents', noun: 'document' },
   { path: 'initiatives', api: 'initiatives', noun: 'initiative' },
 ] as const;
+async function blockDraftRequestStorage(page: Page) {
+  await page.evaluate(() => {
+    const state = window as unknown as { blockedRetryStorage: boolean };
+    for (const store of [sessionStorage, localStorage])
+      for (const key of Object.keys(store))
+        if (/^(plan-draft:|input-draft:|tickets-recovery-v1:)/.test(key)) store.removeItem(key);
+    const setSession = Storage.prototype.setItem.bind(sessionStorage),
+      setLocal = Storage.prototype.setItem.bind(localStorage);
+    state.blockedRetryStorage = true;
+    Storage.prototype.setItem = function (key, value) {
+      if (state.blockedRetryStorage && /^(plan-draft:|input-draft:|tickets-recovery-v1:)/.test(key))
+        throw new DOMException('Synthetic full draft storage', 'QuotaExceededError');
+      return (this === localStorage ? setLocal : setSession)(key, value);
+    };
+  });
+}
+async function restoreDraftRequestStorage(page: Page) {
+  await page.evaluate(() => {
+    (window as unknown as { blockedRetryStorage: boolean }).blockedRetryStorage = false;
+  });
+}
 const creationOutcomes = [
   ...creationSurfaces.map((surface) => ({ ...surface, failure: 'invalid-success' })),
   { ...creationSurfaces[0], failure: 'incomplete-422' },
@@ -1645,6 +1666,10 @@ for (const surface of creationOutcomes) {
     const keys: string[] = [],
       bodies: string[] = [],
       ids: string[] = [];
+    let releaseFirst: () => void = () => {};
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
     await page.route('**/api/v1/' + surface.api, async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       keys.push(route.request().headers()['idempotency-key']);
@@ -1653,6 +1678,7 @@ for (const surface of creationOutcomes) {
       expect(response.status()).toBe(201);
       ids.push(((await response.json()) as { id: string }).id);
       if (keys.length === 1) {
+        await firstHeld;
         if (surface.failure === 'incomplete-422')
           return route.fulfill({ status: 422, json: { error: { code: 'INVALID_REFERENCE' } } });
         if (surface.failure === 'incomplete-413')
@@ -1662,6 +1688,13 @@ for (const surface of creationOutcomes) {
       return route.fulfill({ response });
     });
     await page.getByRole('button', { name: 'Create ' + surface.noun, exact: true }).click();
+    try {
+      await expect.poll(() => ids.length).toBe(1);
+      await expect(page.getByRole('button', { name: 'Creating…', exact: true })).toBeDisabled();
+      await expect(page.getByText('may already have succeeded', { exact: false })).toHaveCount(0);
+    } finally {
+      releaseFirst();
+    }
     await expect(
       page.getByText(
         surface.failure === 'invalid-success'
@@ -1681,6 +1714,14 @@ for (const surface of creationOutcomes) {
       surface.path === 'tasks' || surface.path === 'projects'
         ? 'Retry creation'
         : 'Retry creating ' + surface.noun;
+    if (surface.path !== 'tasks') {
+      await blockDraftRequestStorage(page);
+      await page.getByRole('button', { name: retryName, exact: true }).click();
+      await expect(page.getByText('This retry was not sent.', { exact: false })).toBeVisible();
+      await expect(page.getByText('may already have succeeded', { exact: false })).toBeVisible();
+      expect(keys).toHaveLength(1);
+      await restoreDraftRequestStorage(page);
+    }
     await page.getByRole('button', { name: retryName, exact: true }).click();
     await expect(page).toHaveURL(new URL('/' + surface.path + '/' + ids[0], page.url()).href);
     expect(keys).toHaveLength(2);
@@ -1721,8 +1762,10 @@ async function holdPlanningHandoff(page: Page) {
         }),
   );
   await revalidateOnVisibility(page, '/api/v1/me');
+  const dialog = page.getByRole('dialog', { name: 'Finish shared Glide sign-in', exact: true });
+  await expect(dialog).toBeVisible();
   await expect(
-    page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
+    dialog.getByRole('link', { name: 'Sign in in another tab', exact: true }),
   ).toBeVisible();
   expect(page.url()).toBe(originalUrl);
   expect(
@@ -1734,12 +1777,85 @@ async function holdPlanningHandoff(page: Page) {
   expect(dialogs).toBe(0);
   return async () => {
     ready = true; // Synthetic readiness after the same account finishes sign-in in another tab.
-    await page.getByRole('button', { name: 'Check this tab’s session', exact: true }).click();
-    await expect(
-      page.getByRole('heading', { name: 'Sign in without leaving your open work' }),
-    ).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Check this tab’s session', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(page.url()).toBe(originalUrl);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { planningGuardDocument: string }).planningGuardDocument,
+      ),
+    ).toBe(marker);
   };
 }
+
+async function reopenPlanThroughList(page: Page, id: string) {
+  // Programmatic activation exercises the router without a focus change that would
+  // itself commit the title before this retained-draft boundary is observed.
+  await page
+    .getByRole('button', { name: 'Back to projects', exact: true })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page).toHaveURL(/\/projects$/);
+  await page.locator('a[href="/projects/' + id + '"]').click();
+  await expect(page).toHaveURL(new RegExp('/projects/' + id + '$'));
+}
+test('an old planning PATCH cannot clear newer page-only work after a route remount', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Planning asynchronous ownership recovery is new');
+  await login(page);
+  const catalog = (await (await page.request.get('/api/v1/catalog')).json()) as {
+    teams: { id: string }[];
+  };
+  const seeded = await page.request.post('/api/v1/projects', {
+    headers: { 'x-tickets-csrf': '1' },
+    data: { name: 'Planning ownership ' + crypto.randomUUID(), team_ids: [catalog.teams[0].id] },
+  });
+  expect(seeded.status()).toBe(201);
+  const project = (await seeded.json()) as { id: string };
+  await page.goto('/projects/' + project.id);
+  await blockDraftRequestStorage(page);
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  let release: () => void = () => {},
+    committed = false,
+    patchCalls = 0;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/v1/projects/' + project.id, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    patchCalls++;
+    if (patchCalls !== 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    committed = true;
+    await held;
+    return route.fulfill({ response });
+  });
+  try {
+    await title.fill('Earlier editor save A');
+    await title.press('Enter');
+    await expect.poll(() => committed).toBe(true);
+    await reopenPlanThroughList(page, project.id);
+    await title.fill('Newer page-only work B');
+    const settled = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname === '/api/v1/projects/' + project.id,
+    );
+    release();
+    await (await settled).finished();
+    await expect(title).toHaveValue('Newer page-only work B');
+    expect(patchCalls).toBe(1);
+    const resume = await holdPlanningHandoff(page);
+    await resume();
+    await expect(title).toHaveValue('Newer page-only work B');
+    await reopenPlanThroughList(page, project.id);
+    await expect(title).toHaveValue('Newer page-only work B');
+    await restoreDraftRequestStorage(page);
+  } finally {
+    release();
+  }
+});
 
 for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) {
   test(`${surface.noun} creation sends nothing until the exact frozen attempt is stored`, async ({
@@ -1960,12 +2076,27 @@ test('an unrelated subscription request cannot lock or mislabel the link dialog'
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('Wait for the result', { exact: false })).toHaveCount(0);
   await expect(
-    dialog.getByText('Another task action is finishing.', { exact: false }),
+    dialog.getByText('Waiting for the subscription change.', { exact: false }),
   ).toBeVisible();
   await expect(
     dialog.getByRole('textbox', { name: 'Target task key', exact: true }),
   ).toBeDisabled();
   await expect(dialog.getByRole('button', { name: 'Link task', exact: true })).toBeDisabled();
+  await page.route('**' + issuePath, (route) =>
+    route.request().method() === 'GET'
+      ? route.fulfill({
+          status: 404,
+          json: { error: { code: 'NOT_FOUND', message: 'Synthetic task unavailable' } },
+        })
+      : route.continue(),
+  );
+  await revalidateOnVisibility(page, issuePath);
+  await expect(
+    dialog.getByText('Linking is paused because this task cannot be confirmed.', { exact: false }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText('Waiting for the subscription change.', { exact: false }),
+  ).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   const finished = page.waitForResponse(

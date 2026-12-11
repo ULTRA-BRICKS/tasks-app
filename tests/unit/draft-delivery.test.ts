@@ -541,6 +541,63 @@ function checkSelectiveReceiptCleanup(session: MemoryStorage, durable: MemorySto
     expect(freshPersistence().getItem(key)).toBeNull();
   }
 }
+function checkReceiptOnlyCleanup(session: MemoryStorage, durable: MemoryStorage) {
+  for (const blocked of ['session', 'durable']) {
+    const owner = { workspace_id: 'receipt-only-cleanup', id: blocked },
+      key = `input-draft:${owner.workspace_id}:${owner.id}:comment`;
+    const { ancestor, receipt, slot } = receiptFixture(key);
+    const removed: RecoveryDraft = {
+      ...receipt,
+      writer: 'removed-receipt',
+      clock: { ...receipt.clock, removed: 1 },
+      acknowledgedValue: 'Private content retained by an old receipt',
+    };
+    const retained: RecoveryDraft = {
+      ...receipt,
+      writer: 'retained-receipt',
+      clock: { ...receipt.clock, retained: 1 },
+    };
+    putRecovery(durable, ancestor);
+    putRecovery(durable, removed);
+    putRecovery(durable, retained);
+    session.setItem(key, JSON.stringify(blocked === 'session' ? retained : removed));
+    if (blocked === 'session') session.failedRemovals.add(key);
+    else durable.failedRemovals.add(slot(retained.writer));
+    const first = freshPersistence();
+    expect(first.getItem(key)).toBeNull();
+    expect(() => first.removeLocalCopies(owner, true)).toThrow('could not be removed');
+    expect(durable.getItem(slot(ancestor.writer))).toBeNull();
+    expect(durable.getItem(slot(removed.writer))).toBeNull();
+    for (const recover of [
+      () => first.retryRecoveryHistory(owner),
+      () => first.list(owner),
+      () => first.getItem(key),
+      () => first.retryRecoveryHistory(owner),
+    ]) {
+      expect(first.hasPendingRecoveryHistory(owner)).toBe(false);
+      expect(first.hasMemoryOnly()).toBe(false);
+      const leaving = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(false);
+      recover();
+      expect(durable.getItem(slot(removed.writer))).toBeNull();
+      expect(durable.getItem(slot(retained.writer))).toBe(
+        blocked === 'durable' ? JSON.stringify(retained) : null,
+      );
+      expect(session.getItem(key)).toBe(blocked === 'session' ? JSON.stringify(retained) : null);
+    }
+    expect(first.hasMemoryOnly()).toBe(false);
+    first.setItem(key, 'Fresh work after explicit cleanup');
+    const fresh = first.capture(key)!;
+    expect(fresh.value).toBe('Fresh work after explicit cleanup');
+    first.acknowledge(fresh);
+    expect(first.getItem(key)).toBeNull();
+    expect(first.hasPendingRecoveryHistory(owner)).toBe(false);
+    session.failedRemovals.clear();
+    durable.failedRemovals.clear();
+    first.removeLocalCopies(owner);
+  }
+}
 function checkReceiptPromotionAcrossTabs(session: MemoryStorage, durable: MemoryStorage) {
   for (const useEvent of [true, false]) {
     const owner = { workspace_id: 'receipt-promotion', id: String(useEvent) },
@@ -623,6 +680,7 @@ function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStora
     for (const concurrent of [false, true]) checkSessionReceiptCase(session, durable, concurrent);
     checkInventoryKinds(session, durable);
     checkSelectiveReceiptCleanup(session, durable);
+    checkReceiptOnlyCleanup(session, durable);
     checkReceiptPromotionAcrossTabs(session, durable);
     checkPlanningPageProtection();
   } finally {

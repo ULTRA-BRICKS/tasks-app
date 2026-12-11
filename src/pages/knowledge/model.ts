@@ -5,6 +5,10 @@ import {
   isCreateValidationError,
   assertCreateResult,
   createStorageMessage,
+  initialCreationOutcome,
+  resumedCreationOutcome,
+  creationFailureOutcome,
+  type CreationOutcome,
   api,
   ApiError,
   errorMessage,
@@ -81,7 +85,11 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     [error, setError] = useState(''),
     [storageError, setStorageError] = useState(false),
     [conflict, setConflict] = useState<Knowledge | null>(null);
+  const [creationOutcome, setCreationOutcome] = useState<CreationOutcome>(() =>
+    initialCreationOutcome(Boolean(draft.attempt)),
+  );
   const current = useRef(draft),
+    mayHaveSent = useRef(Boolean(draft.attempt)),
     mounted = useRef(true),
     locked = useRef(false),
     requested = useRef(false),
@@ -93,6 +101,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     mounted.current = true;
     // Activity reconnects this retained editor after hidden requests may have settled.
     setBusy(locked.current);
+    setCreationOutcome((outcome) => resumedCreationOutcome(outcome, locked.current));
     if (!locked.current) setArchiving(false);
     return () => {
       mounted.current = false;
@@ -160,6 +169,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
             project_ids: sent.project_ids,
           };
     if (!row) {
+      if (!sent.attempt) mayHaveSent.current = false;
       const attempt = sent.attempt ?? { key: crypto.randomUUID(), input };
       change({ attempt });
       sent = { ...current.current };
@@ -170,6 +180,10 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     if (!row && !draftPersistence.isStored(key, JSON.stringify(sent))) {
       setStorageError(true);
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
+    }
+    if (!row) {
+      mayHaveSent.current = true;
+      setCreationOutcome('sending');
     }
     return api<Knowledge>('/v1/' + kind + (row ? '/' + row.id : ''), {
       method: row ? 'PATCH' : 'POST',
@@ -198,6 +212,8 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     setError('');
     setConflict(null);
     if (!row) {
+      setCreationOutcome('idle');
+      mayHaveSent.current = false;
       void navigate('/' + kind + '/' + result.id, { replace: true });
       return false;
     }
@@ -205,6 +221,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
   }
   function saveFailure(failure: unknown) {
     if (!mounted.current) return;
+    if (!row) setCreationOutcome(creationFailureOutcome(failure, mayHaveSent.current));
     setError(errorMessage(failure));
     if (failure instanceof ApiError && failure.status === 409 && failure.details?.current)
       setConflict(failure.details.current as Knowledge);
@@ -265,6 +282,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
   return {
     archive,
     archiving,
+    creationOutcome,
     draft,
     dirty,
     busy,

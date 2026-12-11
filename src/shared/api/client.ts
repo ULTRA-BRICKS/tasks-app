@@ -1,5 +1,4 @@
-import type { Actor } from '@tickets/contracts';
-import { isUuid } from '../../../packages/contracts/uuid.mjs';
+import { isUuid, type Actor } from '@tickets/contracts';
 
 export class ApiError extends Error {
   constructor(
@@ -66,6 +65,33 @@ export function assertCreateResult(value: unknown, nameField: 'title' | 'name'):
 }
 export const createRetryMessage =
   'Creation may already have succeeded. Retry sends the same request; editing is paused to avoid duplicates.';
+export type CreationOutcome = 'idle' | 'sending' | 'not-sent' | 'retry-not-sent' | 'unconfirmed';
+export const initialCreationOutcome = (attempt: boolean): CreationOutcome =>
+  attempt ? 'unconfirmed' : 'idle';
+export const resumedCreationOutcome = (
+  outcome: CreationOutcome,
+  pending: boolean,
+): CreationOutcome => (outcome === 'sending' && !pending ? 'unconfirmed' : outcome);
+export function creationFailureOutcome(error: unknown, mayHaveSent: boolean): CreationOutcome {
+  if (isCreateValidationError(error)) return 'idle';
+  if (error instanceof ApiError && error.code === 'CREATE_STORAGE_UNAVAILABLE')
+    return mayHaveSent ? 'retry-not-sent' : 'not-sent';
+  return 'unconfirmed';
+}
+export function creationOutcomeMessage(outcome: CreationOutcome) {
+  switch (outcome) {
+    case 'sending':
+      return 'Creating. Wait for the result before retrying.';
+    case 'not-sent':
+      return 'This attempt was not sent. Retry creation after browser storage is available.';
+    case 'retry-not-sent':
+      return 'This retry was not sent. ' + createRetryMessage;
+    case 'unconfirmed':
+      return createRetryMessage;
+    default:
+      return '';
+  }
+}
 export const createStorageMessage =
   'Creation is paused until this exact request can be saved in browser storage. Keep this page open and retry creation when storage is available.';
 

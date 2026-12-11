@@ -3,6 +3,9 @@ import { rejection } from './rejection.mjs';
 import { test, expect } from 'bun:test';
 import {
   assertCreateResult,
+  creationFailureOutcome,
+  creationOutcomeMessage,
+  resumedCreationOutcome,
   ApiError,
   isCreateValidationError,
   createApiClient,
@@ -499,4 +502,18 @@ test('the native body reader emits the exact oversized-create envelope', async (
     ),
   );
   expect(failure).toMatchObject({ status: 413, code: 'BODY_TOO_LARGE' });
+});
+
+test('creation recovery distinguishes a blocked first send from an unresolved earlier send', () => {
+  const storage = new ApiError(
+    0,
+    'CREATE_STORAGE_UNAVAILABLE',
+    'Display wording is not a state discriminator',
+  );
+  expect(creationFailureOutcome(storage, false)).toBe('not-sent');
+  expect(creationFailureOutcome(storage, true)).toBe('retry-not-sent');
+  expect(creationOutcomeMessage('retry-not-sent')).toContain('Creation may already have succeeded');
+  expect(creationOutcomeMessage('sending')).not.toContain('Retry sends');
+  expect(resumedCreationOutcome('sending', false)).toBe('unconfirmed');
+  expect(resumedCreationOutcome('sending', true)).toBe('sending');
 });

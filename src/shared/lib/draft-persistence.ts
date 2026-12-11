@@ -19,6 +19,9 @@ const memory = new Map<string, RecoveryDraft | null>();
 const legacyAnchors = new Map<string, RecoveryDraft>();
 const problems = new Map<string, string>();
 const memoryOnly = new Set<string>();
+// Once explicit cleanup removed every stored body, a failed receipt deletion must
+// not republish that history later in this document. Keep only identity and clock.
+const discardedReceipts = new Set<string>();
 // Planning keeps its existing sessionStorage backend; this document-only fallback
 // survives authentication hiding and same-document navigation when that backend fails.
 const pageOnlyDrafts = new Map<string, string>();
@@ -103,7 +106,24 @@ function valid(value: unknown): value is RecoveryDraft {
 function physical(key: string, page = writer) {
   return prefix + encodeURIComponent(key) + ':' + page;
 }
+function receiptMarker(item: RecoveryDraft) {
+  const clock = clockOf(item);
+  return JSON.stringify([
+    item.key,
+    item.writer,
+    Object.keys(clock)
+      .sort()
+      .map((page) => [page, clock[page]]),
+  ]);
+}
+function discardReceipt(item: RecoveryDraft | undefined) {
+  if (item?.value === null) discardedReceipts.add(receiptMarker(item));
+}
+function receiptWasDiscarded(item: RecoveryDraft) {
+  return item.value === null && discardedReceipts.has(receiptMarker(item));
+}
 function indexRecord(item: RecoveryDraft) {
+  if (receiptWasDiscarded(item)) return;
   let copies = byKey.get(item.key);
   if (!copies) {
     copies = new Map();
@@ -236,6 +256,7 @@ function readMirror(key: string, raw: string) {
     /* Legacy text. */
   }
   if (!valid(parsed) || parsed.key !== key) return legacyMirror(key, raw);
+  if (receiptWasDiscarded(parsed)) return reconcileMirror(parsed, copies(key));
   const available = copies(key);
   rememberMirrorReceipt(parsed, available);
   indexRecord(parsed); // Keep the mirror's causal evidence for recovery-list queries too.
@@ -583,13 +604,15 @@ function removeStoredCopy(
   receiptsOnly: boolean,
 ) {
   if (durable ? !name.startsWith(prefix) : !draftBelongsTo(name, owner)) return;
-  const item = parsedRecord(store.getItem(name));
+  const parsed = parsedRecord(store.getItem(name));
+  const item = durable || parsed?.key === name ? parsed : null;
   if (
     durable &&
     (!item || name !== physical(item.key, item.writer) || !draftBelongsTo(item.key, owner))
   )
     return;
   if ((item?.value === null) !== receiptsOnly) return;
+  if (receiptsOnly && item) discardReceipt(item);
   store.removeItem(name);
   if (store.getItem(name) !== null) throw new Error('Stored draft removal was not confirmed');
 }
@@ -607,8 +630,9 @@ function removeStoredPhase(owner: DraftOwner, receiptsOnly: boolean) {
 function removeStoredCopies(owner: DraftOwner) {
   // A receipt may suppress a body in either store. Keep every physical receipt
   // until all covered local and current-tab bodies have been confirmed removed.
-  if (!removeStoredPhase(owner, false)) return false;
-  return removeStoredPhase(owner, true);
+  const bodiesRemoved = removeStoredPhase(owner, false);
+  const receiptsRemoved = bodiesRemoved && removeStoredPhase(owner, true);
+  return { bodiesRemoved, receiptsRemoved };
 }
 function scanStoredDrafts(owner: DraftOwner) {
   const copies = new Map<string, RecoveryDraft[]>(),
@@ -672,16 +696,26 @@ function savedDraftInventory(owner: DraftOwner) {
   }
   return { kinds: [...kinds].sort(), complete };
 }
-function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, cleanupComplete: boolean) {
+function cleanupReceiptState(
+  key: string,
+  current: RecoveryDraft | null | undefined,
+  bodiesRemoved: boolean,
+) {
+  const copies = byKey.get(key)?.values() ?? [];
+  if (!bodiesRemoved) return [...copies].filter((item) => item.value === null);
+  for (const item of copies) discardReceipt(item);
+  discardReceipt(current ?? undefined);
+  discardReceipt(legacyAnchors.get(key));
+  return [];
+}
+function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, bodiesRemoved: boolean) {
   const current = memory.get(key);
-  const receipts = cleanupComplete
-    ? []
-    : [...(byKey.get(key)?.values() ?? [])].filter((item) => item.value === null);
-  if (preserveMemoryOnly && memoryOnly.has(key) && (current?.value != null || !cleanupComplete)) {
+  const receipts = cleanupReceiptState(key, current, bodiesRemoved);
+  if (preserveMemoryOnly && memoryOnly.has(key) && (current?.value != null || !bodiesRemoved)) {
     byKey.delete(key);
     if (current) indexRecord(current);
     for (const receipt of receipts) indexRecord(receipt);
-    if (legacyAnchors.get(key)?.value !== null) legacyAnchors.delete(key);
+    if (bodiesRemoved || legacyAnchors.get(key)?.value !== null) legacyAnchors.delete(key);
     return;
   }
   memory.delete(key);
@@ -769,10 +803,12 @@ export const draftPersistence = {
   },
   removeLocalCopies: (owner: DraftOwner, preserveMemoryOnly = false) => {
     // Explicit recovery deletion or confirmed logout of this exact mapped actor; never autosave.
-    const complete = removeStoredCopies(owner);
+    const cleanup = removeStoredCopies(owner);
+    const complete = cleanup.bodiesRemoved && cleanup.receiptsRemoved;
     if (!complete) indexed = false; // A later same-document login must reread surviving disk copies.
     for (const key of new Set([...memory.keys(), ...byKey.keys()]))
-      if (draftBelongsTo(key, owner)) forgetLocalCopy(key, preserveMemoryOnly, complete);
+      if (draftBelongsTo(key, owner))
+        forgetLocalCopy(key, preserveMemoryOnly, cleanup.bodiesRemoved);
     if (!preserveMemoryOnly)
       for (const key of pageOnlyDrafts.keys())
         if (draftBelongsTo(key, owner)) pageOnlyDrafts.delete(key);

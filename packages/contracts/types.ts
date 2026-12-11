@@ -1,3 +1,4 @@
+export { isUuid } from './uuid.mjs';
 export type Id = string;
 export type DateOnly = string;
 export type Role = 'owner' | 'admin' | 'member' | 'viewer';

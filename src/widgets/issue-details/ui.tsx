@@ -474,6 +474,12 @@ type TaskAction = {
   pendingRelation: { current: Extract<TaskActionInput, { kind: 'relation' }> | null };
   mutate: (input: TaskActionInput) => void;
 };
+function taskActionWaitLabel(action?: TaskActionInput) {
+  if (action?.kind === 'subscription') return 'Waiting for the subscription change.';
+  if (action?.kind === 'export') return 'Waiting for the GitHub export request.';
+  if (action?.kind === 'unlink') return 'Waiting for the existing link to be removed.';
+  return 'Waiting for another task action to finish.';
+}
 function TaskRelationDialog({
   open,
   onOpenChange,
@@ -519,11 +525,8 @@ function TaskRelationDialog({
           closing this dialog.
         </output>
       )}
-      {action.isPending && !submission && (
-        <output>
-          Another task action is finishing. Linking will be available when it completes. You can
-          close this dialog.
-        </output>
+      {action.isPending && !submission && !readOnly && (
+        <output>{taskActionWaitLabel(action.variables)} You can close this dialog.</output>
       )}
       {readOnly && !submission && (
         <output>
