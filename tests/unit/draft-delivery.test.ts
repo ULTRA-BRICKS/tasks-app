@@ -700,6 +700,20 @@ function checkPlanningPageProtection() {
   sessionStorage.setItem(key, 'Newer stored B');
   first.setPageOnlyDraft(key, value);
   expect(first.getPageOnlyPredecessor(key, value)).toBe('Known predecessor C');
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('different-copy');
+  expect(sessionStorage.getItem(key)).toBe('Newer stored B');
+  expect(first.getPageOnlyDraft(key)).toBe(value);
+  const store = sessionStorage as MemoryStorage;
+  store.setItem(key, 'Known predecessor C');
+  store.failedRemovals.add(key);
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('storage-unavailable');
+  expect(first.getPageOnlyDraft(key)).toBe(value);
+  expect(store.getItem(key)).toBe('Known predecessor C');
+  store.failedRemovals.clear();
+  store.failReads = true;
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('storage-unavailable');
+  store.failReads = false;
+  expect(first.getPageOnlyPredecessor(key, value)).toBe('Known predecessor C');
   expect(first.hasMemoryOnly()).toBe(true);
   const leaving = new Event('beforeunload', { cancelable: true });
   window.dispatchEvent(leaving);
@@ -707,10 +721,17 @@ function checkPlanningPageProtection() {
   first.removeLocalCopies(owner, true);
   expect(first.getPageOnlyDraft(key)).toBe(value);
   expect(first.hasMemoryOnly()).toBe(true);
-  first.setPageOnlyDraft(key, null);
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('cleared');
+  expect(sessionStorage.getItem(key)).toBeNull();
+  expect(first.getPageOnlyDraft(key)).toBeUndefined();
   expect(first.getPageOnlyPredecessor(key, value)).toBeUndefined();
   expect(first.hasMemoryOnly()).toBe(false);
-  sessionStorage.removeItem(key);
+  store.setItem(key, 'Newer stored B');
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('different-copy');
+  expect(store.getItem(key)).toBe('Newer stored B');
+  store.setItem(key, value);
+  expect(first.removeConfirmedPageCopy(key, value)).toBe('cleared');
+  expect(store.getItem(key)).toBeNull();
 }
 function checkInventoryKinds(session: MemoryStorage, durable: MemoryStorage) {
   const owner = { workspace_id: 'inventory', id: 'owner' };

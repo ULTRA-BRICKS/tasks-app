@@ -33,6 +33,7 @@ import { ApiError, errorMessage } from '@/shared/api/client';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
 import './styles.css';
 import './session-recovery.css';
+import './planning-conflict.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

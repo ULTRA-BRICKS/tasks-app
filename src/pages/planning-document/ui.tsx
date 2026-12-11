@@ -1,4 +1,5 @@
-import { personOptions, canonicalPersonValue } from '@/shared/lib/people';
+import { personOptions, canonicalPersonValue, selectedPerson } from '@/shared/lib/people';
+import { PlanConflictComparison } from './conflict-comparison';
 import { mergeVersioned } from '@/shared/lib/versioned';
 import { draftPersistence } from '@/shared/lib/draft-persistence';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -85,21 +86,16 @@ function exactPlanDraftStored(key: string, draft: Draft) {
 function storedPlanDraft(key: string) {
   return draftPersistence.getPageOnlyDraft(key) ?? sessionStorage.getItem(key) ?? 'null';
 }
-function forgetConfirmedPlanDraft(key: string, sent: Draft) {
-  const confirmed = JSON.stringify(sent);
-  const pageOnly = draftPersistence.getPageOnlyDraft(key);
-  const shadow = pageOnly === confirmed;
-  const predecessor = draftPersistence.getPageOnlyPredecessor(key, confirmed);
+function hasPlanDraftCopy(key: string) {
+  if (draftPersistence.getPageOnlyDraft(key) !== undefined) return true;
   try {
-    const stored = sessionStorage.getItem(key);
-    if (stored === confirmed || (shadow && predecessor !== undefined && stored === predecessor)) {
-      if (stored !== null) sessionStorage.removeItem(key);
-    } else if (shadow && predecessor === undefined && stored !== null) return false;
+    return sessionStorage.getItem(key) !== null;
   } catch {
-    return false; // Keep the exact page-only shadow/proof until stored cleanup is confirmed.
+    return true;
   }
-  if (shadow) draftPersistence.setPageOnlyDraft(key, null);
-  return shadow || pageOnly === undefined; // A different protected copy remains untouched.
+}
+function forgetConfirmedPlanDraft(key: string, sent: Draft) {
+  return draftPersistence.removeConfirmedPageCopy(key, JSON.stringify(sent)) === 'cleared';
 }
 function planPayload(
   kind: 'projects' | 'cycles',
@@ -329,6 +325,7 @@ function PlanEditor({
             : 'previous page',
       }
     : { to: '/' + kind, state: undefined, label: kind };
+  const [restoredCopy] = useState(() => Boolean(existing) && hasPlanDraftCopy(storageKey));
   const [draft, setDraft] = useState<Draft>(() => {
     try {
       const saved = JSON.parse(storedPlanDraft(storageKey)) as Draft | null;
@@ -346,7 +343,7 @@ function PlanEditor({
   const current = useRef(draft),
     version = useRef(draft.version),
     mounted = useRef(true),
-    verificationNeeded = useRef(false),
+    verificationNeeded = useRef(restoredCopy),
     checking = useRef(false),
     checkRequested = useRef(false),
     checkedVersion = useRef(draft.version),
@@ -358,7 +355,7 @@ function PlanEditor({
     latestServer = useRef(existing);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<string | null>(null),
-    [unconfirmed, setUnconfirmed] = useState(false),
+    [unconfirmed, setUnconfirmed] = useState(restoredCopy),
     [cleanupBlocked, setCleanupBlocked] = useState(false),
     [conflict, setConflict] = useState<Plan | null>(null),
     [storageError, setStorageError] = useState(
@@ -374,7 +371,9 @@ function PlanEditor({
       server.version <= version.current ||
       unsaved.current ||
       editing.current ||
-      lock.current
+      lock.current ||
+      verificationNeeded.current ||
+      hasPlanDraftCopy(storageKey)
     )
       return;
     const next = serverPlan(server, current.current);
@@ -382,7 +381,7 @@ function PlanEditor({
     version.current = server.version;
     current.current = next;
     setDraft(next);
-  }, []);
+  }, [storageKey]);
   function change(patch: Partial<Draft>) {
     const next = { ...current.current, ...patch, version: patch.version ?? version.current };
     setCleanupBlocked(false);
@@ -396,7 +395,9 @@ function PlanEditor({
     } catch {
       draftPersistence.setPageOnlyDraft(
         storageKey,
-        unsaved.current || next.attempt ? JSON.stringify(next) : null,
+        unsaved.current || next.attempt || lock.current || verificationNeeded.current
+          ? JSON.stringify(next)
+          : null,
       );
       setStorageError(true);
     }
@@ -498,22 +499,42 @@ function PlanEditor({
     setStorageError(!complete);
     setCleanupBlocked(!complete);
   }
+  function newestKnownVersion() {
+    const cached = client.getQueryData<Plan[]>([kind])?.find((row) => row.id === existing?.id);
+    return Math.max(version.current, latestServer.current?.version ?? 0, cached?.version ?? 0);
+  }
   function reconcileFreshPlan(server: Plan, matches: boolean) {
-    if (server.version < version.current || lock.current) return;
-    if (matches) adoptCleanDraft(serverPlan(server, current.current));
-    else if (verificationNeeded.current || cleanupBlocked) {
-      setConflict(server);
-      setError(
-        'The current server content differs from this local draft. Review the server version before replacing either copy.',
-      );
+    if (server.version < newestKnownVersion() || lock.current) return;
+    // A matching old base cannot prove a delayed PATCH has finished. Only a
+    // newer server version can retire an uncertain/restored copy automatically.
+    // Keep the raw draft version here: cleanup retries retain that exact identity.
+    const needsConfirmation = verificationNeeded.current || cleanupBlocked;
+    if (matches && (!needsConfirmation || server.version > current.current.version)) {
+      adoptCleanDraft(serverPlan(server, current.current));
+      return;
     }
+    if (!needsConfirmation) return;
+    setConflict(server);
+    setError(
+      matches
+        ? 'These fields match, but the previous save is still unconfirmed. Choose which copy to keep before sending another change.'
+        : 'The current server content differs from this local draft. Review the server version before replacing either copy.',
+    );
   }
   async function readSavedChanges() {
     try {
       const rows = await api<Plan[]>('/v1/' + kind);
       const server = rows.find((row) => row.id === existing?.id);
-      if (!mounted.current || !server) return;
+      if (!mounted.current) return;
+      if (!server)
+        throw new ApiError(
+          404,
+          'PLAN_READ_UNAVAILABLE',
+          'This item is no longer available. Your local draft is kept.',
+        );
       const matches = checkedPlanPayload(kind, current.current, server);
+      // A cached newer version can reject this response; it cannot confirm local work.
+      if (server.version < newestKnownVersion()) return;
       checkedVersion.current = Math.max(checkedVersion.current, server.version);
       if (!latestServer.current || server.version >= latestServer.current.version)
         latestServer.current = server;
@@ -522,7 +543,7 @@ function PlanEditor({
         old?.map((row) => (row.id === server.id ? mergeVersioned(row, server) : row)),
       );
     } catch (failure) {
-      if (mounted.current && verificationNeeded.current)
+      if (mounted.current && (verificationNeeded.current || cleanupBlocked))
         setError('Could not check the saved changes. Your draft is kept. ' + errorMessage(failure));
     }
   }
@@ -544,7 +565,7 @@ function PlanEditor({
     if (existing && (!latestServer.current || existing.version >= latestServer.current.version))
       latestServer.current = existing;
     syncClean();
-    if (existing && unsaved.current && existing.version > checkedVersion.current && !lock.current)
+    if (existing && existing.version > checkedVersion.current && !lock.current)
       void checkSavedChanges();
   });
   useEffect(() => {
@@ -557,9 +578,9 @@ function PlanEditor({
     setUnconfirmed(verificationNeeded.current);
     if (verificationNeeded.current)
       setError(
-        'The save result is unconfirmed. Your draft is kept while the current server state is checked.',
+        'This local draft needs confirmation. It is kept while the current server state is checked.',
       );
-    if (existing && (unsaved.current || verificationNeeded.current)) void checkSavedChanges();
+    if (existing) void checkSavedChanges();
   });
   useEffect(() => {
     mounted.current = true;
@@ -608,7 +629,7 @@ function PlanEditor({
       return;
     }
     if (existing && !unsaved.current) {
-      syncClean();
+      void checkSavedChanges();
       return;
     }
     requested.current = true;
@@ -669,6 +690,27 @@ function PlanEditor({
     draftPersistence.setPageOnlyDraft(storageKey, null);
     setConflict(null);
     setError(null);
+  }
+  function retryLocalDraft(server: Plan) {
+    if (
+      busy ||
+      !window.confirm(
+        'Replace the server fields with your local draft? Other newer edits will still cause a conflict.',
+      )
+    )
+      return;
+    verificationNeeded.current = false;
+    setUnconfirmed(false);
+    version.current = server.version;
+    latestServer.current = server;
+    base.current = planDraft(server, current.current.team);
+    change({ version: server.version });
+    // This is an explicit write decision, including an intentional revert that
+    // equals the old base. A blur or a check never makes this decision for them.
+    unsaved.current = true;
+    setConflict(null);
+    setError(null);
+    void save();
   }
   function property(patch: Partial<Draft>) {
     change(patch);
@@ -777,40 +819,23 @@ function PlanEditor({
             check={() => void checkSavedChanges()}
           />
           {conflict && (
-            <section className="document-feedback" aria-label="Resolve conflict">
+            <section className="document-feedback plan-conflict" aria-label="Resolve conflict">
               <h3>Review the current server version</h3>
-              <p>
-                Your draft is unchanged. Server version {conflict.version}:{' '}
-                <strong>{conflict.name}</strong>
-              </p>
-              {conflict.description && (
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  {conflict.description}
-                </pre>
-              )}
-              <Button disabled={busy} onClick={() => applyServerVersion(conflict)}>
-                Use server version
-              </Button>
-              <Button
-                disabled={busy}
-                variant="ghost"
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      'Replace the server fields with your local draft? Other newer edits will still cause a conflict.',
-                    )
-                  )
-                    return;
-                  verificationNeeded.current = false;
-                  setUnconfirmed(false);
-                  version.current = conflict.version;
-                  change({ version: conflict.version });
-                  setConflict(null);
-                  void save();
-                }}
-              >
-                Keep my draft and retry
-              </Button>
+              <p>Your draft is unchanged. Compare it with server version {conflict.version}.</p>
+              <PlanConflictComparison
+                kind={kind}
+                local={planPayload(kind, draft, false)}
+                server={planPayload(kind, serverPlan(conflict, draft), false)}
+                personLabel={(id) => selectedPerson(catalog, id)?.name}
+              />
+              <div className="plan-conflict-actions">
+                <Button disabled={busy} onClick={() => applyServerVersion(conflict)}>
+                  Use server version
+                </Button>
+                <Button disabled={busy} variant="ghost" onClick={() => retryLocalDraft(conflict)}>
+                  Keep my draft and retry
+                </Button>
+              </div>
             </section>
           )}
           <PlanStorageWarning

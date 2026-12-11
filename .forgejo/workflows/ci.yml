@@ -335,7 +335,7 @@ jobs:
         run: bun tests/runtime-glide-upgrade.mjs ../baseline/dist
         working-directory: candidate
       - name: Run focused candidate shared sign-in browser checks
-        run: bun run test:e2e tests/e2e/glide-signin.spec.ts tests/e2e/inline.spec.ts:360
+        run: bun run test:e2e tests/e2e/glide-signin.spec.ts tests/e2e/glide-planning-conflict.spec.ts tests/e2e/inline.spec.ts:360
         working-directory: candidate
         env:
           GLIDE_SIGNIN_EVIDENCE_PHASE: after

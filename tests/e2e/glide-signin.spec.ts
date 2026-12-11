@@ -1878,6 +1878,7 @@ for (const recovery of [
   'route navigation',
   'reopen before commit',
   'same-account recovery',
+  'cleanup failure before reopen',
 ] as const) {
   test(`a confirmed planning PATCH releases its own recovery after ${recovery}`, async ({
     page,
@@ -1919,6 +1920,29 @@ for (const recovery of [
     expect((JSON.parse(storedBefore![1]) as { name: string }).name).toBe(storedName);
     // Keep the physical C copy: failed writes of A must not hide this regression.
     await blockDraftRequestStorage(page, false);
+    if (recovery === 'cleanup failure before reopen')
+      await page.evaluate(([protectedKey, physicalCopy]) => {
+        const state = window as unknown as {
+          blockedPlanRemoval: boolean;
+          planRemovalFailures: number;
+        };
+        state.blockedPlanRemoval = true;
+        state.planRemovalFailures = 0;
+        const removeSession = Storage.prototype.removeItem.bind(sessionStorage),
+          removeLocal = Storage.prototype.removeItem.bind(localStorage);
+        Storage.prototype.removeItem = function (key) {
+          if (
+            this === sessionStorage &&
+            key === protectedKey &&
+            this.getItem(key) === physicalCopy &&
+            state.blockedPlanRemoval
+          ) {
+            state.planRemovalFailures++;
+            throw new DOMException('Synthetic saved-draft removal failure', 'SecurityError');
+          }
+          return (this === localStorage ? removeLocal : removeSession)(key);
+        };
+      }, storedBefore!);
     let release: () => void = () => {},
       patchCalls = 0,
       unavailable = false;
@@ -1994,9 +2018,37 @@ for (const recovery of [
           name: string;
         }[];
         expect(refreshed.find((row) => row.id === project.id)?.name).toBe(savedName);
-      } else if (recovery === 'route navigation') {
+      } else if (recovery === 'route navigation' || recovery === 'cleanup failure before reopen') {
         await expect(projectLink).toContainText(savedName);
+        let freshCheck: Promise<import('@playwright/test').Response> | undefined;
+        if (recovery === 'cleanup failure before reopen') {
+          await expect
+            .poll(() =>
+              page.evaluate(
+                () => (window as unknown as { planRemovalFailures: number }).planRemovalFailures,
+              ),
+            )
+            .toBeGreaterThan(0);
+          expect(await page.evaluate((key) => sessionStorage.getItem(key), storedBefore![0])).toBe(
+            storedBefore![1],
+          );
+          // The list already holds A. Restoring removal before reopening must still
+          // trigger a fresh read and retire exact C; writes stay unavailable.
+          await page.evaluate(() => {
+            (window as unknown as { blockedPlanRemoval: boolean }).blockedPlanRemoval = false;
+          });
+          freshCheck = page.waitForResponse(
+            (response) =>
+              response.request().method() === 'GET' &&
+              new URL(response.url()).pathname === '/api/v1/projects' &&
+              response.status() === 200,
+          );
+        }
         await projectLink.click();
+        if (freshCheck) {
+          const refreshed = (await (await freshCheck).json()) as { id: string; name: string }[];
+          expect(refreshed.find((row) => row.id === project.id)?.name).toBe(savedName);
+        }
       }
       await expect(title).toBeVisible();
       await expect(title).toHaveValue(savedName);

@@ -35,6 +35,28 @@ function pageOnlyRecord(key: string, value: string): PageOnlyDraft {
     return { value }; // No claim about a stored predecessor when the read is unavailable.
   }
 }
+type PageCopyCleanup = 'cleared' | 'different-copy' | 'storage-unavailable';
+function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
+  const copy = pageOnlyDrafts.get(key),
+    shadow = copy?.value === value;
+  try {
+    const stored = sessionStorage.getItem(key);
+    if (
+      stored === value ||
+      (shadow && copy.predecessor !== undefined && stored === copy.predecessor)
+    ) {
+      if (stored !== null) sessionStorage.removeItem(key);
+    } else if (stored !== null) return 'different-copy';
+  } catch {
+    return 'storage-unavailable';
+  }
+  if (shadow) {
+    pageOnlyDrafts.delete(key);
+    syncUnloadWarning();
+    notify();
+  }
+  return copy && !shadow ? 'different-copy' : 'cleared';
+}
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {
   event.preventDefault();
@@ -739,6 +761,7 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, bodiesRemoved
 }
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0 || pageOnlyDrafts.size > 0,
+  removeConfirmedPageCopy,
   getPageOnlyDraft: (key: string) => pageOnlyDrafts.get(key)?.value,
   getPageOnlyPredecessor: (key: string, value: string) => {
     const copy = pageOnlyDrafts.get(key);
