@@ -17,15 +17,17 @@ export function Modal({
   description?: string;
   children: ReactNode;
   className?: string;
-  dismissible?: boolean;
+  dismissible?: boolean | (() => boolean);
 }) {
   const popup = useRef<HTMLDivElement>(null);
+  // A live predicate can guard an operation before its pending render reaches the dialog.
+  const canDismiss = typeof dismissible === 'function' ? dismissible : () => dismissible;
   return (
     <Dialog.Root
       open={open}
-      disablePointerDismissal={!dismissible}
+      disablePointerDismissal={!canDismiss()}
       onOpenChange={(next, details) => {
-        if (!next && !dismissible) details.cancel();
+        if (!next && !canDismiss()) details.cancel();
         else onOpenChange(next);
       }}
     >
@@ -41,7 +43,7 @@ export function Modal({
           >
             <div className="dialog-heading">
               <Dialog.Title className="dialog-title">{title}</Dialog.Title>
-              {dismissible && (
+              {canDismiss() && (
                 <Dialog.Close className="button button-ghost button-icon" aria-label="Close dialog">
                   <X size={16} />
                 </Dialog.Close>

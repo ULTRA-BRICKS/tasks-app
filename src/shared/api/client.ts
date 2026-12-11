@@ -29,6 +29,7 @@ const createValidationCodes = new Set([
   'HIERARCHY_CYCLE',
   'INVALID_DATES',
   'INVALID_PERSON',
+  'INVALID_REFERENCE',
   'NAME_REQUIRED',
   'TEAMS_REQUIRED',
   'IMAGE_PLACEMENT_REQUIRED',
@@ -38,9 +39,31 @@ export function isCreateValidationError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     ((error.status === 400 && error.code === 'INVALID_JSON') ||
+      (error.status === 413 && error.code === 'BODY_TOO_LARGE') ||
       (error.status === 422 && createValidationCodes.has(error.code)))
   );
 }
+
+/** A successful status is not proof that creation returned a usable native object. */
+export function assertCreateResult(value: unknown, nameField: 'title' | 'name'): void {
+  const item =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  if (
+    typeof item.id !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.id) ||
+    !Number.isSafeInteger(item.version) ||
+    Number(item.version) < 1 ||
+    typeof item[nameField] !== 'string' ||
+    !item[nameField].trim()
+  )
+    throw new ApiError(
+      0,
+      'INVALID_CREATE_RESPONSE',
+      'Creation could not be confirmed. Your draft and retry key are kept; retry creation to recover the result safely.',
+    );
+}
+export const createStorageMessage =
+  'Creation is paused until this exact request can be saved in browser storage. Keep this page open and retry creation when storage is available.';
 
 const publicPaths = new Set([
   '/v1/me',

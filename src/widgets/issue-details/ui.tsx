@@ -121,16 +121,15 @@ export function IssueDetails({ id, onClose }: { id: string; onClose: () => void 
     </section>
   );
 }
-function useTaskAction(
-  issue: IssueDetail,
-  lookupId: string,
-  target: string,
-  relationType: string,
-  onRelationCreated: () => void,
-) {
+type TaskActionInput =
+  | { kind: 'relation'; target: string; relationType: string }
+  | { kind: 'subscription' | 'export' }
+  | { kind: 'unlink'; data: string };
+function useTaskAction(issue: IssueDetail, lookupId: string, onRelationCreated: () => void) {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (input: { kind: string; data?: unknown }) => {
+  const pendingRelation = useRef<Extract<TaskActionInput, { kind: 'relation' }> | null>(null);
+  const mutation = useMutation({
+    mutationFn: async (input: TaskActionInput) => {
       assertTaskAvailable(client, issue.id);
       assertTaskAvailable(client, lookupId);
       if (input.kind === 'subscription')
@@ -138,12 +137,12 @@ function useTaskAction(
           method: issue.subscribed ? 'DELETE' : 'POST',
         });
       if (input.kind === 'relation') {
-        const other = await api<Issue>('/v1/issues/' + encodeURIComponent(target));
+        const other = await api<Issue>('/v1/issues/' + encodeURIComponent(input.target));
         assertTaskAvailable(client, issue.id);
         assertTaskAvailable(client, lookupId);
         return api(`/v1/issues/${issue.id}/relations`, {
           method: 'POST',
-          json: { target_id: other.id, type: relationType },
+          json: { target_id: other.id, type: input.relationType },
         });
       }
       if (input.kind === 'unlink') return api('/v1/relations/' + input.data, { method: 'DELETE' });
@@ -157,7 +156,20 @@ function useTaskAction(
         onRelationCreated();
       }
     },
+    onSettled: (_result, _error, variables) => {
+      if (pendingRelation.current === variables) pendingRelation.current = null;
+    },
   });
+  return {
+    ...mutation,
+    pendingRelation,
+    mutate: (input: TaskActionInput) => {
+      if (pendingRelation.current) return;
+      // Protect dismissal synchronously, before TanStack's pending notification renders.
+      if (input.kind === 'relation') pendingRelation.current = input;
+      mutation.mutate(input);
+    },
+  };
 }
 function TaskHeader({
   catalog,
@@ -282,7 +294,7 @@ function Editor({
     if (!dirty || window.confirm('Discard the local title and description edits?'))
       document.discard();
   }
-  const action = useTaskAction(issue, lookupId, target, relationType, () => {
+  const action = useTaskAction(issue, lookupId, () => {
     setRelationOpen(false);
     setTarget('');
   });
@@ -458,8 +470,9 @@ function Editor({
 type TaskAction = {
   isPending: boolean;
   error: unknown;
-  variables?: { kind: string; data?: unknown };
-  mutate: (input: { kind: string; data?: unknown }) => void;
+  variables?: TaskActionInput;
+  pendingRelation: { current: Extract<TaskActionInput, { kind: 'relation' }> | null };
+  mutate: (input: TaskActionInput) => void;
 };
 function TaskRelationDialog({
   open,
@@ -482,17 +495,30 @@ function TaskRelationDialog({
   onTypeChange: (value: string) => void;
   action: TaskAction;
 }) {
+  const submission = action.pendingRelation.current;
+  const relationship = submission
+    ? (
+        {
+          blocks: 'This task blocks',
+          related: 'Related to',
+          duplicates: 'This task duplicates',
+        } as Record<string, string>
+      )[submission.relationType]
+    : '';
   return (
     <Modal
       open={open}
       onOpenChange={onOpenChange}
       title="Link a task"
-      dismissible={!action.isPending}
+      dismissible={() => action.pendingRelation.current === null}
     >
-      {action.isPending && (
-        <output>Linking {target}. Wait for the result before closing this dialog.</output>
+      {submission && (
+        <output>
+          Linking {submission.target}. Relationship: {relationship}. Wait for the result before
+          closing this dialog.
+        </output>
       )}
-      {readOnly && (
+      {readOnly && !submission && (
         <output>
           {unavailable
             ? 'Linking is paused because this task cannot be confirmed. Your target and relationship direction are kept. Close this dialog and retry the task refresh.'
@@ -502,7 +528,8 @@ function TaskRelationDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!readOnly && !action.isPending) action.mutate({ kind: 'relation' });
+          if (!readOnly && !action.isPending)
+            action.mutate({ kind: 'relation', target: target.trim(), relationType });
         }}
         className="stack-form"
       >

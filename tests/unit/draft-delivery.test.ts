@@ -342,16 +342,18 @@ function checkOldReceiptCase(
   durable: MemoryStorage,
   concurrent: boolean,
   quota: boolean,
+  getFirst: boolean,
 ) {
   const { owner, key, original, mirror } = seedOldReceipt(
     session,
     durable,
-    `old-receipt-${concurrent}-${quota}`,
+    `old-receipt-${concurrent}-${quota}-${getFirst}`,
     concurrent,
   );
   durable.failWrites = quota;
   const first = freshPersistence();
-  // The first operation is a cold recovery listing, not hydration of this editor.
+  // Exercise both direct editor hydration and a cold recovery listing.
+  if (getFirst) expect(first.getItem(key)).toBe(concurrent ? 'concurrent C' : null);
   expect(first.list(owner).map((item) => item.value)).toEqual(concurrent ? ['concurrent C'] : []);
   if (quota) {
     expect(first.hasMemoryOnly()).toBe(true);
@@ -394,7 +396,9 @@ function checkOldReceiptCase(
 }
 function checkOldReceiptMigration(session: MemoryStorage, durable: MemoryStorage) {
   for (const concurrent of [false, true])
-    for (const quota of [false, true]) checkOldReceiptCase(session, durable, concurrent, quota);
+    for (const quota of [false, true])
+      for (const getFirst of [false, true])
+        checkOldReceiptCase(session, durable, concurrent, quota, getFirst);
 }
 function checkSubmittedReceiptClock(session: MemoryStorage, durable: MemoryStorage) {
   const key = 'ticket-new:submitted-clock:owner:delivery',
@@ -429,11 +433,78 @@ function checkSubmittedReceiptClock(session: MemoryStorage, durable: MemoryStora
   expect(final.list(owner)).toEqual([]);
   expect(final.getItem(key)).toBeNull();
 }
+function checkSessionReceiptCase(
+  session: MemoryStorage,
+  durable: MemoryStorage,
+  concurrent: boolean,
+) {
+  const owner = { workspace_id: 'session-receipt-' + concurrent, id: 'owner' };
+  const key = `ticket-new:${owner.workspace_id}:owner:delivery`;
+  const first = freshPersistence();
+  first.setItem(key, 'durable A');
+  const ancestor = first.capture(key)!;
+  if (concurrent)
+    putRecovery(durable, {
+      ...ancestor,
+      writer: 'independent',
+      clock: { independent: 1 },
+      value: 'independent C',
+      valueVersion: 'independent',
+    });
+  durable.failWrites = true;
+  first.setItem(key, 'submitted B');
+  const submitted = first.capture(key)!;
+  first.acknowledge(submitted);
+  const mirror = session.getItem(key)!;
+  expect((JSON.parse(mirror) as RecoveryDraft).value).toBeNull();
+  expect(first.hasPendingRecoveryHistory(owner)).toBe(true);
+  expect(first.hasMemoryOnly()).toBe(true);
+  const second = freshPersistence();
+  expect(second.getItem(key)).toBe(concurrent ? 'independent C' : null);
+  expect(session.getItem(key)).toBe(mirror);
+  expect(second.hasPendingRecoveryHistory(owner)).toBe(true);
+  expect(second.hasMemoryOnly()).toBe(true);
+  const third = freshPersistence();
+  expect(third.getItem(key)).toBe(concurrent ? 'independent C' : null);
+  durable.failWrites = false;
+  // Cover explicit recovery and a later write promoting the prior receipt first.
+  if (concurrent) third.retryRecoveryHistory(owner);
+  else third.setItem(key, 'next C edit');
+  expect(third.hasPendingRecoveryHistory(owner)).toBe(false);
+  expect(third.hasMemoryOnly()).toBe(false);
+  third.setItem(key, 'next C edit');
+  third.acknowledge(third.capture(key)!);
+  session.removeItem(key);
+  const reopened = freshPersistence();
+  expect(reopened.getItem(key)).toBeNull();
+  expect(reopened.list(owner)).toEqual([]);
+}
+function checkInventoryKinds(session: MemoryStorage, durable: MemoryStorage) {
+  const owner = { workspace_id: 'inventory', id: 'owner' };
+  const first = freshPersistence();
+  const key = 'input-draft:inventory:owner:' + encodeURIComponent('knowledge:documents:new');
+  first.setItem(key, 'document');
+  expect(first.savedDraftInventory(owner)).toEqual({ kinds: ['document drafts'], complete: true });
+  first.setItem(
+    'input-draft:inventory:owner:' + encodeURIComponent('knowledge:initiatives:new'),
+    'initiative',
+  );
+  first.setItem('input-draft:inventory:owner:comment:task', 'comment');
+  durable.failReads = true;
+  expect(first.savedDraftInventory(owner)).toEqual({
+    kinds: ['comments', 'document drafts', 'initiative drafts'],
+    complete: false,
+  });
+  durable.failReads = false;
+  expect(session.getItem(key)).not.toBeNull();
+}
 function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStorage) {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')!;
   try {
     checkOldReceiptMigration(session, durable);
     checkSubmittedReceiptClock(session, durable);
+    for (const concurrent of [false, true]) checkSessionReceiptCase(session, durable, concurrent);
+    checkInventoryKinds(session, durable);
   } finally {
     Object.defineProperty(globalThis, 'window', previousWindow);
   }

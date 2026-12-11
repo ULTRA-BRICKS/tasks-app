@@ -293,7 +293,10 @@ function LabelPicker({
     },
     canCreate,
   );
-  const chosen = c?.labels.filter((l) => selected.includes(l.id)) ?? [];
+  const unavailable = selected
+    .filter((id) => !c?.labels.some((label) => label.id === id))
+    .map((id) => ({ id, name: 'Unavailable label', color: 'currentColor' }));
+  const chosen = [...(c?.labels.filter((l) => selected.includes(l.id)) ?? []), ...unavailable];
   return (
     <Combobox
       multiple
@@ -302,7 +305,11 @@ function LabelPicker({
       value={selected}
       onChange={onChange}
       disabled={disabled}
-      options={c?.labels.map((l) => ({ value: l.id, label: l.name, color: l.color })) ?? []}
+      options={[...(c?.labels ?? []), ...unavailable].map((l) => ({
+        value: l.id,
+        label: l.name,
+        color: l.color,
+      }))}
       create={create}
       triggerContent={
         <span className="property-label-values">

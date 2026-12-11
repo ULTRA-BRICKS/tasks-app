@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { isCreateValidationError, api, ApiError, errorMessage } from '@/shared/api/client';
-import { draftPersistence } from '@/shared/lib/draft-persistence';
+import {
+  isCreateValidationError,
+  assertCreateResult,
+  createStorageMessage,
+  api,
+  ApiError,
+  errorMessage,
+} from '@/shared/api/client';
+import { draftPersistence, type RecoveryDraft } from '@/shared/lib/draft-persistence';
 export type Kind = 'documents' | 'initiatives';
 export type Knowledge = {
   id: string;
@@ -100,6 +107,7 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
       setDirty(true);
       try {
         draftPersistence.setItem(key, JSON.stringify(next));
+        setStorageError(false);
       } catch {
         setStorageError(true);
       }
@@ -117,12 +125,91 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     const warn = (event: BeforeUnloadEvent) => {
       if (dirtyRef.current) {
         event.preventDefault();
-        event.returnValue = '';
+        event.returnValue = 'Keep this tab open to preserve unsaved work.';
       }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
+  function prepareSave() {
+    if (!current.current.title.trim()) {
+      setError('Give this object a title. Your draft is retained.');
+      return null;
+    }
+    if (current.current.body.length > (kind === 'documents' ? 500000 : 100000)) {
+      setError(
+        'This description exceeds the size limit. Your text is retained; shorten it before saving.',
+      );
+      return null;
+    }
+    let sent = { ...current.current };
+    const input: Record<string, unknown> =
+      kind === 'documents'
+        ? {
+            title: sent.title.trim(),
+            body: sent.body,
+            project_id: sent.project_id,
+            initiative_id: sent.initiative_id,
+          }
+        : {
+            name: sent.title.trim(),
+            description: sent.body,
+            status: sent.status,
+            owner_id: sent.owner_id,
+            target_date: sent.target_date || null,
+            project_ids: sent.project_ids,
+          };
+    if (!row) {
+      const attempt = sent.attempt ?? { key: crypto.randomUUID(), input };
+      change({ attempt });
+      sent = { ...current.current };
+    }
+    return { sent, input, proof: draftPersistence.capture(key) };
+  }
+  function requestSave(sent: KnowledgeDraft, input: Record<string, unknown>) {
+    if (!row && !draftPersistence.isStored(key, JSON.stringify(sent))) {
+      setStorageError(true);
+      throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
+    }
+    return api<Knowledge>('/v1/' + kind + (row ? '/' + row.id : ''), {
+      method: row ? 'PATCH' : 'POST',
+      json: row ? { ...input, version: sent.version } : sent.attempt!.input,
+      ...(!row ? { headers: { 'idempotency-key': sent.attempt!.key } } : {}),
+    });
+  }
+  function applySave(result: Knowledge, sent: KnowledgeDraft, proof: RecoveryDraft | null) {
+    if (!row) assertCreateResult(result, kind === 'documents' ? 'title' : 'name');
+    if (proof) {
+      try {
+        draftPersistence.acknowledge(proof);
+      } catch {
+        if (mounted.current) setStorageError(true);
+      }
+    }
+    void client.invalidateQueries({ queryKey: [kind] });
+    if (!mounted.current) return false;
+    if (current.current.revision === sent.revision) {
+      const next = fromServer(result);
+      current.current = next;
+      dirtyRef.current = false;
+      setDraft(next);
+      setDirty(false);
+    } else change({ version: result.version });
+    setError('');
+    setConflict(null);
+    if (!row) {
+      void navigate('/' + kind + '/' + result.id, { replace: true });
+      return false;
+    }
+    return true;
+  }
+  function saveFailure(failure: unknown) {
+    if (!mounted.current) return;
+    setError(errorMessage(failure));
+    if (failure instanceof ApiError && failure.status === 409 && failure.details?.current)
+      setConflict(failure.details.current as Knowledge);
+    if (!row && isCreateValidationError(failure)) change({ attempt: undefined });
+  }
   async function save() {
     if (row && !dirtyRef.current) return;
     requested.current = true;
@@ -132,72 +219,13 @@ export function useKnowledgeDraft(kind: Kind, key: string, row?: Knowledge) {
     try {
       do {
         requested.current = false;
-        if (!current.current.title.trim()) {
-          setError('Give this object a title. Your draft is retained.');
-          break;
-        }
-        if (current.current.body.length > (kind === 'documents' ? 500000 : 100000)) {
-          setError(
-            'This description exceeds the size limit. Your text is retained; shorten it before saving.',
-          );
-          break;
-        }
-        let sent = { ...current.current };
-        const input: Record<string, unknown> =
-          kind === 'documents'
-            ? {
-                title: sent.title.trim(),
-                body: sent.body,
-                project_id: sent.project_id,
-                initiative_id: sent.initiative_id,
-              }
-            : {
-                name: sent.title.trim(),
-                description: sent.body,
-                status: sent.status,
-                owner_id: sent.owner_id,
-                target_date: sent.target_date || null,
-                project_ids: sent.project_ids,
-              };
-        if (!row && !sent.attempt) {
-          change({ attempt: { key: crypto.randomUUID(), input } });
-          sent = { ...current.current };
-        }
-        const proof = draftPersistence.capture(key);
+        const prepared = prepareSave();
+        if (!prepared) break;
         try {
-          const result = await api<Knowledge>('/v1/' + kind + (row ? '/' + row.id : ''), {
-            method: row ? 'PATCH' : 'POST',
-            json: row ? { ...input, version: sent.version } : sent.attempt!.input,
-            ...(!row ? { headers: { 'idempotency-key': sent.attempt!.key } } : {}),
-          });
-          if (proof) {
-            try {
-              draftPersistence.acknowledge(proof);
-            } catch {
-              if (mounted.current) setStorageError(true);
-            }
-          }
-          void client.invalidateQueries({ queryKey: [kind] });
-          if (!mounted.current) break;
-          if (current.current.revision === sent.revision) {
-            const next = fromServer(result);
-            current.current = next;
-            dirtyRef.current = false;
-            setDraft(next);
-            setDirty(false);
-          } else change({ version: result.version });
-          setError('');
-          setConflict(null);
-          if (!row) {
-            void navigate('/' + kind + '/' + result.id, { replace: true });
-            break;
-          }
+          const result = await requestSave(prepared.sent, prepared.input);
+          if (!applySave(result, prepared.sent, prepared.proof)) break;
         } catch (failure) {
-          if (!mounted.current) break;
-          setError(errorMessage(failure));
-          if (failure instanceof ApiError && failure.status === 409 && failure.details?.current)
-            setConflict(failure.details.current as Knowledge);
-          if (!row && isCreateValidationError(failure)) change({ attempt: undefined });
+          saveFailure(failure);
           break;
         }
       } while (requested.current);

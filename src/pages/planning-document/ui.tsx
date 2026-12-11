@@ -22,7 +22,14 @@ import {
   ErrorState,
   useDescriptionEditorReady,
 } from '@/shared/ui';
-import { api, errorMessage, ApiError, isCreateValidationError } from '@/shared/api/client';
+import {
+  api,
+  errorMessage,
+  ApiError,
+  isCreateValidationError,
+  assertCreateResult,
+  createStorageMessage,
+} from '@/shared/api/client';
 interface Plan {
   id: string;
   name: string;
@@ -61,6 +68,13 @@ function planDraft(server: Plan | undefined, team = ''): Draft {
     lead: server?.lead_id ?? null,
     version: server?.version ?? 0,
   };
+}
+function exactPlanDraftStored(key: string, draft: Draft) {
+  try {
+    return sessionStorage.getItem(key) === JSON.stringify(draft);
+  } catch {
+    return false;
+  }
 }
 function sameDraft(a: Draft, b: Draft) {
   return (
@@ -233,6 +247,7 @@ function PlanEditor({
     setDraft(next);
     try {
       sessionStorage.setItem(storageKey, JSON.stringify(next));
+      setStorageError(false);
     } catch {
       setStorageError(true);
     }
@@ -256,6 +271,88 @@ function PlanEditor({
           end_date: d.end,
         };
   }
+  function prepareSave() {
+    const sent = { ...current.current };
+    if (!sent.name.trim() || (kind === 'cycles' && (!sent.start || !sent.end))) {
+      setError('A name and valid cycle dates are required. Your draft is kept.');
+      return;
+    }
+    let input = payload(sent);
+    let key: string | undefined;
+    if (!existing) {
+      const attempt = sent.attempt ?? { key: crypto.randomUUID(), input };
+      input = attempt.input;
+      key = attempt.key;
+      change({ attempt });
+    }
+    return { sent, input, key };
+  }
+  function requestSave(input: Record<string, unknown>, key: string | undefined) {
+    if (!existing && !exactPlanDraftStored(storageKey, current.current)) {
+      setStorageError(true);
+      throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
+    }
+    return api<Plan>('/v1/' + kind + (existing ? '/' + existing.id : ''), {
+      method: existing ? 'PATCH' : 'POST',
+      json: existing ? { ...input, version: version.current } : input,
+      ...(key ? { headers: { 'idempotency-key': key } } : {}),
+    });
+  }
+  function acknowledgeSave(result: Plan, sent: Draft) {
+    if (!existing) assertCreateResult(result, 'name');
+    if (!latestServer.current || result.version >= latestServer.current.version)
+      latestServer.current = result;
+    // Never pair a refetched v3 with fields acknowledged by v2. After unlocking,
+    // syncClean adopts the complete newer server object; dirty drafts keep v2
+    // and must resolve a conflict instead of silently overwriting remote text.
+    version.current = Math.max(version.current, result.version);
+    const acknowledged = planDraft(result, sent.team);
+    const preserved = { ...current.current, version: version.current };
+    for (const field of [
+      'name',
+      'description',
+      'team',
+      'start',
+      'end',
+      'status',
+      'health',
+      'lead',
+    ] as const) {
+      if (current.current[field] === sent[field])
+        Object.assign(preserved, { [field]: acknowledged[field] });
+    }
+    base.current = acknowledged;
+    change(preserved);
+    setError(null);
+    setConflict(null);
+    const unchanged = !unsaved.current;
+    if (unchanged) unsaved.current = false;
+    if (unchanged)
+      try {
+        sessionStorage.removeItem(storageKey);
+      } catch {
+        setStorageError(true);
+      }
+    // Preserve list statistics/team membership and reject older acknowledgements.
+    client.setQueryData<Plan[]>([kind], (old) =>
+      old
+        ? existing
+          ? old.map((p) => (p.id === result.id ? mergeVersioned(p, result) : p))
+          : [result, ...old.filter((p) => p.id !== result.id)]
+        : old,
+    );
+    void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
+  }
+  function handleSaveFailure(failure: unknown) {
+    setError(errorMessage(failure));
+    if (failure instanceof ApiError && failure.status === 409) {
+      const server = failure.details?.current as Plan | undefined;
+      if (server && typeof server.name === 'string' && Number.isSafeInteger(server.version))
+        setConflict(server);
+    }
+    if (!existing && isCreateValidationError(failure)) change({ attempt: undefined });
+    requested.current = false;
+  }
   async function save() {
     if (readonly) return;
     if (existing && !unsaved.current) {
@@ -269,67 +366,12 @@ function PlanEditor({
     try {
       do {
         requested.current = false;
-        const sent = { ...current.current };
-        if (!sent.name.trim() || (kind === 'cycles' && (!sent.start || !sent.end))) {
-          setError('A name and valid cycle dates are required. Your draft is kept.');
-          break;
-        }
-        let input = payload(sent);
-        let key: string | undefined;
-        if (!existing) {
-          const attempt = sent.attempt ?? { key: crypto.randomUUID(), input };
-          input = attempt.input;
-          key = attempt.key;
-          change({ attempt });
-        }
+        const prepared = prepareSave();
+        if (!prepared) break;
+        const { sent, input, key } = prepared;
         try {
-          const result = await api<Plan>('/v1/' + kind + (existing ? '/' + existing.id : ''), {
-            method: existing ? 'PATCH' : 'POST',
-            json: existing ? { ...input, version: version.current } : input,
-            ...(key ? { headers: { 'idempotency-key': key } } : {}),
-          });
-          if (!latestServer.current || result.version >= latestServer.current.version)
-            latestServer.current = result;
-          // Never pair a refetched v3 with fields acknowledged by v2. After unlocking,
-          // syncClean adopts the complete newer server object; dirty drafts keep v2
-          // and must resolve a conflict instead of silently overwriting remote text.
-          version.current = Math.max(version.current, result.version);
-          const acknowledged = planDraft(result, sent.team);
-          const preserved = { ...current.current, version: version.current };
-          for (const field of [
-            'name',
-            'description',
-            'team',
-            'start',
-            'end',
-            'status',
-            'health',
-            'lead',
-          ] as const) {
-            if (current.current[field] === sent[field])
-              Object.assign(preserved, { [field]: acknowledged[field] });
-          }
-          base.current = acknowledged;
-          change(preserved);
-          setError(null);
-          setConflict(null);
-          const unchanged = !unsaved.current;
-          if (unchanged) unsaved.current = false;
-          if (unchanged)
-            try {
-              sessionStorage.removeItem(storageKey);
-            } catch {
-              setStorageError(true);
-            }
-          // Preserve list statistics/team membership and reject older acknowledgements.
-          client.setQueryData<Plan[]>([kind], (old) =>
-            old
-              ? existing
-                ? old.map((p) => (p.id === result.id ? mergeVersioned(p, result) : p))
-                : [result, ...old.filter((p) => p.id !== result.id)]
-              : old,
-          );
-          void client.invalidateQueries({ queryKey: [kind], refetchType: 'none' });
+          const result = await requestSave(input, key);
+          acknowledgeSave(result, sent);
           if (!existing) {
             void navigate('/' + kind + '/' + result.id, {
               replace: true,
@@ -339,14 +381,7 @@ function PlanEditor({
             break;
           }
         } catch (failure) {
-          setError(errorMessage(failure));
-          if (failure instanceof ApiError && failure.status === 409) {
-            const server = failure.details?.current as Plan | undefined;
-            if (server && typeof server.name === 'string' && Number.isSafeInteger(server.version))
-              setConflict(server);
-          }
-          if (!existing && isCreateValidationError(failure)) change({ attempt: undefined });
-          requested.current = false;
+          handleSaveFailure(failure);
           break;
         }
       } while (requested.current);

@@ -286,6 +286,7 @@ function KnowledgeEditor({ kind, row }: { kind: Kind; row?: Knowledge }) {
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={disabled}
                       aria-label={
                         'Unlink ' +
                         (projects.data?.find((project) => project.id === projectId)?.name ??

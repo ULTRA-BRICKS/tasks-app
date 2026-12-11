@@ -20,9 +20,9 @@ export function DraftSignInRecovery({ onCheck }: { onCheck: () => void }) {
   return (
     <div>
       <p>
-        This tab is the only copy of some unsaved work. Keep it open. Sign in to the same account in
-        a new tab, then return here. If another account is already open there, sign out in that tab
-        first; this ends its shared Tasks and Chat session.
+        This tab holds unsaved work or recovery history that has not been saved elsewhere. Keep it
+        open. Sign in to the same account in a new tab, then return here. If another account is
+        already open there, sign out in that tab first; this ends its shared Tasks and Chat session.
       </p>
       <a className="button button-default" href="/login" target="_blank" rel="noopener noreferrer">
         Sign in in another tab

@@ -7,7 +7,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Layers } from 'lucide-react';
 import type { Issue, IssueCreate, Catalog } from '@tickets/contracts';
 import { useCatalog, useMe } from '@/entities/workspace';
-import { api, errorMessage, isCreateValidationError } from '@/shared/api/client';
+import {
+  api,
+  errorMessage,
+  isCreateValidationError,
+  assertCreateResult,
+  createStorageMessage,
+} from '@/shared/api/client';
 import { Button, DocumentText, ErrorState, Loading, useDescriptionEditorReady } from '@/shared/ui';
 import { newIssueDraft, createIssueInput, issueDraftKey, type Draft } from './model';
 
@@ -117,7 +123,7 @@ function IssueDraftPage() {
     }
   }
   const mutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       attempt,
       savedDraft,
     }: {
@@ -126,15 +132,15 @@ function IssueDraftPage() {
     }) => {
       if (!draftPersistence.isStored(key, savedDraft)) {
         setStorageError(true);
-        throw new Error(
-          'Creation is paused until this exact request can be saved in browser storage. Keep this page open and retry creation when storage is available.',
-        );
+        throw new Error(createStorageMessage);
       }
-      return api<Issue>('/v1/issues', {
+      const issue = await api<Issue>('/v1/issues', {
         method: 'POST',
         json: attempt.input,
         headers: { 'idempotency-key': attempt.key },
       });
+      assertCreateResult(issue, 'title');
+      return issue;
     },
     onSuccess: (issue) => {
       try {

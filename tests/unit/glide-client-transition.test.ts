@@ -1,6 +1,12 @@
+import { rawBody } from '../../packages/server/http.mjs';
 import { rejection } from './rejection.mjs';
 import { test, expect } from 'bun:test';
-import { ApiError, isCreateValidationError, createApiClient } from '../../src/shared/api/client';
+import {
+  assertCreateResult,
+  ApiError,
+  isCreateValidationError,
+  createApiClient,
+} from '../../src/shared/api/client';
 for (const losesIdentity of [false, true])
   test(`old queued work cannot adopt a new actor${losesIdentity ? ' after 401/403' : ''}`, async () => {
     let finish: ((response: Response) => void) | undefined;
@@ -439,4 +445,36 @@ test('only recognized native creation validation releases a frozen attempt', () 
   expect(isCreateValidationError(new ApiError(403, 'VALIDATION_ERROR', 'Wrong status'))).toBe(
     false,
   );
+});
+
+test('native create success must identify a usable object before its retry key is acknowledged', () => {
+  for (const result of [
+    null,
+    {},
+    [],
+    { id: 'not-an-object-id', version: 1, title: 'Task' },
+    { id: '12345678-1234-1234-1234-123456789012', version: 1 },
+  ]) {
+    expect(() => assertCreateResult(result, 'title')).toThrow('Creation could not be confirmed');
+  }
+  expect(() =>
+    assertCreateResult(
+      { id: '12345678-1234-1234-1234-123456789012', version: 1, title: 'Created task' },
+      'title',
+    ),
+  ).not.toThrow();
+  expect(isCreateValidationError(new ApiError(422, 'INVALID_REFERENCE', 'Unknown label'))).toBe(
+    true,
+  );
+  expect(isCreateValidationError(new ApiError(413, 'BODY_TOO_LARGE', 'Too large'))).toBe(true);
+  expect(isCreateValidationError(new ApiError(413, 'HTTP_ERROR', 'Proxy error'))).toBe(false);
+});
+
+test('the native body reader emits the exact oversized-create envelope', async () => {
+  const failure = await rejection(
+    rawBody(
+      new Request('http://localhost/synthetic', { method: 'POST', body: '界'.repeat(350000) }),
+    ),
+  );
+  expect(failure).toMatchObject({ status: 413, code: 'BODY_TOO_LARGE' });
 });

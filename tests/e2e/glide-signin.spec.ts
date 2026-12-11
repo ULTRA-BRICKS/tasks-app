@@ -15,7 +15,15 @@ test.afterEach(() => {
   }
   continuationServers.clear();
 });
-async function localContinuation(returnTo: string, accepted: () => void) {
+type ContinuationEvidence = {
+  interruptFirst: boolean;
+  responses: { status: number; path: string; returnTo: string }[];
+};
+async function localContinuation(
+  returnTo: string,
+  accepted: () => void,
+  evidence?: ContinuationEvidence,
+) {
   const target = new URL(returnTo);
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -26,6 +34,15 @@ async function localContinuation(returnTo: string, accepted: () => void) {
     ) {
       response.writeHead(400);
       response.end('Unexpected synthetic continuation');
+      return;
+    }
+    // HTML navigation with 204 retains the original active Document. Only a later valid
+    // continuation marks readiness and performs the real redirect.
+    const status = evidence?.interruptFirst && evidence.responses.length === 0 ? 204 : 302;
+    evidence?.responses.push({ status, path: url.pathname + url.search, returnTo });
+    if (status === 204) {
+      response.writeHead(204, { 'cache-control': 'no-store' });
+      response.end();
       return;
     }
     accepted();
@@ -419,8 +436,9 @@ test('temporary authority and task failures preserve the comment, portal safety 
   await expect(comment).toBeEditable();
 });
 
-test('staying on a resumable handoff exposes a continuation action and preserves the scoped comment', async ({
+test('an interrupted handoff exposes a continuation action and preserves the scoped comment', async ({
   page,
+  browserName,
 }) => {
   test.skip(phase === 'before', 'Resumable shared handoff is new');
   await login(page);
@@ -428,11 +446,39 @@ test('staying on a resumable handoff exposes a continuation action and preserves
   const comment = page.getByRole('textbox', { name: 'Comment', exact: true });
   await comment.fill('Comment kept through an interrupted shared-session continuation.');
   const destinationUrl = page.url();
+  const navigation: ContinuationEvidence = {
+    interruptFirst: browserName === 'webkit',
+    responses: [],
+  };
+  test.info().annotations.push({
+    type: 'navigation-proof',
+    description: navigation.interruptFirst
+      ? 'HTTP 204 retains the active document; retry performs HTTP 302'
+      : 'Observed native beforeunload Stay, then Leave',
+  });
+  const marker = await page.evaluate(() => {
+    const state = window as unknown as { handoffDocument: string };
+    state.handoffDocument = crypto.randomUUID();
+    return state.handoffDocument;
+  });
+  const draftRevision = await page.evaluate(() => {
+    const key = Object.keys(sessionStorage).find(
+      (name) => name.startsWith('input-draft:') && name.includes(':comment:'),
+    )!;
+    return {
+      key,
+      version: (JSON.parse(sessionStorage.getItem(key)!) as { valueVersion: string }).valueVersion,
+    };
+  });
   let ready = false,
     decisions = 0;
-  const continuation = await localContinuation(destinationUrl, () => {
-    ready = true;
-  });
+  const continuation = await localContinuation(
+    destinationUrl,
+    () => {
+      ready = true;
+    },
+    navigation,
+  );
   await page.route('**/api/v1/me', (route) =>
     ready
       ? route.continue()
@@ -448,18 +494,26 @@ test('staying on a resumable handoff exposes a continuation action and preserves
         }),
   );
 
-  await page.evaluate(() =>
-    window.addEventListener('beforeunload', (event) => {
-      event.preventDefault();
-      event.returnValue = 'Leave?';
-    }),
-  );
-  page.on('dialog', async (dialog) => {
-    if (++decisions === 1) await dialog.dismiss();
-    else await dialog.accept();
-  });
+  if (!navigation.interruptFirst) {
+    await page.evaluate(() =>
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault();
+        event.returnValue = 'Leave?';
+      }),
+    );
+    page.on('dialog', async (dialog) => {
+      if (++decisions === 1) await dialog.dismiss();
+      else await dialog.accept();
+    });
+  }
   await page.evaluate(() => window.dispatchEvent(new Event('tasks:account-changed')));
-  await expect.poll(() => decisions).toBe(1);
+  if (navigation.interruptFirst)
+    await expect.poll(() => navigation.responses.map((row) => row.status)).toEqual([204]);
+  else await expect.poll(() => decisions).toBe(1);
+  expect(page.url()).toBe(destinationUrl);
+  expect(
+    await page.evaluate(() => (window as unknown as { handoffDocument: string }).handoffDocument),
+  ).toBe(marker);
   await expect(
     page.getByRole('heading', { name: 'Finish shared Glide sign-in', exact: true }),
   ).toBeVisible();
@@ -468,7 +522,17 @@ test('staying on a resumable handoff exposes a continuation action and preserves
   await expect(comment).toHaveValue(
     'Comment kept through an interrupted shared-session continuation.',
   );
-  expect(decisions).toBeGreaterThanOrEqual(2);
+  expect(page.url()).toBe(destinationUrl);
+  expect(
+    await page.evaluate(
+      (key) => (JSON.parse(sessionStorage.getItem(key)!) as { valueVersion: string }).valueVersion,
+      draftRevision.key,
+    ),
+  ).toBe(draftRevision.version);
+  if (navigation.interruptFirst)
+    expect(navigation.responses.map((row) => row.status)).toEqual([204, 302]);
+  else expect(decisions).toBeGreaterThanOrEqual(2);
+  expect(navigation.responses.at(-1)?.returnTo).toBe(destinationUrl);
 });
 
 test('a different denied account requires a fresh named sign-out decision', async ({ page }) => {
@@ -550,8 +614,9 @@ const outage = {
   },
 };
 
-test('a cancelled password-success navigation can finish with a fresh handoff without resubmitting credentials', async ({
+test('an interrupted password-success navigation can finish with a fresh handoff without resubmitting credentials', async ({
   page,
+  browserName,
 }) => {
   test.skip(phase === 'before', 'Password handoff retry is new');
   await login(page);
@@ -560,9 +625,23 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
     decisions = 0,
     posts = 0,
     proofs = 0;
-  const continuation = await localContinuation(new URL(destination, page.url()).href, () => {
-    ready = true;
+  const navigation: ContinuationEvidence = {
+    interruptFirst: browserName === 'webkit',
+    responses: [],
+  };
+  test.info().annotations.push({
+    type: 'navigation-proof',
+    description: navigation.interruptFirst
+      ? 'HTTP 204 retains the active document; retry performs HTTP 302'
+      : 'Observed native beforeunload Stay, then Leave',
   });
+  const continuation = await localContinuation(
+    new URL(destination, page.url()).href,
+    () => {
+      ready = true;
+    },
+    navigation,
+  );
   await page.route('**/api/auth/options', (route) =>
     route.fulfill({ json: { ...options, sharedReturnUrl: continuation } }),
   );
@@ -593,21 +672,34 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
   });
   await page.goto(destination);
   const returnTo = page.url();
+  const marker = await page.evaluate(() => {
+    const state = window as unknown as { handoffDocument: string };
+    state.handoffDocument = crypto.randomUUID();
+    return state.handoffDocument;
+  });
 
   await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
   await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
-  await page.evaluate(() =>
-    window.addEventListener('beforeunload', (event) => {
-      event.preventDefault();
-      event.returnValue = 'Leave?';
-    }),
-  );
-  page.on('dialog', async (dialog) => {
-    if (++decisions === 1) await dialog.dismiss();
-    else await dialog.accept();
-  });
+  if (!navigation.interruptFirst) {
+    await page.evaluate(() =>
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault();
+        event.returnValue = 'Leave?';
+      }),
+    );
+    page.on('dialog', async (dialog) => {
+      if (++decisions === 1) await dialog.dismiss();
+      else await dialog.accept();
+    });
+  }
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect.poll(() => decisions).toBe(1);
+  if (navigation.interruptFirst)
+    await expect.poll(() => navigation.responses.map((row) => row.status)).toEqual([204]);
+  else await expect.poll(() => decisions).toBe(1);
+  expect(page.url()).toBe(returnTo);
+  expect(
+    await page.evaluate(() => (window as unknown as { handoffDocument: string }).handoffDocument),
+  ).toBe(marker);
   await expect(
     page.getByRole('button', { name: 'Finish shared Glide sign-in', exact: true }),
   ).toBeVisible();
@@ -618,7 +710,10 @@ test('a cancelled password-success navigation can finish with a fresh handoff wi
   await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toHaveCount(0);
   expect(page.url()).toBe(returnTo);
   expect(posts).toBe(1);
-  expect(decisions).toBeGreaterThanOrEqual(2);
+  if (navigation.interruptFirst)
+    expect(navigation.responses.map((row) => row.status)).toEqual([204, 302]);
+  else expect(decisions).toBeGreaterThanOrEqual(2);
+  expect(navigation.responses.at(-1)?.returnTo).toBe(returnTo);
 });
 
 test('task-only refresh errors stay visible and a missing task pauses editing without discarding its comment', async ({
@@ -909,7 +1004,7 @@ test('an expired Finish sign-in attempt restores credentials without resending t
   await page.getByLabel('Email or username', { exact: true }).fill('fixture-member');
   await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
   // No-content navigation keeps the actual document and its retry action in every browser.
-  // The separate cancelled-navigation case still exercises an explicit beforeunload Stay.
+  // The separate Chromium cancellation cases still exercise an observed beforeunload Stay.
   await page.route('https://chat.glide.vc/glide/auth/continue?**', (route) =>
     route.fulfill({ status: 204 }),
   );
@@ -1009,12 +1104,16 @@ test('a missing task disables an already-open link dialog and GitHub export', as
   await page.clock.fastForward(16000);
   await revalidateOnVisibility(page, issuePath);
   await expect(page.getByRole('textbox', { name: 'Target task key', exact: true })).toBeDisabled();
-  await expect(page.getByRole('status').filter({ hasText: 'Linking is paused' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Wait for the result' })).toBeVisible();
+  await expect(
+    page.getByText('Close this dialog and retry the task refresh.', { exact: false }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole('combobox', { name: 'Relationship type', exact: true }),
   ).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Link task', exact: true }).last()).toBeDisabled();
   releaseLookup();
+  await expect(page.getByRole('status').filter({ hasText: 'Linking is paused' })).toBeVisible();
   await expect(
     page
       .getByRole('dialog', { name: 'Link a task', exact: true })
@@ -1492,4 +1591,296 @@ test('recognized native creation validation permits editing the rejected draft',
   await expect(page.getByText('Native validation fixture')).toBeVisible();
   await expect(title).toBeEditable();
   await expect(page.getByRole('button', { name: 'Create task', exact: true })).toBeEnabled();
+});
+
+const creationSurfaces = [
+  { path: 'tasks', api: 'issues', noun: 'task' },
+  { path: 'projects', api: 'projects', noun: 'project' },
+  { path: 'documents', api: 'documents', noun: 'document' },
+  { path: 'initiatives', api: 'initiatives', noun: 'initiative' },
+] as const;
+for (const surface of creationSurfaces) {
+  test(`unconfirmed successful ${surface.noun} creation retains the exact request across reload`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Create success validation is new');
+    await login(page);
+    const linkedProjectName = 'Frozen initiative project ' + crypto.randomUUID();
+    if (surface.path === 'initiatives') {
+      const catalog = (await (await page.request.get('/api/v1/catalog')).json()) as {
+        teams: { id: string }[];
+      };
+      const project = await page.request.post('/api/v1/projects', {
+        data: { name: linkedProjectName, team_ids: [catalog.teams[0].id] },
+      });
+      expect(project.status()).toBe(201);
+    }
+    await page.goto('/' + surface.path + '/new');
+    const title =
+      surface.path === 'projects'
+        ? page.getByPlaceholder('Project name', { exact: true })
+        : page.getByRole('textbox', { name: 'Title', exact: true });
+    await title.fill('Unconfirmed native ' + surface.noun);
+    if (surface.path === 'initiatives') {
+      await page.getByRole('combobox', { name: 'Link project', exact: true }).click();
+      await page.getByRole('option', { name: linkedProjectName, exact: true }).click();
+    }
+    const keys: string[] = [],
+      bodies: string[] = [],
+      ids: string[] = [];
+    await page.route('**/api/v1/' + surface.api, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      keys.push(route.request().headers()['idempotency-key']);
+      bodies.push(route.request().postData()!);
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      ids.push(((await response.json()) as { id: string }).id);
+      if (keys.length === 1) return route.fulfill({ status: 201, json: {} });
+      return route.fulfill({ response });
+    });
+    await page.getByRole('button', { name: 'Create ' + surface.noun, exact: true }).click();
+    await expect(
+      page.getByText('Creation could not be confirmed.', { exact: false }),
+    ).toBeVisible();
+    await expect(title).toHaveAttribute('readonly', '');
+    if (surface.path === 'initiatives')
+      await expect(page.getByRole('button', { name: /^Unlink / })).toBeDisabled();
+    page.on('dialog', (dialog) => void dialog.accept());
+    await page.reload();
+    await expect(title).toHaveValue('Unconfirmed native ' + surface.noun);
+    const retryName =
+      surface.path === 'tasks' || surface.path === 'projects'
+        ? 'Retry creation'
+        : 'Retry creating ' + surface.noun;
+    await page.getByRole('button', { name: retryName, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp('/' + surface.path + '/[a-f0-9-]{36}$'));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(ids[1]).toBe(ids[0]);
+  });
+}
+
+for (const surface of creationSurfaces.filter((item) => item.path !== 'tasks')) {
+  test(`${surface.noun} creation sends nothing until the exact frozen attempt is stored`, async ({
+    page,
+  }) => {
+    test.skip(phase === 'before', 'Exact create storage preflight is new');
+    await login(page);
+    await page.goto('/' + surface.path + '/new');
+    const title =
+      surface.path === 'projects'
+        ? page.getByPlaceholder('Project name', { exact: true })
+        : page.getByRole('textbox', { name: 'Title', exact: true });
+    await title.fill('Stored request for ' + surface.noun);
+    await page.evaluate(() => {
+      const state = window as unknown as {
+        blockCreateStorage: boolean;
+        blockedCreateAttempt?: { key: string; input: unknown };
+      };
+      state.blockCreateStorage = true;
+      const setSession = Storage.prototype.setItem.bind(sessionStorage),
+        setLocal = Storage.prototype.setItem.bind(localStorage);
+      Storage.prototype.setItem = function (key, value) {
+        if (
+          state.blockCreateStorage &&
+          /^(plan-draft:|input-draft:|tickets-recovery-v1:)/.test(key)
+        ) {
+          try {
+            const record = JSON.parse(value) as {
+              value?: string;
+              attempt?: { key: string; input: unknown };
+            };
+            const draft =
+              typeof record.value === 'string'
+                ? (JSON.parse(record.value) as typeof record)
+                : record;
+            if (draft.attempt) state.blockedCreateAttempt = draft.attempt;
+          } catch {
+            /* The fixture records only the attempted draft payload. */
+          }
+          throw new DOMException('Synthetic full draft storage', 'QuotaExceededError');
+        }
+        return (this === localStorage ? setLocal : setSession)(key, value);
+      };
+    });
+    const keys: string[] = [],
+      bodies: unknown[] = [];
+    await page.route('**/api/v1/' + surface.api, (route) => {
+      if (route.request().method() === 'POST') {
+        keys.push(route.request().headers()['idempotency-key']);
+        bodies.push(route.request().postDataJSON());
+      }
+      return route.continue();
+    });
+    await page.getByRole('button', { name: 'Create ' + surface.noun, exact: true }).click();
+    await expect(
+      page.getByText('Creation is paused until this exact request can be saved', { exact: false }),
+    ).toBeVisible();
+    expect(keys).toHaveLength(0);
+    const attempt = await page.evaluate(
+      () =>
+        (window as unknown as { blockedCreateAttempt: { key: string; input: unknown } })
+          .blockedCreateAttempt,
+    );
+    expect(attempt.key).toMatch(/^[a-f0-9-]{36}$/);
+    await page.evaluate(() => {
+      (window as unknown as { blockCreateStorage: boolean }).blockCreateStorage = false;
+    });
+    const retryName =
+      surface.path === 'projects' ? 'Retry creation' : 'Retry creating ' + surface.noun;
+    await page.getByRole('button', { name: retryName, exact: true }).click();
+    await expect(page).toHaveURL(new RegExp('/' + surface.path + '/[a-f0-9-]{36}$'));
+    expect(keys).toEqual([attempt.key]);
+    expect(bodies).toEqual([attempt.input]);
+  });
+}
+
+test('a native stale label rejection lets the user remove the unavailable label', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Native INVALID_REFERENCE recovery is new');
+  await login(page);
+  await page.goto('/tasks/new');
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Native stale label recovery');
+  await page.evaluate(() => {
+    const key = Object.keys(sessionStorage).find((name) => name.startsWith('ticket-new:'))!;
+    const stored = JSON.parse(sessionStorage.getItem(key)!) as { value: string };
+    const draft = JSON.parse(stored.value) as { label_ids: string[] };
+    draft.label_ids = [crypto.randomUUID()];
+    for (const name of Object.keys(localStorage)) {
+      if (!name.startsWith('tickets-recovery-v1:')) continue;
+      const item = JSON.parse(localStorage.getItem(name)!) as { key: string };
+      if (item.key === key) localStorage.removeItem(name);
+    }
+    sessionStorage.setItem(key, JSON.stringify(draft));
+  });
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Labels', exact: true })).toContainText(
+    'Unavailable label',
+  );
+  const rejected = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/issues' &&
+      response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  const response = await rejected;
+  expect(response.status()).toBe(422);
+  expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+    'INVALID_REFERENCE',
+  );
+  await expect(title).toBeEditable();
+  await page.getByRole('combobox', { name: 'Labels', exact: true }).click();
+  await page.getByRole('option', { name: 'Unavailable label', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/[a-f0-9-]{36}$/);
+});
+
+test('session-only receipt remains visible after navigation and reload until recovery history is saved', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Receipt-only recovery obligation is new');
+  await login(page);
+  await page.goto('/tasks/new');
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Old durable ancestor');
+  const blockReceipts = () => {
+    const state = window as unknown as { blockReceiptStorage: boolean };
+    state.blockReceiptStorage = true;
+    const setSession = Storage.prototype.setItem.bind(sessionStorage),
+      setLocal = Storage.prototype.setItem.bind(localStorage);
+    Storage.prototype.setItem = function (key, value) {
+      if (
+        this === localStorage &&
+        key.startsWith('tickets-recovery-v1:') &&
+        state.blockReceiptStorage
+      )
+        throw new DOMException('Synthetic full recovery storage', 'QuotaExceededError');
+      return (this === localStorage ? setLocal : setSession)(key, value);
+    };
+  };
+  await page.addInitScript(blockReceipts);
+  await page.evaluate(blockReceipts);
+  await title.fill('Confirmed descendant');
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\/[a-f0-9-]{36}$/);
+  const notice = page.getByRole('complementary', { name: 'Recovery history', exact: true });
+  await expect(notice).toContainText('Keep this tab open and retry saving');
+  page.on('dialog', (dialog) => void dialog.accept());
+  await page.reload();
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { blockReceiptStorage: boolean }).blockReceiptStorage = false;
+  });
+  await notice.getByRole('button', { name: 'Retry saving recovery history', exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await page.goto('/tasks/new');
+  await expect(title).toHaveValue('');
+});
+
+test('sign-out names document drafts and keeps known kinds when another store cannot be checked', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Accurate draft inventory is new');
+  await login(page);
+  await page.goto('/documents/new');
+  await page
+    .getByRole('textbox', { name: 'Title', exact: true })
+    .fill('Document-only private draft');
+  const signOut = page.getByRole('button', { name: /sign out|log out/i });
+  await signOut.click();
+  const dialog = page.getByRole('dialog', {
+    name: 'Sign out and remove saved drafts?',
+    exact: true,
+  });
+  await expect(dialog).toContainText('document drafts');
+  await expect(dialog).not.toContainText('comments');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.evaluate(() => {
+    const sessionKey = Storage.prototype.key.bind(sessionStorage),
+      localKey = Storage.prototype.key.bind(localStorage);
+    Storage.prototype.key = function (index) {
+      if (this === localStorage)
+        throw new DOMException('Synthetic inaccessible inventory', 'SecurityError');
+      return (this === localStorage ? localKey : sessionKey)(index);
+    };
+  });
+  await signOut.click();
+  await expect(dialog).toContainText('document drafts');
+  await expect(dialog).toContainText('may contain more saved drafts');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
+    'Document-only private draft',
+  );
+});
+
+test('an unrelated subscription request cannot lock or mislabel the link dialog', async ({
+  page,
+}) => {
+  test.skip(phase === 'before', 'Relation-specific progress ownership is new');
+  await login(page);
+  const issuePath = await openFirstTask(page);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**' + issuePath + '/subscription', async (route) => {
+    await held;
+    return route.continue();
+  });
+  await page.getByRole('button', { name: /^(Unsubscribe|Subscribe)$/ }).click();
+  await page.getByRole('button', { name: 'Link task', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Link a task', exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Wait for the result', { exact: false })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  const finished = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === issuePath + '/subscription',
+  );
+  release();
+  await finished;
 });

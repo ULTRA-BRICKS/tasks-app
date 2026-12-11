@@ -299,31 +299,58 @@ function AccountActions({ close }: { close: () => void }) {
       {options.data?.sharedSignIn && (
         <p className="muted">Signs out of Tasks and Chat in this browser.</p>
       )}
-      <Modal
-        open={savedDrafts !== null}
-        onOpenChange={(open) => {
-          if (!open) setSavedDrafts(null);
-        }}
-        title="Sign out and remove saved drafts?"
-      >
-        <p>
-          {savedDrafts?.complete
-            ? `Saved copies of ${savedDrafts.kinds.join(', ')} in this tab and shared local storage will be removed for ${me?.name ?? 'this account'}.`
-            : 'Some browser storage could not be checked. Signing out also tries to remove any saved drafts for this account from this tab and shared local storage.'}{' '}
-          Other open tabs may retain their own session copies. Work held only in this open page
-          stays here.
-        </p>
-        {options.data?.sharedSignIn && (
-          <p>This also signs out of Tasks and Chat in this browser.</p>
-        )}
-        <div className="form-actions">
-          <Button variant="secondary" onClick={() => setSavedDrafts(null)}>
-            Cancel
-          </Button>
-          <Button onClick={() => void logout()}>Sign out and remove saved drafts</Button>
-        </div>
-      </Modal>
+      <DraftRemovalConfirmation
+        inventory={savedDrafts}
+        accountName={me?.name}
+        shared={options.data?.sharedSignIn}
+        onCancel={() => setSavedDrafts(null)}
+        onConfirm={() => void logout()}
+      />
     </>
+  );
+}
+function DraftRemovalConfirmation({
+  inventory,
+  accountName,
+  shared,
+  onCancel,
+  onConfirm,
+}: {
+  inventory: { kinds: string[]; complete: boolean } | null;
+  accountName?: string;
+  shared?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal
+      open={inventory !== null}
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+      title="Sign out and remove saved drafts?"
+    >
+      <p>
+        {inventory?.kinds.length
+          ? `Saved copies of ${inventory.kinds.join(', ')} in this tab and shared local storage will be removed for ${accountName ?? 'this account'}.`
+          : 'Signing out tries to remove saved drafts for this account from this tab and shared local storage.'}{' '}
+        Other open tabs may retain their own session copies. Work held only in this open page stays
+        here.
+      </p>
+      {inventory && !inventory.complete && (
+        <p>
+          Some browser storage could not be checked and may contain more saved drafts. Signing out
+          also tries to remove those copies.
+        </p>
+      )}
+      {shared && <p>This also signs out of Tasks and Chat in this browser.</p>}
+      <div className="form-actions">
+        <Button variant="secondary" onClick={() => onCancel()}>
+          Cancel
+        </Button>
+        <Button onClick={onConfirm}>Sign out and remove saved drafts</Button>
+      </div>
+    </Modal>
   );
 }
 function NavigationLinks({ close }: { close: () => void }) {

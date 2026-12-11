@@ -1,3 +1,4 @@
+import { RecoveryHistoryNotice } from './recovery-history';
 import { SourceTaskLinkPage } from '@/pages/source-task-link';
 import { ImportedFilesProvider } from '@/shared/ui';
 import { KnowledgeListPage, KnowledgePage } from '@/pages/knowledge';
@@ -210,6 +211,7 @@ function AuthenticatedWorkspace({ blocked }: { blocked: boolean }) {
           onSearch={() => setSearchOpen(true)}
         />
         <main ref={mainRef} id="main-content" className="workspace-main">
+          <RecoveryHistoryNotice />
           <Routes>
             <Route path="/" element={<Navigate to="/tasks" replace />} />
             <Route path="/login" element={<Navigate to="/tasks" replace />} />
