@@ -333,13 +333,28 @@ test('planning conflict can be resolved explicitly without trapping a persisted 
   const id = new URL(page.url()).pathname.split('/').at(-1);
   const list = await (await page.request.get('/api/v1/projects')).json();
   const existing = list.find((p: { id: string }) => p.id === id);
+  await expect(title).toHaveValue('Planning conflict');
+  await expect(page.getByRole('button', { name: 'Create project', exact: true })).toHaveCount(0);
+  // A clean page can adopt a fresh server version. Make the local edit first so
+  // this scenario actually has concurrent edits when the server advances.
+  await title.fill('My conflicting local name');
   const r = await page.request.patch('/api/v1/projects/' + id, {
     headers: { 'x-tickets-csrf': '1' },
     data: { version: existing.version, name: 'Remote project name' },
   });
-  expect(r.ok()).toBeTruthy();
-  await title.fill('My conflicting local name');
+  expect(r.status()).toBe(200);
+  const rejected = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' &&
+      new URL(response.url()).pathname === '/api/v1/projects/' + id,
+  );
   await title.press('Enter');
+  const conflictResponse = await rejected;
+  expect(conflictResponse.status()).toBe(409);
+  expect(conflictResponse.request().postDataJSON()).toMatchObject({
+    name: 'My conflicting local name',
+    version: existing.version,
+  });
   await expect(page.getByRole('region', { name: 'Resolve conflict' })).toBeVisible();
   await expect(title).toHaveValue('My conflicting local name');
   page.once('dialog', (d) => d.accept());
@@ -368,10 +383,11 @@ test.describe('Explicit sign-out recovery', () => {
       ),
     ).toBe(true);
     page.on('dialog', (d) => d.accept());
-    await page.getByRole('button', { name: /sign out|log out/i }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     const confirmation = page.getByRole('dialog', { name: 'Sign out and remove saved drafts?' });
     await expect(confirmation).toContainText('planning drafts');
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirmation).toBeHidden();
     await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(
       'Private project draft',
     );
@@ -384,7 +400,7 @@ test.describe('Explicit sign-out recovery', () => {
           })
         : route.continue(),
     );
-    await page.getByRole('button', { name: /sign out|log out/i }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     const rejectedLogout = page.waitForResponse(
       (response) =>
         response.request().method() === 'POST' &&

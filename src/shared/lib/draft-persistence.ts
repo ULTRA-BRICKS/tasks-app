@@ -24,18 +24,64 @@ const memoryOnly = new Set<string>();
 const discardedReceipts = new Set<string>();
 // Planning keeps its existing sessionStorage backend; this document-only fallback
 // survives authentication hiding and same-document navigation when that backend fails.
-type PageOnlyDraft = { value: string; predecessor?: string | null };
+type PageOnlyDraft = {
+  value: string;
+  predecessor?: string | null;
+  cleanupOnly?: boolean;
+  cleanupValue?: string;
+};
 const pageOnlyDrafts = new Map<string, PageOnlyDraft>();
 function pageOnlyRecord(key: string, value: string): PageOnlyDraft {
   const previous = pageOnlyDrafts.get(key);
   // A successor edit or version-only retry cannot acquire an unrelated physical
   // copy as its cleanup target. Only a successful session write resets lineage.
-  if (previous) return previous.value === value ? previous : { ...previous, value };
+  if (previous)
+    return previous.value === value ? previous : { ...previous, value, cleanupOnly: false };
   try {
     return { value, predecessor: sessionStorage.getItem(key) };
   } catch {
     return { value }; // No claim about a stored predecessor when the read is unavailable.
   }
+}
+function pageCopyMatches(stored: string | null, value: string, copy?: PageOnlyDraft) {
+  return (
+    stored === null ||
+    stored === value ||
+    (copy?.predecessor !== undefined && stored === copy.predecessor) ||
+    (copy?.cleanupValue !== undefined && stored === copy.cleanupValue)
+  );
+}
+function keepPageCopy(key: string, copy: PageOnlyDraft | null) {
+  if (copy) pageOnlyDrafts.set(key, copy);
+  else pageOnlyDrafts.delete(key);
+  syncUnloadWarning();
+  notify();
+}
+type PageCopyWrite = 'stored' | 'different-copy' | 'storage-unavailable' | 'superseded';
+function storePageCopy(key: string, previous: string, value: string): PageCopyWrite {
+  const copy = pageOnlyDrafts.get(key);
+  if (copy && !copy.cleanupOnly && copy.value !== previous) return 'superseded';
+  let stored: string | null | undefined;
+  let result: PageCopyWrite = 'storage-unavailable';
+  try {
+    stored = sessionStorage.getItem(key);
+    if (pageCopyMatches(stored, previous, copy)) {
+      sessionStorage.setItem(key, value);
+      keepPageCopy(key, null);
+      return 'stored';
+    }
+    result = 'different-copy';
+  } catch {
+    // Failure must preserve the owned successor without claiming an unrelated slot.
+  }
+  const retained = copy
+    ? { ...copy, value, cleanupOnly: false }
+    : {
+        value,
+        ...(stored === previous || stored === null ? { predecessor: stored } : {}),
+      };
+  keepPageCopy(key, retained);
+  return result;
 }
 type PageCopyCleanup = 'cleared' | 'different-copy' | 'storage-unavailable';
 function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
@@ -44,12 +90,8 @@ function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
   if (copy && !shadow) return 'different-copy';
   try {
     const stored = sessionStorage.getItem(key);
-    if (
-      stored === value ||
-      (shadow && copy.predecessor !== undefined && stored === copy.predecessor)
-    ) {
-      if (stored !== null) sessionStorage.removeItem(key);
-    } else if (stored !== null) return 'different-copy';
+    if (!pageCopyMatches(stored, value, shadow ? copy : undefined)) return 'different-copy';
+    if (stored !== null) sessionStorage.removeItem(key);
   } catch {
     return 'storage-unavailable';
   }
@@ -59,6 +101,28 @@ function removeConfirmedPageCopy(key: string, value: string): PageCopyCleanup {
     notify();
   }
   return 'cleared';
+}
+function retryPageCleanup(key: string): PageCopyCleanup | undefined {
+  const copy = pageOnlyDrafts.get(key);
+  if (!copy?.cleanupOnly) return;
+  const result = removeConfirmedPageCopy(key, copy.value);
+  // A different physical value proves the canceled copy is absent from this slot.
+  // Retire only the cleanup marker; the unrelated stored draft remains untouched.
+  if (result === 'different-copy' && pageOnlyDrafts.get(key) === copy) keepPageCopy(key, null);
+  return result;
+}
+function cancelPageCopy(key: string, value: string, baseline: string): PageCopyCleanup {
+  const copy = pageOnlyDrafts.get(key);
+  if (copy?.cleanupOnly) return retryPageCleanup(key) ?? 'cleared';
+  const result = removeConfirmedPageCopy(key, value);
+  if (result === 'storage-unavailable')
+    keepPageCopy(key, {
+      ...copy,
+      value: baseline,
+      cleanupOnly: true,
+      cleanupValue: copy?.cleanupValue ?? value,
+    });
+  return result;
 }
 let unloadWarningAttached = false;
 function warnMemoryOnly(event: BeforeUnloadEvent) {
@@ -765,6 +829,10 @@ function forgetLocalCopy(key: string, preserveMemoryOnly: boolean, bodiesRemoved
 export const draftPersistence = {
   hasMemoryOnly: () => memoryOnly.size > 0 || pageOnlyDrafts.size > 0,
   removeConfirmedPageCopy,
+  storePageCopy,
+  cancelPageCopy,
+  retryPageCleanup,
+  isPageCleanup: (key: string) => pageOnlyDrafts.get(key)?.cleanupOnly === true,
   getPageOnlyDraft: (key: string) => pageOnlyDrafts.get(key)?.value,
   getPageOnlyPredecessor: (key: string, value: string) => {
     const copy = pageOnlyDrafts.get(key);

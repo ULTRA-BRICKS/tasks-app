@@ -51,6 +51,7 @@ interface Plan {
   health?: string;
   lead_id?: string | null;
   lead_source_id?: string | null;
+  archived_at?: string | null;
 }
 interface Draft {
   name: string;
@@ -91,6 +92,8 @@ function storedPlanDraft(key: string) {
   return draftPersistence.getPageOnlyDraft(key) ?? sessionStorage.getItem(key) ?? 'null';
 }
 function readPlanDraft(key: string, initial: Draft) {
+  if (draftPersistence.isPageCleanup(key))
+    return { draft: initial, restored: false, cleanup: true };
   try {
     const saved = JSON.parse(storedPlanDraft(key)) as Draft | null;
     if (
@@ -99,9 +102,9 @@ function readPlanDraft(key: string, initial: Draft) {
       typeof saved.description === 'string' &&
       Number.isSafeInteger(saved.version)
     )
-      return { draft: saved, restored: true };
+      return { draft: saved, restored: true, cleanup: false };
   } catch {}
-  return { draft: initial, restored: false };
+  return { draft: initial, restored: false, cleanup: false };
 }
 function hasPlanDraftCopy(key: string) {
   if (draftPersistence.getPageOnlyDraft(key) !== undefined) return true;
@@ -111,6 +114,10 @@ function hasPlanDraftCopy(key: string) {
     return true;
   }
 }
+function hasPendingPlanEdit(key: string) {
+  return !draftPersistence.isPageCleanup(key) && hasPlanDraftCopy(key);
+}
+const unavailablePlan = 'This item is no longer available. Your local draft is kept.';
 function forgetConfirmedPlanDraft(key: string, sent: Draft) {
   return draftPersistence.removeConfirmedPageCopy(key, JSON.stringify(sent)) === 'cleared';
 }
@@ -206,13 +213,30 @@ function PlanSaveError({
 function PlanStorageWarning({
   failed,
   confirmed,
+  canceled,
+  separate,
   check,
+  cleanup,
 }: {
   failed: boolean;
   confirmed: boolean;
+  canceled: boolean;
+  separate: boolean;
   check: () => void;
+  cleanup: () => void;
 }) {
   if (!failed) return null;
+  if (canceled)
+    return (
+      <div>
+        <ErrorState message="Your edit was canceled. Browser cleanup is still pending. Keep this page open and retry cleanup." />
+        <Button onClick={cleanup}>Retry browser cleanup</Button>
+      </div>
+    );
+  if (separate)
+    return (
+      <ErrorState message="A separate browser draft is still saved and was not replaced. Keep this page open while you review your current work." />
+    );
   if (confirmed)
     return (
       <div>
@@ -289,6 +313,7 @@ function PlanConflictFeedback({
   kind,
   draft,
   observedVersion,
+  available,
   busy,
   checking,
   readonly,
@@ -302,6 +327,7 @@ function PlanConflictFeedback({
   kind: 'projects' | 'cycles';
   draft: Draft;
   observedVersion: number;
+  available: boolean;
   busy: boolean;
   checking: boolean;
   readonly: boolean;
@@ -313,7 +339,7 @@ function PlanConflictFeedback({
 }) {
   if (!conflict) return null;
   const outdated = conflict.version < observedVersion;
-  const blocked = busy || checking || outdated;
+  const blocked = busy || checking || outdated || !available;
   return (
     <section className="document-feedback plan-conflict" aria-label="Resolve conflict">
       <h3>Review the current server version</h3>
@@ -326,12 +352,14 @@ function PlanConflictFeedback({
       />
       {blocked && (
         <output>
-          {checking
-            ? 'Checking the latest server version before you choose.'
-            : 'This comparison is out of date. Check saved changes before choosing.'}
+          {!available
+            ? unavailablePlan
+            : checking
+              ? 'Checking the latest server version before you choose.'
+              : 'This comparison is out of date. Check saved changes before choosing.'}
         </output>
       )}
-      {(unconfirmed || outdated) && (
+      {(unconfirmed || outdated || !available) && (
         <Button disabled={checking} onClick={check}>
           Check saved changes
         </Button>
@@ -410,7 +438,8 @@ function PlanEditor({
     checkedVersion = useRef(draft.version),
     mayHaveSent = useRef(Boolean(draft.attempt)),
     lock = useRef(false),
-    requested = useRef(false),
+    queued = useRef<Draft | null>(null),
+    availableRef = useRef(!existing?.archived_at),
     unsaved = useRef(!sameDraft(draft, initial)),
     editing = useRef(false),
     latestServer = useRef(existing);
@@ -419,6 +448,9 @@ function PlanEditor({
     [error, setError] = useState<string | null>(null),
     [unconfirmed, setUnconfirmed] = useState(restoredCopy),
     [cleanupBlocked, setCleanupBlocked] = useState(false),
+    [cleanupOnly, setCleanupOnly] = useState(loaded.cleanup),
+    [separateCopy, setSeparateCopy] = useState(false),
+    [available, setAvailable] = useState(!existing?.archived_at),
     [conflict, setConflict] = useState<Plan | null>(null),
     [storageError, setStorageError] = useState(
       Boolean(draftPersistence.getPageOnlyDraft(storageKey)),
@@ -435,7 +467,7 @@ function PlanEditor({
       editing.current ||
       lock.current ||
       verificationNeeded.current ||
-      hasPlanDraftCopy(storageKey)
+      hasPendingPlanEdit(storageKey)
     )
       return;
     const next = serverPlan(server, current.current);
@@ -444,9 +476,23 @@ function PlanEditor({
     current.current = next;
     setDraft(next);
   }, [storageKey]);
+  function retryCanceledCleanup() {
+    const result = draftPersistence.retryPageCleanup(storageKey);
+    const pending = draftPersistence.isPageCleanup(storageKey);
+    setCleanupOnly(pending);
+    setStorageError(pending || result === 'different-copy');
+    setSeparateCopy(result === 'different-copy');
+    if (!pending) setError(null);
+    syncClean();
+  }
   function retireCleanChange(next: Draft, previous: Draft) {
-    const result = draftPersistence.removeConfirmedPageCopy(storageKey, JSON.stringify(previous));
-    if (result === 'different-copy') {
+    const alreadyCanceled = draftPersistence.isPageCleanup(storageKey);
+    const result = draftPersistence.cancelPageCopy(
+      storageKey,
+      JSON.stringify(previous),
+      JSON.stringify(next),
+    );
+    if (result === 'different-copy' && !alreadyCanceled) {
       verificationNeeded.current = true;
       setUnconfirmed(true);
       setError(
@@ -458,9 +504,10 @@ function PlanEditor({
     unsaved.current = false;
     setDraft(next);
     setCleanupBlocked(false);
+    setCleanupOnly(draftPersistence.isPageCleanup(storageKey));
+    setSeparateCopy(result === 'different-copy');
     setStorageError(result !== 'cleared');
-    if (result === 'cleared') setError(null);
-    else draftPersistence.setPageOnlyDraft(storageKey, JSON.stringify(next));
+    setError(null);
   }
   function change(patch: Partial<Draft>) {
     const next = { ...current.current, ...patch, version: patch.version ?? version.current };
@@ -468,26 +515,29 @@ function PlanEditor({
       retireCleanChange(next, current.current);
       return;
     }
+    const result = draftPersistence.storePageCopy(
+      storageKey,
+      JSON.stringify(current.current),
+      JSON.stringify(next),
+    );
+    if (result === 'superseded') {
+      verificationNeeded.current = true;
+      setUnconfirmed(true);
+      setError(
+        'A newer page draft is already active. Your existing copies were kept; reopen this item before editing.',
+      );
+      return;
+    }
     setCleanupBlocked(false);
+    setCleanupOnly(false);
+    setSeparateCopy(result === 'different-copy');
+    setStorageError(result !== 'stored');
     unsaved.current = !sameDraft(next, base.current);
     current.current = next;
     setDraft(next);
-    try {
-      sessionStorage.setItem(storageKey, JSON.stringify(next));
-      draftPersistence.setPageOnlyDraft(storageKey, null);
-      setStorageError(false);
-    } catch {
-      draftPersistence.setPageOnlyDraft(
-        storageKey,
-        unsaved.current || next.attempt || lock.current || verificationNeeded.current
-          ? JSON.stringify(next)
-          : null,
-      );
-      setStorageError(true);
-    }
   }
-  function prepareSave() {
-    const sent = { ...current.current };
+  function prepareSave(snapshot: Draft) {
+    const sent = { ...snapshot };
     if (!sent.name.trim() || (kind === 'cycles' && (!sent.start || !sent.end))) {
       setError('A name and valid cycle dates are required. Your draft is kept.');
       return;
@@ -505,7 +555,8 @@ function PlanEditor({
   }
   function requestSave(input: Record<string, unknown>, key: string | undefined) {
     if (!existing && !exactPlanDraftStored(storageKey, current.current)) {
-      draftPersistence.setPageOnlyDraft(storageKey, JSON.stringify(current.current));
+      const raw = JSON.stringify(current.current);
+      draftPersistence.storePageCopy(storageKey, raw, raw);
       setStorageError(true);
       throw new ApiError(0, 'CREATE_STORAGE_UNAVAILABLE', createStorageMessage);
     }
@@ -581,7 +632,22 @@ function PlanEditor({
     setError(null);
     setConflict(null);
     setStorageError(!complete);
+    setCleanupOnly(false);
+    setSeparateCopy(false);
     setCleanupBlocked(!complete);
+  }
+  function setPlanAvailability(value: boolean) {
+    availableRef.current = value;
+    if (mounted.current) setAvailable(value);
+  }
+  function observeNativeConflict(server: Plan) {
+    if (!latestServer.current || server.version >= latestServer.current.version)
+      latestServer.current = server;
+    if (server.archived_at) setPlanAvailability(false);
+    const projected = kind === 'projects' ? { ...server, lead_id: planLead(server) } : server;
+    client.setQueryData<Plan[]>([kind], (old) =>
+      old?.map((row) => (row.id === server.id ? mergeVersioned(row, projected) : row)),
+    );
   }
   function newestKnownVersion() {
     const cached = client.getQueryData<Plan[]>([kind])?.find((row) => row.id === existing?.id);
@@ -589,6 +655,12 @@ function PlanEditor({
   }
   function reconcileFreshPlan(server: Plan, matches: boolean) {
     if (server.version < newestKnownVersion() || lock.current) return;
+    if (draftPersistence.isPageCleanup(storageKey)) {
+      retryCanceledCleanup();
+      setConflict(null);
+      setUnconfirmed(false);
+      return;
+    }
     // A matching old base cannot prove a delayed PATCH has finished. Only a
     // newer server version can retire an uncertain/restored copy automatically.
     // Keep the raw draft version here: cleanup retries retain that exact identity.
@@ -610,15 +682,17 @@ function PlanEditor({
       const rows = await api<Plan[]>('/v1/' + kind);
       const server = rows.find((row) => row.id === existing?.id);
       if (!mounted.current) return;
-      if (!server)
-        throw new ApiError(
-          404,
-          'PLAN_READ_UNAVAILABLE',
-          'This item is no longer available. Your local draft is kept.',
-        );
+      if (!server) {
+        setPlanAvailability(false);
+        verificationNeeded.current = true;
+        setUnconfirmed(true);
+        setError(unavailablePlan);
+        return;
+      }
       const matches = checkedPlanPayload(kind, current.current, server);
       // A cached newer version can reject this response; it cannot confirm local work.
       if (server.version < newestKnownVersion()) return;
+      setPlanAvailability(true);
       checkedVersion.current = Math.max(checkedVersion.current, server.version);
       if (!latestServer.current || server.version >= latestServer.current.version)
         latestServer.current = server;
@@ -691,22 +765,24 @@ function PlanEditor({
     });
     return false;
   }
-  function handleSaveFailure(failure: unknown) {
+  function handleSaveFailure(failure: unknown, explicit = false) {
     const server =
       failure instanceof ApiError && failure.status === 409
         ? (failure.details?.current as Plan | undefined)
         : undefined;
     const validConflict =
       server && typeof server.name === 'string' && Number.isSafeInteger(server.version);
+    if (validConflict) observeNativeConflict(server);
     if (
       existing &&
-      (validConflict ||
+      (explicit ||
+        validConflict ||
         !(failure instanceof ApiError) ||
         failure.status < 400 ||
         failure.status >= 500)
     )
       verificationNeeded.current = true;
-    requested.current = false;
+    queued.current = null;
     if (!mounted.current) return;
     setUnconfirmed(verificationNeeded.current);
     if (!existing) setCreationOutcome(creationFailureOutcome(failure, mayHaveSent.current));
@@ -716,10 +792,12 @@ function PlanEditor({
   }
   function beginSave(explicit: boolean) {
     if (readonly) return false;
-    // A committed revert must survive comparison with the OLD base while a write
-    // is pending. Its actual dirtiness is checked after that write acknowledges.
+    if (existing && !availableRef.current) {
+      void checkSavedChanges();
+      return false;
+    }
     if (lock.current) {
-      requested.current = true;
+      queued.current = { ...current.current };
       return false;
     }
     if (existing && !explicit && (verificationNeeded.current || !unsaved.current)) {
@@ -730,25 +808,34 @@ function PlanEditor({
     setBusy(true);
     return true;
   }
+  function takeCommittedSave() {
+    const next = queued.current;
+    queued.current = null;
+    if (!next || !availableRef.current) return null;
+    const alreadySaved =
+      JSON.stringify(planPayload(kind, next, false)) ===
+      JSON.stringify(planPayload(kind, base.current, false));
+    return alreadySaved ? null : next;
+  }
   async function save(explicit = false) {
     if (!beginSave(explicit)) return;
-    let forceOnce = explicit;
+    let pending: Draft | null = { ...current.current };
+    let explicitAttempt = explicit;
     try {
-      do {
-        requested.current = false;
-        if (existing && !forceOnce && !unsaved.current) break;
-        forceOnce = false;
-        const prepared = prepareSave();
+      while (pending) {
+        const prepared = prepareSave(pending);
         if (!prepared) break;
         const { sent, input, key } = prepared;
         try {
           const result = await requestSave(input, key);
           if (!finishSave(result, sent)) break;
         } catch (failure) {
-          handleSaveFailure(failure);
+          handleSaveFailure(failure, explicitAttempt);
           break;
         }
-      } while (requested.current && (!existing || unsaved.current));
+        explicitAttempt = false;
+        pending = takeCommittedSave();
+      }
     } finally {
       finishSaveCycle();
     }
@@ -761,6 +848,11 @@ function PlanEditor({
     if (verificationNeeded.current) void checkSavedChanges();
   }
   function comparisonCurrent(server: Plan) {
+    if (!availableRef.current) {
+      setError(unavailablePlan);
+      void checkSavedChanges();
+      return false;
+    }
     if (lock.current || checking.current || server.version < newestKnownVersion()) {
       setError('This comparison is out of date. Check the latest server version before choosing.');
       void checkSavedChanges();
@@ -796,6 +888,8 @@ function PlanEditor({
     setDraft(next);
     setUnconfirmed(false);
     setStorageError(false);
+    setCleanupOnly(false);
+    setSeparateCopy(false);
     setCleanupBlocked(false);
     setConflict(null);
     setError(null);
@@ -932,6 +1026,7 @@ function PlanEditor({
             kind={kind}
             draft={draft}
             observedVersion={existing?.version ?? 0}
+            available={available}
             busy={busy}
             checking={checkingServer}
             readonly={readonly}
@@ -944,7 +1039,10 @@ function PlanEditor({
           <PlanStorageWarning
             failed={storageError}
             confirmed={cleanupBlocked}
+            canceled={cleanupOnly}
+            separate={separateCopy}
             check={() => void checkSavedChanges()}
+            cleanup={retryCanceledCleanup}
           />
           {!existing && <PlanCreationHint draft={draft} outcome={creationOutcome} noun={noun} />}
           {existing && (

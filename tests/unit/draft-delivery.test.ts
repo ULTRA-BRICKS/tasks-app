@@ -745,6 +745,100 @@ function checkPlanningPageProtection() {
   expect(first.removeConfirmedPageCopy(key, value)).toBe('cleared');
   expect(store.getItem(key)).toBeNull();
 }
+function checkPlanningWriteOwnership(session: MemoryStorage) {
+  const first = freshPersistence(),
+    key = 'plan-draft:write-ownership:owner:projects:plan';
+  session.setItem(key, 'Known predecessor C');
+  session.failWrites = true;
+  expect(first.storePageCopy(key, 'Known predecessor C', 'Submitted A')).toBe(
+    'storage-unavailable',
+  );
+  expect(first.getPageOnlyPredecessor(key, 'Submitted A')).toBe('Known predecessor C');
+  session.failWrites = false;
+  session.setItem(key, 'Unseen physical B');
+  expect(first.storePageCopy(key, 'Submitted A', 'Rebased A')).toBe('different-copy');
+  expect(first.storePageCopy(key, 'Rebased A', 'Later edit Y')).toBe('different-copy');
+  expect(session.getItem(key)).toBe('Unseen physical B');
+  expect(first.getPageOnlyDraft(key)).toBe('Later edit Y');
+  expect(first.getPageOnlyPredecessor(key, 'Later edit Y')).toBe('Known predecessor C');
+  expect(first.removeConfirmedPageCopy(key, 'Later edit Y')).toBe('different-copy');
+  expect(first.storePageCopy(key, 'Old abandoned A', 'Old callback')).toBe('superseded');
+  expect(first.getPageOnlyDraft(key)).toBe('Later edit Y');
+  expect(session.getItem(key)).toBe('Unseen physical B');
+  const other = key + '-untracked';
+  session.setItem(other, 'Unseen physical B');
+  expect(first.storePageCopy(other, 'Acknowledged A', 'Later edit Y')).toBe('different-copy');
+  expect(first.getPageOnlyPredecessor(other, 'Later edit Y')).toBeUndefined();
+  expect(first.storePageCopy(other, 'Later edit Y', 'Next edit Z')).toBe('different-copy');
+  expect(session.getItem(other)).toBe('Unseen physical B');
+  session.setItem(key, 'Known predecessor C');
+  expect(first.storePageCopy(key, 'Later edit Y', 'Confirmed current draft')).toBe('stored');
+  expect(session.getItem(key)).toBe('Confirmed current draft');
+  expect(first.getPageOnlyDraft(key)).toBeUndefined();
+  expect(first.removeConfirmedPageCopy(key, 'Confirmed current draft')).toBe('cleared');
+  first.setPageOnlyDraft(other, null);
+  session.removeItem(other);
+}
+function checkPlanningCanceledCleanup(session: MemoryStorage) {
+  const first = freshPersistence(),
+    key = 'plan-draft:canceled-cleanup:owner:projects:plan';
+  session.setItem(key, 'Canceled edit A');
+  session.failedRemovals.add(key);
+  expect(first.cancelPageCopy(key, 'Canceled edit A', 'Clean baseline')).toBe(
+    'storage-unavailable',
+  );
+  expect(first.isPageCleanup(key)).toBe(true);
+  expect(first.getPageOnlyDraft(key)).toBe('Clean baseline');
+  expect(session.getItem(key)).toBe('Canceled edit A');
+  expect(first.hasMemoryOnly()).toBe(true);
+  expect(first.retryPageCleanup(key)).toBe('storage-unavailable');
+  const leaving = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(leaving);
+  expect(leaving.defaultPrevented).toBe(true);
+  session.failedRemovals.delete(key);
+  expect(first.retryPageCleanup(key)).toBe('cleared');
+  expect(session.getItem(key)).toBeNull();
+  expect(first.isPageCleanup(key)).toBe(false);
+  expect(first.hasMemoryOnly()).toBe(false);
+  session.setItem(key, 'Canceled edit A');
+  session.failedRemovals.add(key);
+  first.cancelPageCopy(key, 'Canceled edit A', 'Clean baseline');
+  session.setItem(key, 'Unrelated B');
+  expect(first.retryPageCleanup(key)).toBe('different-copy');
+  expect(first.isPageCleanup(key)).toBe(false);
+  expect(first.getPageOnlyDraft(key)).toBeUndefined();
+  expect(session.getItem(key)).toBe('Unrelated B');
+  session.failedRemovals.delete(key);
+  session.removeItem(key);
+}
+function checkPlanningEditAfterCancellation(session: MemoryStorage) {
+  const first = freshPersistence(),
+    key = 'plan-draft:canceled-edit:owner:projects:plan';
+  session.setItem(key, 'Canceled A');
+  session.failedRemovals.add(key);
+  first.cancelPageCopy(key, 'Canceled A', 'Baseline');
+  session.failWrites = true;
+  expect(first.storePageCopy(key, 'Fresh server baseline', 'Deliberate new edit')).toBe(
+    'storage-unavailable',
+  );
+  expect(first.isPageCleanup(key)).toBe(false);
+  expect(first.getPageOnlyDraft(key)).toBe('Deliberate new edit');
+  session.failWrites = false;
+  session.failedRemovals.delete(key);
+  expect(first.storePageCopy(key, 'Deliberate new edit', 'Rebased deliberate edit')).toBe('stored');
+  expect(session.getItem(key)).toBe('Rebased deliberate edit');
+  expect(first.getPageOnlyDraft(key)).toBeUndefined();
+  expect(first.removeConfirmedPageCopy(key, 'Rebased deliberate edit')).toBe('cleared');
+  session.failReads = true;
+  expect(first.storePageCopy(key, 'Previous value', 'Page-only next')).toBe('storage-unavailable');
+  session.failReads = false;
+  session.setItem(key, 'Physical other draft');
+  expect(first.storePageCopy(key, 'Page-only next', 'New typing')).toBe('different-copy');
+  expect(session.getItem(key)).toBe('Physical other draft');
+  expect(first.getPageOnlyPredecessor(key, 'New typing')).toBeUndefined();
+  first.setPageOnlyDraft(key, null);
+  session.removeItem(key);
+}
 function checkInventoryKinds(session: MemoryStorage, durable: MemoryStorage) {
   const owner = { workspace_id: 'inventory', id: 'owner' };
   const first = freshPersistence();
@@ -776,6 +870,9 @@ function checkFreshDocumentReceipts(session: MemoryStorage, durable: MemoryStora
     checkCurrentStorageEvents(durable);
     checkReceiptPromotionAcrossTabs(session, durable);
     checkPlanningPageProtection();
+    checkPlanningWriteOwnership(session);
+    checkPlanningCanceledCleanup(session);
+    checkPlanningEditAfterCancellation(session);
   } finally {
     Object.defineProperty(globalThis, 'window', previousWindow);
   }
